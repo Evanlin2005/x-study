@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>X-Study 推學 v6.0 — 全A旗艦即時同步與高畫質圖表版</title>
-  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="styles.css?v=4">
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -307,7 +307,7 @@
               <div style="font-weight:800; font-size:13.5px;">🔑 自訂 Gemini API Key（選填）</div>
               <div style="font-size:11.5px; color:var(--text-muted);">在 Gemini Canvas 內留空即可自動使用內建金鑰；獨立離線打開 HTML 時可填入你自己的 Key</div>
               <input id="set-api-key" class="input-box" type="password" placeholder="留空即使用環境預設金鑰..." />
-            </div>
+            </div><div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);"><label for="setting-gemini-model" style="display:block; font-size:12.5px; font-weight:800; margin-bottom:6px;">🤖 AI 出題與深讀模型（省費控管）</label><select id="setting-gemini-model" style="width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--border-strong); background:var(--bg); color:var(--text); font-size:13.5px; font-weight:600;"><option value="gemini-3.8-flash">gemini-3.8-flash（推薦・醫科考點最穩）</option><option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（最省錢・適合批次生成）</option><option value="gemini-4-hydrogen">gemini-4-hydrogen（進階快速）</option><option value="gemini-3-flash-preview">gemini-3-flash-preview（舊版預覽）</option><option value="__custom__">✏️ 手動輸入其他模型名稱...</option></select><input id="setting-gemini-model-custom" type="text" placeholder="輸入模型 ID（例如 gemini-3.8-flash）" style="display:none; width:100%; margin-top:8px; padding:10px 12px; border-radius:10px; border:1px solid var(--border-strong); background:var(--bg); color:var(--text); font-size:13.5px;" /><div id="setting-gemini-model-hint" style="margin-top:6px; font-size:11.5px; color:var(--text-muted);">目前套用模型：<b>gemini-3.8-flash</b>（切換後自動儲存）</div></div>
           </div>
 
           <!-- 2. Reels 推題設定與白話防呆說明卡片 -->
@@ -642,6 +642,6 @@
 
   <div id="toast-wrap" class="toast-wrap"></div>
 
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>

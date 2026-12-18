@@ -697,7 +697,7 @@
         updatedAt: state.updatedAt || Date.now(),
         folders: state.folders,
         books: state.books,
-        currentBookId: state.currentBookId,
+        currentBookId: state.currentBookId, customModel: state.customModel || localStorage.getItem("xstudy_gemini_model") || "gemini-3.8-flash",
         profile: state.profile,
         darkMode: state.darkMode,
         maskKeywords: state.maskKeywords,
@@ -722,7 +722,7 @@
       PersistentDB.setKV("profile_v3", idx);
       PersistentDB.setKV("books_v3", state.books);
       PersistentDB.setKV("folders_v5", state.folders);
-      if (state.customApiKey !== undefined) PersistentDB.setKV("custom_api_key", state.customApiKey);
+      if (state.customApiKey !== undefined) PersistentDB.setKV("custom_api_key", state.customApiKey); if (state.customModel !== undefined) { localStorage.setItem("xstudy_gemini_model", state.customModel); PersistentDB.setKV("custom_model", state.customModel); }
       DriveSync.enqueueIndex();
     }
 
@@ -774,7 +774,7 @@
         if (indexData.maxCombo !== undefined) state.maxCombo = Math.max(state.maxCombo, indexData.maxCombo);
         if (indexData.totalAnswered !== undefined) state.totalAnswered = indexData.totalAnswered;
         if (indexData.totalCorrect !== undefined) state.totalCorrect = indexData.totalCorrect;
-        if (indexData.updatedAt) state.updatedAt = indexData.updatedAt;
+        if (indexData.updatedAt) state.updatedAt = indexData.updatedAt; if (indexData.customModel) { state.customModel = indexData.customModel; localStorage.setItem("xstudy_gemini_model", indexData.customModel); }
       }
       if (booksData && typeof booksData === "object") {
         const bKeys = Object.keys(booksData);
@@ -1108,7 +1108,7 @@
     // =========================================================================
     async function callGeminiJSON(parts, schema) {
       const apiKey = state.customApiKey || "";
-      const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=" + apiKey;
+      const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent((state.customModel || localStorage.getItem("xstudy_gemini_model") || "gemini-3.8-flash").trim() || "gemini-3.8-flash") + ":generateContent?key=" + apiKey;
       const contentParts = Array.isArray(parts) ? parts : [{ text: String(parts) }];
       const payload = {
         contents: [{ role: "user", parts: contentParts }],
@@ -3382,4 +3382,6 @@ async function generateAllPendingChapters(btn) {
         obs.observe(sentinel);
       }
     });
-  })();
+  
+function syncModelSelectorUI() { var sel = document.getElementById("setting-gemini-model"); var customInp = document.getElementById("setting-gemini-model-custom"); var hint = document.getElementById("setting-gemini-model-hint"); if (!sel) return; var cur = (state.customModel || localStorage.getItem("xstudy_gemini_model") || "gemini-3.8-flash").trim() || "gemini-3.8-flash"; state.customModel = cur; var presets = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3-flash-preview"]; if (presets.indexOf(cur) !== -1) { sel.value = cur; if (customInp) customInp.style.display = "none"; } else { sel.value = "__custom__"; if (customInp) { customInp.style.display = "block"; customInp.value = cur; } } if (hint) hint.innerHTML = "目前套用模型：<b>" + escapeHtml(cur) + "</b>（切換後自動儲存）"; if (!sel.dataset.bound) { sel.dataset.bound = "1"; sel.addEventListener("change", function () { if (sel.value === "__custom__") { if (customInp) { customInp.style.display = "block"; customInp.value = state.customModel || ""; customInp.focus(); } } else { if (customInp) customInp.style.display = "none"; state.customModel = sel.value; localStorage.setItem("xstudy_gemini_model", sel.value); persistIndexOnly(); if (hint) hint.innerHTML = "目前套用模型：<b>" + escapeHtml(sel.value) + "</b>（已自動儲存）"; showToast("✅ 已切換模型為 " + sel.value); } }); if (customInp) { customInp.addEventListener("input", function () { var v = customInp.value.trim(); if (!v) return; state.customModel = v; localStorage.setItem("xstudy_gemini_model", v); persistIndexOnly(); if (hint) hint.innerHTML = "目前套用模型：<b>" + escapeHtml(v) + "</b>（已自動儲存）"; }); } } } syncModelSelectorUI(); document.addEventListener("click", function (ev) { if (ev.target && ev.target.closest("[data-action=\"open-settings\"], [data-stab]")) { setTimeout(syncModelSelectorUI, 30); } });
+})();
