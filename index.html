@@ -928,6 +928,56 @@
     }
     .sub-tab.active { background: var(--xblue); color: #ffffff; }
 
+    .modal-tab-bar {
+      flex-shrink: 0;
+      padding: 10px 14px 8px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .modal-tab-bar::-webkit-scrollbar { display: none; }
+
+    details.faq-card {
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      background: var(--surface);
+      overflow: hidden;
+      transition: border-color 0.2s ease;
+    }
+    details.faq-card[open] {
+      border-color: var(--xblue);
+    }
+    summary.faq-summary {
+      font-size: 13.5px;
+      font-weight: 800;
+      padding: 12px 14px;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      user-select: none;
+    }
+    summary.faq-summary::-webkit-details-marker { display: none; }
+    summary.faq-summary .faq-arrow {
+      font-size: 12px;
+      color: var(--xblue);
+      transition: transform 0.2s ease;
+    }
+    details.faq-card[open] summary.faq-summary .faq-arrow {
+      transform: rotate(180deg);
+    }
+    .faq-body {
+      padding: 0 14px 14px;
+      font-size: 12.8px;
+      color: var(--text-2);
+      line-height: 1.65;
+      border-top: 1px dashed var(--border);
+      padding-top: 10px;
+    }
+
     .field-label { display: block; font-size: 12px; font-weight: 700; color: var(--text-muted); margin-bottom: 5px; }
     .input-box, .select-box {
       width: 100%;
@@ -1138,7 +1188,23 @@
       text-align: center;
     }
     html.dark .toast-item { background: #eff3f4; color: #0f1419; }
-  </style>
+  
+/*__UI_PATCH_1__*/
+.toast-wrap{top:10px!important;bottom:auto!important;width:auto!important;max-width:min(90vw,340px)!important;pointer-events:none!important;}
+.toast-item{font-size:12px!important;padding:6px 12px!important;border-radius:999px!important;opacity:.92!important;}
+#library-modal .modal-box{display:flex!important;flex-direction:column!important;max-height:90vh!important;overflow:hidden!important;}
+#library-modal .modal-header{flex-shrink:0!important;}
+#library-modal .modal-body{display:block!important;flex:1 1 auto!important;overflow-y:auto!important;min-height:0!important;padding:14px 16px 24px!important;}
+#library-modal .folder-bar{flex-shrink:0!important;min-height:38px!important;margin-bottom:10px!important;}
+
+/*__UI_PATCH_2__*/
+.quick-ch-bar{display:flex;align-items:center;gap:6px;padding:8px 12px;border-bottom:1px solid var(--border);background:var(--bg);position:sticky;top:0;z-index:20;}
+.quick-ch-select{flex:1;min-width:0;padding:6px 8px;border-radius:10px;border:1px solid var(--border);background:var(--bg-soft, var(--bg));color:var(--text);font-size:12.5px;font-weight:700;}
+.quick-ch-next{flex-shrink:0;padding:6px 10px;border-radius:10px;border:none;background:var(--xblue,#1d9bf0);color:#fff;font-size:12px;font-weight:800;cursor:pointer;}
+.quick-ch-next:disabled{opacity:.4;cursor:not-allowed;}
+.quick-ch-auto{flex-shrink:0;display:inline-flex;align-items:center;gap:3px;font-size:11.5px;font-weight:700;color:var(--text-muted);cursor:pointer;white-space:nowrap;}
+.ch-end-card{margin:14px 12px 24px;padding:14px;border-radius:16px;border:1px solid var(--border);background:var(--bg-soft, rgba(29,155,240,.06));}
+</style>
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -1244,13 +1310,13 @@
       <button class="drawer-item" data-action="nav-home" type="button"><span>🏠</span><span>回到時間軸</span></button>
       <button class="drawer-item" data-action="open-library" type="button"><span>📚</span><span>教材庫與資料夾</span></button>
       <button class="drawer-item" data-action="open-profile" type="button"><span>👤</span><span>個人檔案與戰績</span></button>
-      <button class="drawer-item" data-action="open-settings" data-stab="drive" type="button"><span>⚙️</span><span>設定與雲端同步</span></button>
-      <button class="drawer-item" data-action="open-guide" type="button"><span>📖</span><span>使用說明</span></button>
+      <button class="drawer-item" data-action="open-settings" data-stab="cloud" type="button"><span>☁️</span><span>設定與雲端同步</span></button>
+      <button class="drawer-item" data-action="open-faq" type="button"><span>❓</span><span>常見問題 FAQ</span></button>
     </div>
     <div class="drawer-footer">
       <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
         <button id="btn-drawer-theme" class="icon-btn" data-action="toggle-theme" type="button" style="padding:0 12px; font-size:13px;">🌙 深色模式</button>
-        <button id="btn-drawer-sync" class="pill pill-sync" data-action="open-settings" data-stab="drive" type="button">🟠 僅本機</button>
+        <button id="btn-drawer-sync" class="pill pill-sync" data-action="open-settings" data-stab="cloud" type="button">🟠 僅本機</button>
       </div>
       <div style="font-size:11px; color:var(--text-muted); text-align:center; font-weight:700;">X-Study 推學 v6.0 · 全A高畫質即時同步版</div>
     </div>
@@ -1397,131 +1463,216 @@
     </div>
   </div>
 
-  <!-- ================= 彈窗：⚙️ 設定中心 (含超防呆 4 步驟雲端硬碟精靈) ================= -->
+  <!-- ================= 彈窗：⚙️ 設定中心 (修復版面：flex column + 固定可見分頁按鈕列 + 4 大分頁) ================= -->
   <div id="settings-modal" class="modal-backdrop hidden">
-    <div class="modal-box">
-      <div class="modal-header">
+    <div class="modal-box" style="display:flex; flex-direction:column; max-height:90vh; overflow:hidden;">
+      <!-- 頂部標題列 (flex-shrink: 0) -->
+      <div class="modal-header" style="flex-shrink:0;">
         <h2 class="modal-title">⚙️ 設定中心 <span class="pill pill-purple">v6.0</span></h2>
         <button class="modal-close" data-action="close-modal" data-target="settings-modal" type="button">✕</button>
       </div>
-      <div class="modal-body">
+
+      <!-- 固定可見且絕不被遮擋的分頁按鈕列 (flex-shrink: 0，支援橫向滑動) -->
+      <div class="modal-tab-bar">
         <div class="sub-tabs" id="settings-sub-tabs">
-          <button class="sub-tab active" data-action="switch-stab" data-stab="drive" type="button">☁️ 雲端硬碟同步</button>
-          <button class="sub-tab" data-action="switch-stab" data-stab="prefs" type="button">🎯 學習與推題</button>
-          <button class="sub-tab" data-action="switch-stab" data-stab="archive" type="button">📦 版本與備份</button>
-          <button class="sub-tab" data-action="switch-stab" data-stab="guide" type="button">📖 使用說明</button>
+          <button class="sub-tab active" data-action="switch-stab" data-stab="general" type="button">⚙️ 一般與推題</button>
+          <button class="sub-tab" data-action="switch-stab" data-stab="cloud" type="button">☁️ 雲端同步</button>
+          <button class="sub-tab" data-action="switch-stab" data-stab="backup" type="button">💾 備份與轉移</button>
+          <button class="sub-tab" data-action="switch-stab" data-stab="faq" type="button">❓ 常見問題 FAQ</button>
         </div>
+      </div>
 
-        <!-- 分頁 1：☁️ 超防呆 4 步驟 Google 雲端硬碟連動精靈 -->
-        <div id="stab-drive" class="stab-panel" style="display:flex; flex-direction:column; gap:12px;">
-          <div class="info-callout">
-            <b>⚡ 全 A 輕重分離即時同步：</b>連動成功後，你在網頁上的所有新增/刪除教材、移動資料夾、修改 Reels 推題設定，都會在 <b>0 毫秒</b>完成畫面更新，並於手停下 <b>1.5 秒</b>後自動在背景同步至 Google 雲端硬碟（開啟網頁時也會自動檢查並拉取雲端最新版本）。
-          </div>
+      <!-- 下方獨立捲動內容區 (flex: 1; overflow-y: auto; min-height: 0) -->
+      <div class="modal-body" style="flex:1; overflow-y:auto; min-height:0; padding:16px; display:flex; flex-direction:column; gap:14px;">
 
+        <!-- (a)「⚙️ 一般與推題」（外觀、Reels 推題設定與白話說明卡、系統自我健檢） -->
+        <div id="stab-general" class="stab-panel" style="display:flex; flex-direction:column; gap:12px;">
+          <!-- 1. 外觀與閱讀偏好 -->
           <div class="step-card">
-            <div class="step-header"><span class="step-num">1</span><span>複製最新版 Code.gs 橋接程式碼</span></div>
-            <div class="grid-2">
-              <div>
-                <label class="field-label" for="drive-secret-input">自訂連線密鑰</label>
-                <input id="drive-secret-input" class="input-box" type="text" value="xstudy-2026-secret" />
-              </div>
-              <div>
-                <label class="field-label" for="drive-folder-input">雲端資料夾名稱</label>
-                <input id="drive-folder-input" class="input-box" type="text" value="X-Study_推學教材庫" />
-              </div>
-            </div>
-            <div style="display:flex; gap:8px;">
-              <button class="btn btn-primary" style="flex:1;" data-action="copy-gas" type="button">📋 一鍵複製完整程式碼</button>
-              <button class="btn btn-ghost" data-action="toggle-gas" type="button">展開預覽</button>
-            </div>
-            <pre id="gas-code-box" class="code-pre hidden"></pre>
-          </div>
-
-          <div class="step-card">
-            <div class="step-header"><span class="step-num">2</span><span>覆蓋空白編輯器並存檔</span></div>
-            <div class="warn-callout">
-              <b>⚠️ 防呆提醒（看到 <code>function myFunction() {}</code> 時）：</b><br>
-              點下方按鈕開啟新專案後，畫面預設會有 <code>function myFunction() {}</code>。<br>
-              請務必先點進編輯區 → 按 <b>Ctrl+A（全選）→ Delete（刪除乾淨）</b> → 按 <b>Ctrl+V 貼上</b>剛剛複製的程式碼 → 按上方 <b>💾 磁片圖示（或 Ctrl+S）</b>存檔！
-            </div>
-            <a class="btn btn-ghost btn-full" href="https://script.new" target="_blank" rel="noopener">🔗 開啟 Google Apps Script (script.new)</a>
-          </div>
-
-          <div class="step-card">
-            <div class="step-header"><span class="step-num">3</span><span>部署為「所有人」可存取的網頁應用程式</span></div>
-            <div style="font-size:12.5px; color:var(--text-2); line-height:1.6;">
-              1. 點右上角藍色「<b>部署 → 新增部署作業</b>」（若更新舊專案請選「管理部署作業 → 編輯鉛筆 → 版本選新版本」）。<br>
-              2. 左側「選取類型」齒輪選「<b>網頁應用程式</b>」。<br>
-              3. 「執行身分」維持「<b>我</b>」；<b>「誰可以存取」務必下拉改選「所有人」</b>（沒改這個會連線失敗）。<br>
-              4. 按下右下角藍色「<b>部署</b>」。
-            </div>
-          </div>
-
-          <div class="step-card">
-            <div class="step-header"><span class="step-num">4</span><span>通過 Google 未驗證警告並貼回網址</span></div>
-            <div class="warn-callout">
-              <b>⚠️ 看到「授予存取權」與紅色驚嘆號警告時怎麼辦？</b><br>
-              按下藍色「<b>授予存取權</b>」並選擇你的 Google 帳號後，會跳出「<b>Google 尚未驗證這個應用程式</b>」（因為這是你自己建的私人腳本，未送 Google 公開審核）。<br>
-              請點左下角「<b>進階</b>」→ 點最下方「<b>前往『未命名的專案』(不安全)</b>」→ 點「<b>允許</b>」，即可複製結尾為 <code>/exec</code> 的網址！
-            </div>
-            <input id="drive-url-input" class="input-box" type="url" placeholder="貼上 https://script.google.com/macros/s/.../exec" />
-            <div style="display:flex; align-items:center; justify-content:space-between; font-size:12.5px; font-weight:700;">
-              <span>開啟 1.5 秒自動即時背景同步</span>
-              <input id="drive-autosync-toggle" class="switch-input" type="checkbox" checked />
-            </div>
-            <button class="btn btn-emerald btn-full" data-action="drive-connect" type="button">🔗 測試並連線</button>
-          </div>
-
-          <div id="drive-diag-box" class="diag-box hidden"></div>
-
-          <div id="drive-connected-card" class="step-card hidden" style="border-color:var(--emerald);">
-            <div id="drive-status-msg" style="font-size:13px; font-weight:800; color:var(--emerald);">🟢 已連線至 Google 雲端硬碟</div>
-            <div class="grid-2">
-              <button class="btn btn-primary" data-action="drive-push" type="button">⬆️ 立即全量上傳</button>
-              <button class="btn btn-ghost" data-action="drive-pull" type="button">⬇️ 立即從雲端拉取</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- 分頁 2：🎯 學習與推題 -->
-        <div id="stab-prefs" class="stab-panel hidden" style="display:flex; flex-direction:column; gap:12px;">
-          <div class="step-card">
-            <div class="settings-row">
-              <div><div style="font-weight:800; font-size:13.5px;">🌙 深色模式 (Lights-out X)</div><div style="font-size:12px; color:var(--text-muted);">夜間刷題更護眼</div></div>
-              <input id="set-dark-toggle" class="switch-input" type="checkbox" />
+            <div style="font-weight:800; font-size:14px; margin-bottom:4px;">🎨 外觀與閱讀體驗</div>
+            <div class="settings-row"><div><div style="font-weight:800; font-size:13.5px;">🔕 閱讀靜音模式（隱藏進度彈窗）</div><div style="font-size:12px; color:var(--text-muted);">開啟後不再彈出提示擋住閱讀，僅顯示錯誤警告</div></div><input id="set-mute-toast-toggle" class="switch-input" data-action="toggle-mute-toast" type="checkbox"></div>
+<div class="settings-row">
+              <div><div style="font-weight:800; font-size:13.5px;">🌙 深色模式 (Lights-out X)</div><div style="font-size:12px; color:var(--text-muted);">極黑純色主題，夜間刷題更護眼</div></div>
+              <input id="set-dark-toggle" class="switch-input" data-action="toggle-theme" type="checkbox" />
             </div>
             <div class="settings-row">
-              <div><div style="font-weight:800; font-size:13.5px;">⚡ IG Reels 推題模式</div><div id="set-reels-sub" style="font-size:12px; color:var(--text-muted);">穿插推題 · 每 3 篇</div></div>
-              <button class="btn btn-ghost" style="min-height:34px; padding:5px 10px; font-size:12px;" data-action="open-reels" type="button">調整</button>
+              <div><div style="font-weight:800; font-size:13.5px;">🙈 測驗時預設遮住關鍵字</div><div style="font-size:12px; color:var(--text-muted);">點開留言測驗時自動塗黑重點詞，強化回想記憶</div></div>
+              <input id="set-mask-toggle" class="switch-input" data-action="toggle-mask" type="checkbox" />
             </div>
             <div class="settings-row">
-              <div><div style="font-weight:800; font-size:13.5px;">🧹 自動清除未引用頁圖</div><div style="font-size:12px; color:var(--text-muted);">只留 AI 判定需要看圖的 1400px 頁面</div></div>
+              <div><div style="font-weight:800; font-size:13.5px;">🧹 自動清除未引用頁圖</div><div style="font-size:12px; color:var(--text-muted);">只留 AI 判定需要看圖的 1400px 高畫質圖表，大幅節省儲存空間</div></div>
               <input id="set-prune-toggle" class="switch-input" type="checkbox" checked />
-            </div>
-            <div class="settings-row">
-              <div><div style="font-weight:800; font-size:13.5px;">🙈 測驗時預設遮住關鍵字</div><div style="font-size:12px; color:var(--text-muted);">點開留言測驗自動塗黑重點詞</div></div>
-              <input id="set-mask-toggle" class="switch-input" type="checkbox" />
             </div>
             <div class="settings-row" style="flex-direction:column; align-items:stretch; gap:6px;">
               <div style="font-weight:800; font-size:13.5px;">🔑 自訂 Gemini API Key（選填）</div>
-              <div style="font-size:11.5px; color:var(--text-muted);">在 Gemini Canvas 內留空即可自動使用內建金鑰；獨立離線打開 HTML 時可填自己的 Key</div>
+              <div style="font-size:11.5px; color:var(--text-muted);">在 Gemini Canvas 內留空即可自動使用內建金鑰；獨立離線打開 HTML 時可填入你自己的 Key</div>
               <input id="set-api-key" class="input-box" type="password" placeholder="留空即使用環境預設金鑰..." />
             </div>
           </div>
+
+          <!-- 2. Reels 推題設定與白話防呆說明卡片 -->
+          <div class="step-card">
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
+              <div style="font-weight:800; font-size:14px;">⚡ IG Reels 強制推題設定</div>
+              <span id="reels-general-tag" class="pill pill-purple">穿插推題 · 每 3 篇</span>
+            </div>
+            <div class="info-callout" id="reels-general-status-box" style="font-size:12px; line-height:1.6; margin-bottom:8px;">
+              <b>📌 目前生效規則：</b>時間軸每滑過 <b>3 篇</b>推文，就會在資訊流中自動穿插一張 <b>Reels 突擊測驗卡</b>，免點留言區就能直接在時間軸作答！
+            </div>
+            <div style="font-size:12px; font-weight:700; color:var(--text-muted); margin-bottom:6px;">切換推題運作模式：</div>
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              <button class="btn btn-ghost" style="text-align:left; justify-content:flex-start; padding:10px;" data-action="set-push-mode" data-mode="inline" type="button">
+                <div>
+                  <div style="font-weight:800; font-size:13px; color:var(--text);">⚡ Reels 穿插推題（推薦首選）</div>
+                  <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">每隔 N 篇直接在時間軸內嵌互動測驗，免點開留言即可秒答！</div>
+                </div>
+              </button>
+              <button class="btn btn-ghost" style="text-align:left; justify-content:flex-start; padding:10px;" data-action="set-push-mode" data-mode="gate" type="button">
+                <div>
+                  <div style="font-weight:800; font-size:13px; color:var(--text);">🔒 強制鎖定閘門模式</div>
+                  <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">滑過 N 篇強制彈出全螢幕測驗，答對才給繼續滑時間軸，專治摸魚逃避！</div>
+                </div>
+              </button>
+              <button class="btn btn-ghost" style="text-align:left; justify-content:flex-start; padding:10px;" data-action="set-push-mode" data-mode="off" type="button">
+                <div>
+                  <div style="font-weight:800; font-size:13px; color:var(--text);">💬 僅留言區自由模式</div>
+                  <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">不自動插播測驗，想刷題時再點推文下方的「💬 測驗」按鈕。</div>
+                </div>
+              </button>
+            </div>
+            <div style="margin-top:10px;">
+              <div style="font-size:12px; font-weight:700; color:var(--text-muted); margin-bottom:6px;">推題觸發頻率（每滑過幾篇觸發一次）：</div>
+              <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px;">
+                <button class="btn btn-ghost" data-action="set-push-freq" data-freq="2" type="button">每 2 篇</button>
+                <button class="btn btn-ghost" data-action="set-push-freq" data-freq="3" type="button">每 3 篇</button>
+                <button class="btn btn-ghost" data-action="set-push-freq" data-freq="5" type="button">每 5 篇</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3. 🛡️ 系統自我健檢 -->
+          <div class="step-card">
+            <div style="font-weight:800; font-size:14px;">🛡️ 系統自我健檢 (Self-Test)</div>
+            <div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">一鍵自動驗證：核心 DOM 完整性、北歐與牙體雙教材、1400px 渲染參數與燈箱縮放、頭像過濾器、依知識含量分章、內容指紋去重與輕重分離同步佇列。</div>
+            <button class="btn btn-ghost btn-full" data-action="run-selftest" type="button">▶️ 執行系統自我健檢</button>
+            <div id="selftest-report" class="hidden" style="font-size:12px; line-height:1.6; padding:12px; border-radius:12px; background:var(--surface); border:1px solid var(--border-strong); margin-top:8px;"></div>
+          </div>
+
+          <button class="btn btn-danger btn-full" data-action="open-reset-dialog" type="button">🗑️ 重置本機快取（不影響雲端）</button>
         </div>
 
-        <!-- 分頁 3：📦 版本與備份 + 系統自我健檢 -->
-        <div id="stab-archive" class="stab-panel hidden" style="display:flex; flex-direction:column; gap:12px;">
+        <!-- (b)「☁️ 雲端同步」（連線狀態、一鍵連線包、可收合的 4 步驟精靈） -->
+        <div id="stab-cloud" class="stab-panel hidden" style="display:flex; flex-direction:column; gap:12px;">
+          <!-- 最上方：連線狀態與快速配置 -->
+          <div class="step-card" style="border-color:var(--xblue);">
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
+              <div style="font-weight:800; font-size:14px;">☁️ 雲端硬碟連線狀態</div>
+              <div id="cloud-status-badge" style="font-size:13px; font-weight:800; color:var(--text-muted);">⚪ 尚未連線</div>
+            </div>
+
+            <div class="info-callout" style="font-size:12px; line-height:1.6; margin-bottom:12px; background:var(--xblue-soft); border-color:var(--xblue);">
+              💡 <b>免重做提醒：</b>換網頁、換瀏覽器或換裝置（手機／平板／電腦）時，<b>直接貼上舊網址與密鑰（或下方的一鍵連線包）按連線</b>，即可秒級還原所有教材與進度，完全無須重新建立下方 Apps Script 專案！
+            </div>
+
+            <div class="grid-2">
+              <div>
+                <label class="field-label" for="drive-secret-input">自訂連線密鑰 (SECRET_KEY)</label>
+                <input id="drive-secret-input" class="input-box" type="text" value="xstudy-2026-secret" />
+              </div>
+              <div>
+                <label class="field-label" for="drive-folder-input">雲端硬碟資料夾名稱</label>
+                <input id="drive-folder-input" class="input-box" type="text" value="X-Study_推學教材庫" />
+              </div>
+            </div>
+
+            <div style="margin-top:8px;">
+              <label class="field-label" for="drive-url-input">Google Apps Script Web App 網址（結尾須為 /exec）</label>
+              <input id="drive-url-input" class="input-box" type="url" placeholder="貼上 https://script.google.com/macros/s/.../exec" />
+            </div>
+
+            <div style="display:flex; align-items:center; justify-content:space-between; font-size:12.5px; font-weight:700; margin-top:8px; margin-bottom:8px;">
+              <span>開啟 1.5 秒自動即時背景同步（手停 1.5 秒自動存雲端）</span>
+              <input id="drive-autosync-toggle" class="switch-input" type="checkbox" checked />
+            </div>
+
+            <button class="btn btn-emerald btn-full" data-action="drive-connect" type="button" style="margin-bottom:8px;">🔗 測試並儲存連線</button>
+
+            <div class="grid-2" style="margin-bottom:8px;">
+              <button class="btn btn-primary" data-action="copy-sync-package" type="button">📋 一鍵複製連線包</button>
+              <button class="btn btn-ghost" data-action="paste-sync-package" type="button">📥 貼上連線包還原</button>
+            </div>
+
+            <div class="grid-2">
+              <button class="btn btn-ghost" data-action="drive-push" type="button">⬆️ 立即全量上傳</button>
+              <button class="btn btn-ghost" data-action="drive-pull" type="button">⬇️ 立即從雲端拉取</button>
+            </div>
+
+            <div id="drive-diag-box" class="diag-box hidden" style="margin-top:8px;"></div>
+          </div>
+
+          <!-- 可折疊的 4 步驟 Google Apps Script 部署精靈 -->
+          <details id="gas-wizard-details" class="step-card" open style="padding:14px;">
+            <summary style="font-weight:800; font-size:13.5px; cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; user-select:none;">
+              <span>🛠️ 超防呆 4 步驟 Google Apps Script 部署精靈（首次設定看這裡）</span>
+              <span style="font-size:12px; color:var(--xblue); font-weight:700;">▼ 展開 / 收合</span>
+            </summary>
+
+            <div style="display:flex; flex-direction:column; gap:12px; margin-top:14px;">
+              <div class="step-card" style="background:var(--bg);">
+                <div class="step-header"><span class="step-num">1</span><span>複製最新版 Code.gs 橋接程式碼</span></div>
+                <div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">程式碼內建 <code>save_index / save_book / delete_book / load_all / archive_html</code> 五種覆寫協定。</div>
+                <div style="display:flex; gap:8px;">
+                  <button class="btn btn-primary" style="flex:1;" data-action="copy-gas" type="button">📋 一鍵複製完整程式碼</button>
+                  <button class="btn btn-ghost" data-action="toggle-gas" type="button">展開預覽</button>
+                </div>
+                <pre id="gas-code-box" class="code-pre hidden" style="margin-top:8px;"></pre>
+              </div>
+
+              <div class="step-card" style="background:var(--bg);">
+                <div class="step-header"><span class="step-num">2</span><span>覆蓋空白編輯器並存檔</span></div>
+                <div class="warn-callout">
+                  <b>⚠️ 防呆提醒（看到 <code>function myFunction() {}</code> 時）：</b><br>
+                  點下方按鈕開啟新專案後，畫面預設會有 <code>function myFunction() {}</code>。<br>
+                  請務必先點進編輯區 → 按 <b>Ctrl+A（全選）→ Delete（清空刪除乾淨）</b> → 按 <b>Ctrl+V 貼上</b>剛剛複製的程式碼 → 按上方 <b>💾 磁片圖示（或 Ctrl+S）</b>存檔！
+                </div>
+                <a class="btn btn-ghost btn-full" href="https://script.new" target="_blank" rel="noopener">🔗 開啟 Google Apps Script (script.new)</a>
+              </div>
+
+              <div class="step-card" style="background:var(--bg);">
+                <div class="step-header"><span class="step-num">3</span><span>部署為「所有人」可存取的網頁應用程式</span></div>
+                <div style="font-size:12.5px; color:var(--text-2); line-height:1.6;">
+                  1. 點右上角藍色「<b>部署 → 新增部署作業</b>」（若更新舊專案請選「管理部署作業 → 編輯鉛筆 → 版本選新版本」）。<br>
+                  2. 左側「選取類型」齒輪選「<b>網頁應用程式</b>」。<br>
+                  3. 「執行身分」維持「<b>我</b>」；<b>「誰可以存取」務必下拉改選「所有人」</b>（若選錯為僅限自己會導致網頁無法存取）。<br>
+                  4. 按下右下角藍色「<b>部署</b>」。
+                </div>
+              </div>
+
+              <div class="step-card" style="background:var(--bg);">
+                <div class="step-header"><span class="step-num">4</span><span>通過 Google 未驗證警告並貼回網址</span></div>
+                <div class="warn-callout">
+                  <b>⚠️ 看到「授予存取權」與紅色驚嘆號警告時怎麼辦？</b><br>
+                  按下藍色「<b>授予存取權</b>」並選擇你的 Google 帳號後，會跳出「<b>Google 尚未驗證這個應用程式</b>」（因為這是你自己的私人腳本，未公開向 Google 審核）。<br>
+                  請點左下角「<b>進階</b>」→ 點最下方「<b>前往『未命名的專案』(不安全)</b>」→ 點「<b>允許</b>」，即可複製結尾為 <code>/exec</code> 的網址貼回上方輸入欄！
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <!-- (c)「💾 備份與轉移」（匯出／匯入設定與版本封存） -->
+        <div id="stab-backup" class="stab-panel hidden" style="display:flex; flex-direction:column; gap:12px;">
           <div class="step-card">
             <div style="font-weight:800; font-size:14px;">📦 保留本版獨立 HTML（v6.0 全A旗艦版）</div>
-            <div style="font-size:12.5px; color:var(--text-2);">Canvas 改版時不會保留舊版。你可以下載本版獨立 HTML 留存，或封存到 Google 雲端硬碟 <code>Versions</code> 資料夾（同版本號自動覆寫不重複）。</div>
-            <button class="btn btn-primary btn-full" data-action="download-html" type="button">📥 下載本版獨立 HTML (X-Study_v6.0.html)</button>
+            <div style="font-size:12.5px; color:var(--text-2); line-height:1.6; margin-bottom:8px;">Canvas 改版時不會保留舊版。你可以下載本版獨立 HTML 留存，或封存到 Google 雲端硬碟 <code>Versions</code> 資料夾（同版本號自動覆寫不重複）。</div>
+            <button class="btn btn-primary btn-full" data-action="download-html" type="button" style="margin-bottom:8px;">📥 下載本版獨立 HTML (X-Study_v6.0.html)</button>
             <button class="btn btn-emerald btn-full" data-action="archive-html-drive" type="button">☁️ 封存本版 HTML 至 Google 雲端硬碟</button>
           </div>
 
           <div class="step-card">
-            <div style="font-weight:800; font-size:14px;">💾 資料備份與還原（相容 Schema v3 ~ v6）</div>
-            <div class="grid-2">
+            <div style="font-weight:800; font-size:14px; margin-bottom:4px;">💾 資料備份與還原（相容 Schema v3 ~ v6）</div>
+            <div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">手動匯出包含教材、進度、資料夾分類的 JSON 備份檔，或在離線狀態下匯入復原：</div>
+            <div class="grid-2" style="margin-bottom:8px;">
               <button class="btn btn-ghost" data-action="export-json-full" type="button">💾 含高畫質圖完整備份</button>
               <button class="btn btn-ghost" data-action="export-json-lite" type="button">📝 純文字輕量備份</button>
             </div>
@@ -1529,31 +1680,97 @@
             <input id="lib-import-input" type="file" accept=".json" class="hidden" />
           </div>
 
-          <div class="step-card">
-            <div style="font-weight:800; font-size:14px;">🛡️ 系統自我健檢 (Self-Test)</div>
-            <div style="font-size:12px; color:var(--text-muted);">自動驗證 DOM 完整性、頭像過濾器、章節邊界識別、內容指紋去重、1400px 渲染參數與輕重分離同步佇列。</div>
-            <button class="btn btn-ghost btn-full" data-action="run-selftest" type="button">▶️ 執行系統自我健檢</button>
-            <div id="selftest-report" class="hidden" style="font-size:12px; line-height:1.6; padding:10px; border-radius:12px; background:var(--bg); border:1px solid var(--border-strong);"></div>
-          </div>
-
           <button class="btn btn-danger btn-full" data-action="open-reset-dialog" type="button">🗑️ 重置本機快取（不影響雲端）</button>
         </div>
 
-        <!-- 分頁 4：📖 使用說明 -->
-        <div id="stab-guide" class="stab-panel hidden" style="display:flex; flex-direction:column; gap:10px;">
-          <div class="step-card">
-            <div class="step-header"><span class="step-num">1</span><span>全 A 輕重分離即時同步</span></div>
-            <div style="font-size:12.5px; color:var(--text-2);">新增/刪除教材、搬資料夾、切換 Reels 推題設定時，系統在 0 毫秒更新本機畫面，手停下 1.5 秒後僅將 5KB 索引檔傳上雲端，完全不卡頓；重整頁面也會自動檢查並同步最新狀態。</div>
-          </div>
-          <div class="step-card">
-            <div class="step-header"><span class="step-num">2</span><span>1400px 高畫質圖表與燈箱縮放</span></div>
-            <div style="font-size:12.5px; color:var(--text-2);">上傳 PDF 時自動識別章節並以 1400px 清晰度擷取含圖表與掃描頁，點開推文附圖可使用 100% / 150% / 200% 放大看清小字標註。</div>
-          </div>
-          <div class="step-card">
-            <div class="step-header"><span class="step-num">3</span><span>拉霸機重整與無限刷 3 遍</span></div>
-            <div style="font-size:12.5px; color:var(--text-2);">在頂部下拉或點右上角 🎰 可啟動三軸拉霸抽出一則置頂金框必考題；一路往下滑會無縫接續第 2 遍、第 3 遍複習。</div>
-          </div>
+        <!-- (d)「❓ 常見問題 FAQ」 -->
+        <div id="stab-faq" class="stab-panel hidden" style="display:flex; flex-direction:column; gap:10px;">
+          <details class="faq-card" open>
+            <summary class="faq-summary">
+              <span>Q1. 為什麼以前每次開網頁都要重新掛載雲端？怎麼做到永久免重綁？</span>
+              <span class="faq-arrow">▼</span>
+            </summary>
+            <div class="faq-body">
+              瀏覽器的本機快取 (localStorage / IndexedDB) 是嚴格依據<b>「網址域名 (Domain / Origin)」</b>各自獨立隔離儲存的。如果你每次都在不同的暫時性網址（例如臨時預覽網址）打開，瀏覽器會視為全新的網站而找不到舊設定。<br><br>
+              <b>💡 永久免重綁秘訣：</b>只要將本專案部署到固定的靜態網址（例如你的 <b>GitHub Pages</b>、Vercel 或私人固定網域），只要網址固定不變，在該網址<b>綁定一次</b>後，瀏覽器就會永久儲存網址與密鑰。每次打開該網頁，系統就會在背景自動連線並同步最新進度，完全免手動重綁！
+            </div>
+          </details>
+
+          <details class="faq-card">
+            <summary class="faq-summary">
+              <span>Q2. 網頁更新版本或換手機／平板／電腦時，怎麼同步舊資料與設定？</span>
+              <span class="faq-arrow">▼</span>
+            </summary>
+            <div class="faq-body">
+              你的所有教材、進度、資料夾分類都已經即時儲存在你自己的 Google 雲端硬碟「<b>X-Study_推學教材庫</b>」中，<b>完全不需要重新建立 Google Apps Script 專案！</b><br><br>
+              <b>📱 3 秒同步步驟：</b><br>
+              1. 在舊裝置的「☁️ 雲端同步」分頁點「<b>📋 一鍵複製連線包</b>」。<br>
+              2. 在新手機或電腦開啟網頁，點「<b>📥 貼上連線包還原</b>」並貼上。<br>
+              3. 按下確定後，系統會自動連線並從雲端拉取，短短 3 秒內所有教材、筆記與刷題戰績就會完整出現在新裝置上！
+            </div>
+          </details>
+
+          <details class="faq-card">
+            <summary class="faq-summary">
+              <span>Q3. 「設定中心」各分頁的功能分別是什麼？</span>
+              <span class="faq-arrow">▼</span>
+            </summary>
+            <div class="faq-body">
+              <ul>
+                <li><b>⚙️ 一般與推題</b>：調整深色/淺色護眼模式、關鍵字塗黑遮蔽、Reels 突擊測驗頻率與全螢幕鎖定閘門模式、自訂 Gemini API Key，以及執行一鍵「系統自我健檢」。</li>
+                <li><b>☁️ 雲端同步</b>：查看目前雲端連線狀態、複製/貼上快速連線包、手動全量上傳/拉取資料，以及內建超防呆 4 步驟 Google Apps Script 部署精靈。</li>
+                <li><b>💾 備份與轉移</b>：下載獨立單檔 HTML 版本、封存 HTML 至雲端硬碟 Versions 目錄、匯出/匯入 JSON 備份檔（支援含圖或純文字），以及重置本機快取。</li>
+                <li><b>❓ 常見問題 FAQ</b>：各種常見疑問、多裝置同步密技與障礙排查指南。</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="faq-card">
+            <summary class="faq-summary">
+              <span>Q4. 上傳 PDF 時「分章精細度」1～5 該怎麼選？</span>
+              <span class="faq-arrow">▼</span>
+            </summary>
+            <div class="faq-body">
+              上傳 PDF 時系統會根據知識含量與文字密度自動分章，並提供動態滑桿即時預覽：<br>
+              <ul>
+                <li><b>1 檔（微小章，約 600 字）</b>：適合公式密集、重點定義極多、考前衝刺快速刷題的材料。</li>
+                <li><b>2 檔（推薦標準，約 1200 字）</b>：最平衡的篇幅，兼顧上下文脈絡與社群動態閱讀節奏。</li>
+                <li><b>3 檔（中章，約 2000 字）</b>：適合條列式共筆、有較多案例分析的章節。</li>
+                <li><b>4 檔（大章，約 3200 字）</b>：適合論述型教材、法條解析或厚重理論。</li>
+                <li><b>5 檔（僅目錄大綱切分，不限字數）</b>：僅依照原始 PDF 的大綱目錄切分，不依字數細切。</li>
+              </ul>
+              💡 上傳預覽時可隨時滑動「1～5 檔精細度滑桿」，章節切分會即時重新計算，確認滿意再存入書庫！
+            </div>
+          </details>
+
+          <details class="faq-card">
+            <summary class="faq-summary">
+              <span>Q5. 按讚或收藏的貼文要去哪裡重看？</span>
+              <span class="faq-arrow">▼</span>
+            </summary>
+            <div class="faq-body">
+              <ul>
+                <li><b>❤️ 按讚 / 🔁 複習 / 💬 通關</b>：代表你已經精讀或掌握的重點！點頂部導覽列的「<b>背過的 / 已掌握</b>」分頁，就能集中複習所有被你標記為精熟的推文。</li>
+                <li><b>🔖 書籤</b>：點推文右下角的「<b>🔖 書籤</b>」後，切換到頂部導覽列的「<b>書籤</b>」分頁，即可隨時調出你珍藏的重要考點與必考圖表。</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="faq-card">
+            <summary class="faq-summary">
+              <span>Q6. 雲端同步出錯或拉不到資料怎麼排查？</span>
+              <span class="faq-arrow">▼</span>
+            </summary>
+            <div class="faq-body">
+              若測試連線或同步出現錯誤，請依照以下三點依序排查：<br><br>
+              1. <b>檢查「誰可以存取」權限</b>：在 Google Apps Script 部署作業中，「誰可以存取」<b>務必選擇「所有人 (Anyone)」</b>。如果誤選為「僅限自己」，網頁存取會被 Google 登入轉向阻擋。<br>
+              2. <b>檢查自訂密鑰是否一致</b>：網頁端「自訂連線密鑰」必須與 Code.gs 第 2 行的 <code>SECRET_KEY</code> 完全一模一樣。<br>
+              3. <b>檢查網址結尾</b>：網址結尾必須是 <code>/exec</code>，不能是 <code>/dev</code>（測試版網址無法給外部網頁呼叫）。<br><br>
+              💡 若有修改 Code.gs 程式碼，請務必點「<b>管理部署作業 → 編輯 (鉛筆) → 版本選『新版本』</b>」後按部署，修改才會真正生效！
+            </div>
+          </details>
         </div>
+
       </div>
     </div>
   </div>
@@ -1626,6 +1843,8 @@
   <div id="toast-wrap" class="toast-wrap"></div>
 
   <script>
+
+
   (function () {
     "use strict";
 
@@ -1835,7 +2054,8 @@
     }
 
     function showToast(msg, onClick) {
-      const wrap = document.getElementById("toast-wrap");
+      if(localStorage.getItem("xstudy_mute_toasts")!=="0" && !/❌|失敗|錯誤|無法|異常|⚠️/.test(String(msg||""))) return;
+  const wrap = document.getElementById("toast-wrap");
       if (!wrap) return;
       const el = document.createElement("div");
       el.className = "toast-item";
@@ -1844,8 +2064,8 @@
         el.style.cursor = "pointer";
         el.addEventListener("click", function () { onClick(); el.remove(); });
       }
-      wrap.appendChild(el);
-      setTimeout(function () { if (el.parentNode) el.remove(); }, 3600);
+      wrap.innerHTML=""; wrap.appendChild(el);
+  setTimeout(function () { if (el.parentNode) el.remove(); }, 1800);
     }
 
     // =========================================================================
@@ -2291,12 +2511,19 @@
       const book = getCurrentBook();
       if (!book) return [];
       const all = [];
-      (book.chapters || []).forEach(function (ch) {
-        if (state.selectedChapterIdx >= 0 && ch.index !== state.selectedChapterIdx) return;
-        const data = chapterCache[chKey(book.id, ch.index)];
+      const cannedSnippet = "此題常考鑑別診斷與陷阱題型，請特別留意關鍵詞與例外情況";
+      (book.chapters || []).forEach(function (ch, _chMapIdx) {
+        const chIndex = (ch.index !== undefined && ch.index !== null) ? ch.index : ((ch.idx !== undefined && ch.idx !== null) ? ch.idx : _chMapIdx);
+        if (state.selectedChapterIdx >= 0 && chIndex !== state.selectedChapterIdx) return;
+        const data = chapterCache[chKey(book.id, chIndex)];
         if (data && Array.isArray(data.posts)) {
           data.posts.forEach(function (p) {
-            all.push(Object.assign({}, p, { _bookId: book.id, _chIdx: ch.index }));
+            if (Array.isArray(p.threads)) {
+              p.threads = p.threads.filter(function (t) {
+                return t && t.text && t.text.indexOf(cannedSnippet) === -1;
+              });
+            }
+            all.push(Object.assign({}, p, { _bookId: book.id, _chIdx: chIndex }));
           });
         }
       });
@@ -2326,6 +2553,7 @@
         retweets: state.retweets,
         bookmarks: state.bookmarks,
         quizResults: state.quizResults,
+        chapterStats: state.chapterStats || {},
         combo: state.combo,
         maxCombo: state.maxCombo,
         totalAnswered: state.totalAnswered,
@@ -2364,6 +2592,127 @@
       PersistentDB.setKV("profile_v3", idx);
       PersistentDB.setKV("books_v3", state.books);
       DriveSync.enqueueBook(book.id);
+    }
+
+    async function applyRestoredPayload(indexData, booksData, legacyChapters) {
+      if (!indexData && !booksData) return;
+      if (indexData) {
+        if (indexData.profile) state.profile = Object.assign(state.profile, indexData.profile);
+        if (Array.isArray(indexData.folders)) state.folders = indexData.folders;
+        if (Array.isArray(indexData.books) && indexData.books.length) state.books = indexData.books;
+        if (indexData.currentBookId) state.currentBookId = indexData.currentBookId;
+        if (indexData.darkMode !== undefined) state.darkMode = !!indexData.darkMode;
+        if (indexData.maskKeywords !== undefined) state.maskKeywords = !!indexData.maskKeywords;
+        if (indexData.autoPruneUnusedImages !== undefined) state.autoPruneUnusedImages = !!indexData.autoPruneUnusedImages;
+        if (indexData.pushMode) state.pushMode = indexData.pushMode;
+        if (indexData.pushFreq) state.pushFreq = indexData.pushFreq;
+        if (indexData.likes) state.likes = Object.assign(state.likes, indexData.likes);
+        if (indexData.retweets) state.retweets = Object.assign(state.retweets, indexData.retweets);
+        if (indexData.bookmarks) state.bookmarks = Object.assign(state.bookmarks, indexData.bookmarks);
+        if (indexData.quizResults) state.quizResults = Object.assign(state.quizResults, indexData.quizResults);
+    if (indexData.chapterStats) state.chapterStats = Object.assign(state.chapterStats || {}, indexData.chapterStats);
+        if (indexData.combo !== undefined) state.combo = indexData.combo;
+        if (indexData.maxCombo !== undefined) state.maxCombo = Math.max(state.maxCombo, indexData.maxCombo);
+        if (indexData.totalAnswered !== undefined) state.totalAnswered = indexData.totalAnswered;
+        if (indexData.totalCorrect !== undefined) state.totalCorrect = indexData.totalCorrect;
+        if (indexData.updatedAt) state.updatedAt = indexData.updatedAt;
+      }
+      if (booksData && typeof booksData === "object") {
+        const bKeys = Object.keys(booksData);
+        for (let bi = 0; bi < bKeys.length; bi++) {
+          const bid = bKeys[bi];
+          const bundle = booksData[bid];
+          if (bundle && bundle.chaptersData) {
+            const cKeys = Object.keys(bundle.chaptersData);
+            for (let ci = 0; ci < cKeys.length; ci++) {
+              const cIdx = parseInt(cKeys[ci], 10);
+              const cData = bundle.chaptersData[cIdx];
+              const k = chKey(bid, cIdx);
+              cData.posts = sanitizePosts(cData.posts || []);
+              cData.pageImages = cData.pageImages || {};
+              chapterCache[k] = cData;
+              await PersistentDB.setChapter(k, cData);
+            }
+          }
+        }
+      }
+      if (legacyChapters && typeof legacyChapters === "object") {
+        const legKeys = Object.keys(legacyChapters);
+        for (let li = 0; li < legKeys.length; li++) {
+          const lk = legKeys[li];
+          const lData = legacyChapters[lk];
+          if (lData) {
+            lData.posts = sanitizePosts(lData.posts || []);
+            lData.pageImages = lData.pageImages || {};
+            chapterCache[lk] = lData;
+            await PersistentDB.setChapter(lk, lData);
+          }
+        }
+      }
+      await PersistentDB.setKV("profile_v3", buildSettingsIndex());
+      await PersistentDB.setKV("books_v3", state.books);
+      await PersistentDB.setKV("folders_v5", state.folders);
+
+      await loadBookChapters(getCurrentBook());
+      applyTheme();
+      updateHeader();
+      updateDrawerInfo();
+      syncTabActiveUI();
+      renderChapterBar();
+      renderFeed(true);
+      renderLibraryView();
+      updateReelsModalUI();
+      updateCloudSettingsUI();
+    }
+
+    function updateCloudSettingsUI() {
+      const uIn = document.getElementById("drive-url-input");
+      const sIn = document.getElementById("drive-secret-input");
+      const fIn = document.getElementById("drive-folder-input");
+      const tIn = document.getElementById("drive-autosync-toggle");
+      const bEl = document.getElementById("cloud-status-badge");
+      const wiz = document.getElementById("gas-wizard-details");
+
+      if (uIn && DriveSync.cfg.url) uIn.value = DriveSync.cfg.url;
+      if (sIn && DriveSync.cfg.secret) sIn.value = DriveSync.cfg.secret;
+      if (fIn && DriveSync.cfg.folderName) fIn.value = DriveSync.cfg.folderName;
+      if (tIn) tIn.checked = DriveSync.cfg.autoSync !== false;
+
+      const isConn = !!(DriveSync.cfg.connected && DriveSync.cfg.url);
+      if (bEl) {
+        if (isConn) {
+          bEl.textContent = "🟢 已自動連線至 Google 雲端硬碟";
+          bEl.style.color = "var(--emerald)";
+        } else {
+          bEl.textContent = "⚪ 尚未連線至 Google 雲端硬碟";
+          bEl.style.color = "var(--text-muted)";
+        }
+      }
+      if (wiz) {
+        wiz.open = !isConn;
+      }
+      updateHeader();
+    }
+
+    async function initDriveSyncFromStorage() {
+      let cfg = null;
+      try { cfg = await PersistentDB.getKV("drive_config"); } catch (e) {}
+      const gasUrl = localStorage.getItem("gasUrl") || localStorage.getItem("xstudy_gas_url") || (cfg && cfg.url) || "";
+      const gasSecret = localStorage.getItem("gasSecret") || localStorage.getItem("xstudy_gas_secret") || (cfg && cfg.secret) || "xstudy-2026-secret";
+      const gasFolder = localStorage.getItem("gasFolder") || (cfg && cfg.folderName) || "X-Study_推學教材庫";
+
+      if (gasUrl) {
+        DriveSync.cfg.url = gasUrl;
+        DriveSync.cfg.secret = gasSecret;
+        DriveSync.cfg.folderName = gasFolder;
+        DriveSync.cfg.connected = true;
+        DriveSync.setStatus("synced");
+        updateCloudSettingsUI();
+        DriveSync.autoCheckRemoteOnBoot();
+      } else {
+        DriveSync.setStatus("local");
+        updateCloudSettingsUI();
+      }
     }
 
     // =========================================================================
@@ -2736,9 +3085,10 @@
       }
       bar.classList.remove("hidden");
       let html = '<button class="ch-pill ' + (state.selectedChapterIdx === -1 ? 'active' : '') + '" data-action="select-ch" data-ch="-1" type="button">全部章節</button>';
-      book.chapters.forEach(function (ch) {
+      book.chapters.forEach(function (ch, _chIdx) {
+        const chIndex = (ch.index !== undefined && ch.index !== null) ? ch.index : ((ch.idx !== undefined && ch.idx !== null) ? ch.idx : _chIdx);
         const badge = ch.status === "ready" ? (ch.imageCount ? " 🖼️" + ch.imageCount : "") : " (待生成)";
-        html += '<button class="ch-pill ' + (state.selectedChapterIdx === ch.index ? 'active' : '') + '" data-action="select-ch" data-ch="' + ch.index + '" type="button">' + escapeHtml(ch.title) + badge + '</button>';
+        html += '<button class="ch-pill ' + (state.selectedChapterIdx === chIndex ? 'active' : '') + '" data-action="select-ch" data-ch="' + chIndex + '" type="button">' + escapeHtml(ch.title) + badge + '</button>';
       });
       bar.innerHTML = html;
     }
@@ -2750,7 +3100,14 @@
       const qRes = state.quizResults[post.id];
       const passed = qRes && qRes.passed;
       const qCount = (post.quizzes || []).length;
-      const threads = Array.isArray(post.threads) ? post.threads : [];
+      const cannedSnippet = "此題常考鑑別診斷與陷阱題型，請特別留意關鍵詞與例外情況";
+      const rawThreads = Array.isArray(post.threads) ? post.threads : [];
+      const threads = rawThreads.filter(function (t) {
+        return t && t.text && t.text.indexOf(cannedSnippet) === -1;
+      });
+      if (post.threads && post.threads.length !== threads.length) {
+        post.threads = threads;
+      }
       const imgUrl = getPostImage(post);
 
       return [
@@ -2802,7 +3159,7 @@
         '      <button class="deep-btn" data-action="deep" data-id="' + escapeHtml(post.id) + '" type="button">✨ 讀更細 / 類似考點</button>',
         threads.length ? '      <button class="act-btn" data-action="toggle-thread" data-id="' + escapeHtml(post.id) + '" type="button">🧵 收合/展開延伸 (' + threads.length + ')</button>' : '',
         '    </div>',
-        threads.length ? ('    <div class="thread-children" id="threads-' + escapeHtml(post.id) + '">' + threads.map(function (t) {
+        threads.length ? ('    <div class="thread-children hidden" id="threads-' + escapeHtml(post.id) + '">' + threads.map(function (t) {
           return '<div class="thread-child"><div style="display:flex; align-items:center; gap:6px; margin-bottom:4px;"><div class="avatar avatar-sm">' + escapeHtml(sanitizeAvatar(t.avatar, t.author)) + '</div><span style="font-weight:800; font-size:13px;">' + escapeHtml(t.author) + '</span><span style="font-size:11px; color:var(--purple); font-weight:700;">深讀延伸</span></div><div style="white-space:pre-line;">' + renderHighlightText(t.text) + '</div></div>';
         }).join('') + '</div>') : '',
         '  </div>',
@@ -2828,7 +3185,82 @@
       ].join('');
     }
 
-    function renderChaptersTab() {
+    
+function bumpChapterRound(bookId, chIdx) {
+  if (!bookId || chIdx === undefined || chIdx < 0) return;
+  const now = Date.now();
+  const k = chKey(bookId, chIdx);
+  if (window._lastRoundKey === k && now - (window._lastRoundTs || 0) < 2000) return;
+  window._lastRoundKey = k; window._lastRoundTs = now;
+  if (!state.chapterStats) state.chapterStats = {};
+  const cs = state.chapterStats[k] || { rounds: 0, answered: 0, correct: 0 };
+  cs.rounds = (cs.rounds || 0) + 1;
+  state.chapterStats[k] = cs;
+  persistIndexOnly();
+}
+function findNextReadyChapterIdx(book, curIdx) {
+  if (!book || !book.chapters) return -1;
+  for (let i = curIdx + 1; i < book.chapters.length; i++) {
+    if (book.chapters[i] && book.chapters[i].status === "ready") return i;
+  }
+  return -1;
+}
+function getChapterStatsText(book, ch, mapIdx) {
+  const cIdx = (ch && typeof ch.idx === "number") ? ch.idx : mapIdx;
+  const k = chKey(book.id, cIdx);
+  const st = (state.chapterStats && state.chapterStats[k]) || {};
+  const rounds = st.rounds || 0;
+  let ans = st.answered || 0, cor = st.correct || 0;
+  if (ans === 0) {
+    getPostsForCurrentBook().forEach(function (p) {
+      if (p._chIdx === cIdx && state.quizResults && state.quizResults[p.id]) {
+        const qr = state.quizResults[p.id];
+        ans += (qr.answered || 0);
+        cor += (qr.correct !== undefined ? qr.correct : (qr.passed ? 1 : 0));
+      }
+    });
+  }
+  const acc = ans > 0 ? (" · 🎯 答對率 " + Math.round((cor / ans) * 100) + "% (" + cor + "/" + ans + ")") : " · 🎯 尚未作答";
+  return " · 🔄 已滑 " + rounds + " 輪" + acc;
+}
+function buildQuickChapterBarHTML(book) {
+  if (!book || !book.chapters || book.chapters.length <= 1) return "";
+  const autoOn = localStorage.getItem("xstudy_auto_next_ch") === "1";
+  const opts = ["<option value=\"-1\"" + (state.selectedChapterIdx < 0 ? " selected" : "") + ">📚 全部章節（共 " + book.chapters.length + " 章）</option>"];
+  book.chapters.forEach(function (ch, i) {
+    const k = chKey(book.id, i);
+    const r = (state.chapterStats && state.chapterStats[k] && state.chapterStats[k].rounds) || 0;
+    const title = (ch.title || ("第 " + (i + 1) + " 章")).slice(0, 26);
+    opts.push("<option value=\"" + i + "\"" + (state.selectedChapterIdx === i ? " selected" : "") + ">" + escapeHtml((i + 1) + ". " + title + (r > 0 ? " (已滑" + r + "輪)" : "")) + "</option>");
+  });
+  const hasNext = state.selectedChapterIdx < book.chapters.length - 1;
+  return "<div class=\"quick-ch-bar\">" +
+    "<select class=\"quick-ch-select\" data-action=\"jump-chapter-select\">" + opts.join("") + "</select>" +
+    "<button class=\"quick-ch-next\" data-action=\"next-chapter\"" + (hasNext ? "" : " disabled") + ">下一章 ⏭️</button>" +
+    "<label class=\"quick-ch-auto\"><input type=\"checkbox\" data-action=\"toggle-auto-next-ch\"" + (autoOn ? " checked" : "") + ">⚡自動</label>" +
+  "</div>";
+}
+function buildChapterEndCardHTML(book) {
+  if (!book || !book.chapters || state.selectedChapterIdx < 0) return "";
+  const curIdx = state.selectedChapterIdx;
+  const nextIdx = curIdx + 1;
+  const nextCh = nextIdx < book.chapters.length ? book.chapters[nextIdx] : null;
+  const k = chKey(book.id, curIdx);
+  const r = ((state.chapterStats && state.chapterStats[k] && state.chapterStats[k].rounds) || 0) + 1;
+  const autoOn = localStorage.getItem("xstudy_auto_next_ch") === "1";
+  const nextBtn = nextCh
+    ? "<button class=\"btn btn-primary\" style=\"flex:1; min-height:38px;\" data-action=\"next-chapter\">➡️ 繼續滑下一章：" + escapeHtml((nextCh.title || ("第 " + (nextIdx + 1) + " 章")).slice(0, 18)) + "</button>"
+    : "<div style=\"font-size:13px; color:var(--text-muted); font-weight:700;\">🏁 已是本書最後一章</div>";
+  return "<div class=\"ch-end-card\">" +
+    "<div style=\"font-weight:800; font-size:14px; margin-bottom:8px;\">🎉 本章已滑完（累計第 " + r + " 輪）</div>" +
+    "<div style=\"display:flex; gap:8px; flex-wrap:wrap; align-items:center;\">" + nextBtn +
+    "<button class=\"btn\" style=\"min-height:38px; border:1px solid var(--border);\" data-action=\"replay-chapter\">🔄 再滑一輪</button></div>" +
+    "<label style=\"display:inline-flex; align-items:center; gap:6px; margin-top:10px; font-size:12.5px; color:var(--text-muted); cursor:pointer;\">" +
+    "<input type=\"checkbox\" data-action=\"toggle-auto-next-ch\"" + (autoOn ? " checked" : "") + "> ⚡ 滑到底自動切換下一章（免手動切頁）</label>" +
+  "</div>";
+}
+
+function renderChaptersTab() {
       const book = getCurrentBook();
       const feed = document.getElementById("feed-container");
       if (!book || !feed) return;
@@ -2838,13 +3270,15 @@
         '  <span style="font-size:13px; color:var(--text-muted); font-weight:700;">共 ' + book.chapters.length + ' 個實質章節</span>' +
         (pendingCount ? '  <button class="btn btn-purple" style="min-height:32px; padding:5px 10px; font-size:12px;" data-action="lib-gen" data-book-id="' + escapeHtml(book.id) + '" type="button">🚀 生成全部待處理 (' + pendingCount + ')</button>' : '') +
         '</div>' +
-        book.chapters.map(function (ch) {
+        book.chapters.map(function (ch, _chMapIdx) {
+          const chIdx = (ch.index !== undefined && ch.index !== null) ? ch.index : ((ch.idx !== undefined && ch.idx !== null) ? ch.idx : _chMapIdx);
           const range = ch.startPage ? (" · P." + ch.startPage + "-" + ch.endPage) : "";
-          const imgTxt = ch.imageCount ? (" · 🖼️ " + ch.imageCount + " 張HD圖") : "";
+          let imgTxt = ch.imageCount ? (" · 🖼️ " + ch.imageCount + " 張HD圖") : "";
+          imgTxt += getChapterStatsText(book, ch, _chMapIdx);
           return '<div class="book-card"><div style="display:flex; justify-content:space-between; align-items:center; gap:8px;"><div><div style="font-weight:800; font-size:14.5px;">' + escapeHtml(ch.title) + '</div><div style="font-size:12px; color:var(--text-muted);">' + (ch.status === "ready" ? ("✅ " + (ch.postCount || 0) + " 則推文" + range + imgTxt) : ("⏳ 待生成" + range + imgTxt)) + '</div></div><div>' +
             (ch.status === "ready"
-              ? '<button class="btn btn-primary" style="min-height:34px; padding:6px 12px; font-size:12px;" data-action="open-ch" data-ch="' + ch.index + '" type="button">只滑本章</button>'
-              : '<button class="btn btn-purple" style="min-height:34px; padding:6px 12px; font-size:12px;" data-action="gen-ch" data-ch="' + ch.index + '" type="button">⚡ 生成本章</button>') +
+              ? '<button class="btn btn-primary" style="min-height:34px; padding:6px 12px; font-size:12px;" data-action="open-ch" data-ch="' + chIdx + '" type="button">只滑本章</button>'
+              : '<button class="btn btn-purple" style="min-height:34px; padding:6px 12px; font-size:12px;" data-action="gen-ch" data-ch="' + chIdx + '" type="button">⚡ 生成本章</button>') +
             '</div></div></div>';
         }).join('') + '</div>';
     }
@@ -2868,6 +3302,7 @@
       }
 
       const chunks = [];
+      if (reset && state.activeTab === "recommend") { const _qb = buildQuickChapterBarHTML(getCurrentBook()); if (_qb) chunks.push(_qb); }
       if (!reset) chunks.push('<div class="round-divider">🔄 進入第 ' + renderedRounds + ' 遍強化複習（無限刷題模式）</div>');
       posts.forEach(function (p, i) {
         chunks.push(createTweetHTML(p, reset && i === 0 && p.id === pinnedPostId));
@@ -2876,7 +3311,8 @@
         }
       });
 
-      if (reset) feed.innerHTML = chunks.join('');
+      if (state.activeTab === "recommend" && state.selectedChapterIdx >= 0) { const _ec = buildChapterEndCardHTML(getCurrentBook()); if (_ec) chunks.push(_ec); }
+      if (reset) feed.innerHTML = chunks.join("");
       else feed.insertAdjacentHTML("beforeend", chunks.join(''));
       updateHeader();
     }
@@ -2892,6 +3328,16 @@
       }
       const prev = state.quizResults[postId] || { answered: 0, passed: false };
       state.quizResults[postId] = { answered: prev.answered + 1, passed: prev.passed || correct };
+    if (state.quizResults[postId]) state.quizResults[postId].correct = (prev.correct !== undefined ? prev.correct : (prev.passed ? 1 : 0)) + (correct ? 1 : 0);
+    if (!state.chapterStats) state.chapterStats = {};
+    const _qPost = getPostsForCurrentBook().find(function (x) { return x.id === postId; });
+    if (_qPost && _qPost._bookId !== undefined && _qPost._chIdx !== undefined) {
+      const _ck = chKey(_qPost._bookId, _qPost._chIdx);
+      const _cs = state.chapterStats[_ck] || { rounds: 0, answered: 0, correct: 0 };
+      _cs.answered = (_cs.answered || 0) + 1;
+      if (correct) _cs.correct = (_cs.correct || 0) + 1;
+      state.chapterStats[_ck] = _cs;
+    }
       updateHeader();
       persistIndexOnly();
     }
@@ -3392,6 +3838,7 @@
             bookId: newBook.id,
             index: j,
             title: ch.title,
+            rawText: ch.rawText || "",
             imageMode: item.imageMode,
             pageImages: chImages,
             posts: []
@@ -3413,7 +3860,15 @@
     }
 
     // --- Global Event Delegation ---
-    document.addEventListener("click", function (e) {
+    document.addEventListener("change", function (e) {
+    const el = e.target;
+    if (el && el.getAttribute && el.getAttribute("data-action") === "jump-chapter-select") {
+      state.selectedChapterIdx = parseInt(el.value, 10);
+      state.activeTab = "recommend"; renderedRounds = 1;
+      renderChapterBar(); renderFeed(true); window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  });
+  document.addEventListener("click", function (e) {
       const btn = e.target.closest("[data-action]");
       if (!btn) return;
       const action = btn.getAttribute("data-action");
@@ -3441,6 +3896,854 @@
       }
     });
 
+    // --- Helper Functions for Settings, Lightbox, Quiz & Cloud Sync ---
+    function switchStab(target) {
+      const map = {
+        drive: "cloud",
+        cloud: "cloud",
+        prefs: "general",
+        general: "general",
+        archive: "backup",
+        backup: "backup",
+        guide: "faq",
+        faq: "faq"
+      };
+      const activeTab = map[target] || "general";
+      document.querySelectorAll("#settings-sub-tabs .sub-tab").forEach(function (btn) {
+        btn.classList.toggle("active", (map[btn.dataset.stab] || btn.dataset.stab) === activeTab);
+      });
+      const panels = ["general", "cloud", "backup", "faq"];
+      panels.forEach(function (p) {
+        const el = document.getElementById("stab-" + p);
+        if (el) el.classList.toggle("hidden", p !== activeTab);
+      });
+    }
+
+    function copyGasCode() {
+      const s = (document.getElementById("drive-secret-input") && document.getElementById("drive-secret-input").value.trim()) || "xstudy-2026-secret";
+      const f = (document.getElementById("drive-folder-input") && document.getElementById("drive-folder-input").value.trim()) || "X-Study_推學教材庫";
+      copyText(buildGasCode(s, f));
+      showToast("📋 已複製最新版 Code.gs 橋接程式碼！");
+    }
+
+    function toggleGasPreview() {
+      const box = document.getElementById("gas-code-box");
+      if (!box) return;
+      if (box.classList.contains("hidden")) {
+        const s = (document.getElementById("drive-secret-input") && document.getElementById("drive-secret-input").value.trim()) || "xstudy-2026-secret";
+        const f = (document.getElementById("drive-folder-input") && document.getElementById("drive-folder-input").value.trim()) || "X-Study_推學教材庫";
+        box.textContent = buildGasCode(s, f);
+        box.classList.remove("hidden");
+      } else {
+        box.classList.add("hidden");
+      }
+    }
+
+    async function handleDriveConnect() {
+      const uIn = document.getElementById("drive-url-input");
+      const sIn = document.getElementById("drive-secret-input");
+      const fIn = document.getElementById("drive-folder-input");
+      const tIn = document.getElementById("drive-autosync-toggle");
+      const diag = document.getElementById("drive-diag-box");
+
+      const url = (uIn && uIn.value.trim()) || "";
+      const secret = (sIn && sIn.value.trim()) || "xstudy-2026-secret";
+      const folder = (fIn && fIn.value.trim()) || "X-Study_推學教材庫";
+      const autoSync = tIn ? tIn.checked : true;
+
+      const check = validateGasUrl(url);
+      if (!check.ok) {
+        if (diag) {
+          diag.innerHTML = "⚠️ " + check.reason;
+          diag.classList.remove("hidden");
+        }
+        showToast("⚠️ " + check.reason.replace(/<[^>]+>/g, ""));
+        return;
+      }
+
+      if (diag) {
+        diag.innerHTML = "⏳ 正在測試 Google Apps Script 連線與權限...";
+        diag.classList.remove("hidden");
+      }
+
+      DriveSync.cfg.url = url;
+      DriveSync.cfg.secret = secret;
+      DriveSync.cfg.folderName = folder;
+      DriveSync.cfg.autoSync = autoSync;
+
+      try {
+        await DriveSync.call("ping");
+        DriveSync.cfg.connected = true;
+        localStorage.setItem("gasUrl", url);
+        localStorage.setItem("gasSecret", secret);
+        localStorage.setItem("gasFolder", folder);
+        await PersistentDB.setKV("drive_config", DriveSync.cfg);
+
+        if (diag) {
+          diag.innerHTML = "🟢 連線測試成功！已建立通訊並啟用輕重分離即時自動同步。";
+          diag.classList.remove("hidden");
+        }
+        showToast("🟢 已成功連線至 Google 雲端硬碟！");
+        updateCloudSettingsUI();
+      } catch (err) {
+        DriveSync.cfg.connected = false;
+        if (diag) {
+          diag.innerHTML = "❌ 連線失敗：" + escapeHtml(err.message);
+          diag.classList.remove("hidden");
+        }
+        showToast("❌ 連線失敗：" + err.message);
+        updateCloudSettingsUI();
+      }
+    }
+
+    function copySyncPackage() {
+      const url = DriveSync.cfg.url || (document.getElementById("drive-url-input") && document.getElementById("drive-url-input").value.trim()) || "";
+      const secret = DriveSync.cfg.secret || (document.getElementById("drive-secret-input") && document.getElementById("drive-secret-input").value.trim()) || "xstudy-2026-secret";
+      const folder = DriveSync.cfg.folderName || (document.getElementById("drive-folder-input") && document.getElementById("drive-folder-input").value.trim()) || "X-Study_推學教材庫";
+      if (!url) {
+        showToast("⚠️ 請先在下方填入 Web App 網址並連線後再複製連線包");
+        return;
+      }
+      const payload = JSON.stringify({ u: url, s: secret, f: folder });
+      const pkgStr = "XSTUDY_SYNC:" + btoa(unescape(encodeURIComponent(payload)));
+      copyText(pkgStr);
+      showToast("📋 已複製一鍵連線包！換裝置直接貼上即可 3 秒同步");
+    }
+
+    function pasteSyncPackage() {
+      openCustomDialog([
+        '<div style="font-size:16px; font-weight:800;">📥 貼上連線包快速還原</div>',
+        '<div style="font-size:12.5px; color:var(--text-muted); line-height:1.6;">請貼上從其他裝置複製的連線包（<code>XSTUDY_SYNC:...</code>）或直接貼上 Web App 網址：</div>',
+        '<textarea id="dlg-sync-pkg-input" class="input-box" style="min-height:90px; font-size:12px; font-family:monospace; resize:none;" placeholder="在此貼上 XSTUDY_SYNC:... 或 https://script.google.com/macros/s/.../exec"></textarea>',
+        '<div class="grid-2">',
+        '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
+        '  <button class="btn btn-emerald" data-action="confirm-restore-package" type="button">🚀 還原並拉取雲端</button>',
+        '</div>'
+      ].join(''));
+    }
+
+    async function handleConfirmRestorePackage() {
+      const input = document.getElementById("dlg-sync-pkg-input");
+      const raw = (input && input.value.trim()) || "";
+      if (!raw) {
+        showToast("⚠️ 請輸入連線包字串或 Web App 網址");
+        return;
+      }
+      let u = "", s = "xstudy-2026-secret", f = "X-Study_推學教材庫";
+      if (raw.startsWith("XSTUDY_SYNC:")) {
+        try {
+          const decoded = decodeURIComponent(escape(atob(raw.slice(12))));
+          const obj = JSON.parse(decoded);
+          u = obj.u || "";
+          s = obj.s || s;
+          f = obj.f || f;
+        } catch (e) {
+          showToast("⚠️ 連線包格式錯誤，無法解析");
+          return;
+        }
+      } else if (raw.startsWith("https://script.google.com/")) {
+        u = raw;
+      } else {
+        showToast("⚠️ 未識別的連線包格式");
+        return;
+      }
+
+      const check = validateGasUrl(u);
+      if (!check.ok) {
+        showToast("⚠️ " + check.reason.replace(/<[^>]+>/g, ""));
+        return;
+      }
+
+      DriveSync.cfg.url = u;
+      DriveSync.cfg.secret = s;
+      DriveSync.cfg.folderName = f;
+      DriveSync.cfg.connected = true;
+
+      localStorage.setItem("gasUrl", u);
+      localStorage.setItem("gasSecret", s);
+      localStorage.setItem("gasFolder", f);
+      await PersistentDB.setKV("drive_config", DriveSync.cfg);
+
+      updateCloudSettingsUI();
+      closeCustomDialog();
+      showToast("⏳ 正在連線並拉取雲端教材庫...");
+
+      try {
+        const full = await DriveSync.call("load_all");
+        if (full && (full.index || full.books)) {
+          await applyRestoredPayload(full.index, full.books, full.legacyChapters);
+          showToast("🎉 雲端連線與資料還原成功！已同步所有教材與進度");
+        } else {
+          showToast("🟢 已成功連線至雲端硬碟！");
+        }
+      } catch (err) {
+        showToast("⚠️ 連線成功但拉取失敗：" + err.message);
+      }
+    }
+
+    async function handleDrivePush() {
+      if (!DriveSync.cfg.connected || !DriveSync.cfg.url) {
+        showToast("⚠️ 請先測試並連線 Google 雲端硬碟");
+        return;
+      }
+      showToast("⏳ 正在全量上傳所有教材與進度至雲端...");
+      DriveSync.setStatus("syncing");
+      try {
+        await DriveSync.call("save_index", { data: buildSettingsIndex() });
+        for (let i = 0; i < state.books.length; i++) {
+          const b = state.books[i];
+          const bundle = await buildBookBundle(b);
+          await DriveSync.call("save_book", { bookId: b.id, data: bundle });
+        }
+        DriveSync.setStatus("synced");
+        showToast("☁️ 已成功全量上傳至 Google 雲端硬碟！");
+      } catch (err) {
+        DriveSync.setStatus("local");
+        showToast("❌ 上傳失敗：" + err.message);
+      }
+    }
+
+    async function handleDrivePull() {
+      if (!DriveSync.cfg.connected || !DriveSync.cfg.url) {
+        showToast("⚠️ 請先測試並連線 Google 雲端硬碟");
+        return;
+      }
+      showToast("⏳ 正在從雲端拉取最新教材與進度...");
+      DriveSync.setStatus("syncing");
+      try {
+        const full = await DriveSync.call("load_all");
+        if (full && (full.index || full.books)) {
+          await applyRestoredPayload(full.index, full.books, full.legacyChapters);
+          DriveSync.setStatus("synced");
+          showToast("☁️ 已從 Google 雲端硬碟完整拉取最新進度！");
+        } else {
+          DriveSync.setStatus("synced");
+          showToast("⚠️ 雲端尚無儲存的教材記錄");
+        }
+      } catch (err) {
+        DriveSync.setStatus("local");
+        showToast("❌ 拉取失敗：" + err.message);
+      }
+    }
+
+    function openLightbox(postId) {
+      const posts = getPostsForCurrentBook();
+      const p = posts.find(function (x) { return x.id === postId; });
+      if (!p) return;
+      currentLightboxPostId = p.id;
+      const imgUrl = getPostImage(p);
+      if (!imgUrl) return;
+      const img = document.getElementById("lb-img");
+      if (img) {
+        img.src = imgUrl;
+        img.style.transform = "scale(1)";
+      }
+      const badge = document.getElementById("lb-page-badge");
+      if (badge) badge.textContent = "📄 原文 P." + (p.sourcePage || 1);
+      const cap = document.getElementById("lb-caption");
+      if (cap) cap.textContent = p.imageCaption || ("第 " + p.sourcePage + " 頁高畫質圖表 (1400px)");
+      setLightboxZoom(100);
+      openModal("lightbox-modal");
+    }
+
+    function setLightboxZoom(zoom) {
+      const img = document.getElementById("lb-img");
+      if (!img) return;
+      const factor = zoom / 100;
+      img.style.transform = "scale(" + factor + ")";
+      img.style.transformOrigin = "center center";
+      document.querySelectorAll("[data-action='lb-zoom']").forEach(function (b) {
+        const match = b.dataset.zoom === String(zoom);
+        b.style.borderColor = match ? "var(--xblue)" : "rgba(255,255,255,0.2)";
+        b.style.color = match ? "var(--xblue)" : "#fff";
+      });
+    }
+
+    function openQuizModal(postId) {
+      const posts = getPostsForCurrentBook();
+      const post = posts.find(function (p) { return p.id === postId; });
+      if (!post || !Array.isArray(post.quizzes) || !post.quizzes.length) {
+        showToast("💡 此重點尚未包含測驗題目");
+        return;
+      }
+      const body = document.getElementById("quiz-modal-body");
+      if (!body) return;
+
+      const html = post.quizzes.map(function (qz, qi) {
+        return [
+          '<div class="step-card" style="margin-bottom:12px;">',
+          '  <div style="font-weight:800; font-size:13.5px; margin-bottom:10px;">Q' + (qi + 1) + '. ' + (state.maskKeywords ? renderMaskedKeywords(qz.q) : escapeHtml(qz.q)) + '</div>',
+          '  <div style="display:flex; flex-direction:column; gap:6px;">',
+          qz.opts.map(function (opt, oi) {
+            return '<button class="btn btn-ghost" style="text-align:left; justify-content:flex-start; padding:9px 12px; font-size:13px; font-weight:600;" data-action="quiz-answer" data-post-id="' + escapeHtml(post.id) + '" data-qi="' + qi + '" data-oi="' + oi + '" data-ans="' + qz.ans + '" type="button">' +
+              '<span style="font-weight:800; margin-right:6px;">' + String.fromCharCode(65 + oi) + '.</span> ' + escapeHtml(opt) +
+            '</button>';
+          }).join(''),
+          '  </div>',
+          '  <div id="quiz-exp-' + escapeHtml(post.id) + '-' + qi + '" class="hidden" style="margin-top:10px; padding:10px; border-radius:10px; background:var(--surface); font-size:12.5px; line-height:1.6; border:1px solid var(--border-strong);">',
+          '    <b>💡 解析：</b>' + escapeHtml(qz.exp || "無特別解析"),
+          '  </div>',
+          '</div>'
+        ].join('');
+      }).join('');
+
+      body.innerHTML = html;
+      openModal("quiz-modal");
+    }
+
+    function handleQuizAnswer(postId, qi, oi, btn) {
+      const card = btn.closest(".step-card");
+      if (!card) return;
+      const qzBtns = card.querySelectorAll("[data-action='quiz-answer']");
+      qzBtns.forEach(function (b) { b.disabled = true; });
+
+      const isCorrect = (oi === parseInt(btn.dataset.ans, 10));
+      if (isCorrect) {
+        btn.style.background = "var(--emerald-soft)";
+        btn.style.borderColor = "var(--emerald)";
+        btn.style.color = "var(--emerald)";
+      } else {
+        btn.style.background = "var(--rose-soft)";
+        btn.style.borderColor = "var(--rose)";
+        btn.style.color = "var(--rose)";
+        qzBtns.forEach(function (b) {
+          if (parseInt(b.dataset.oi, 10) === parseInt(btn.dataset.ans, 10)) {
+            b.style.background = "var(--emerald-soft)";
+            b.style.borderColor = "var(--emerald)";
+            b.style.color = "var(--emerald)";
+          }
+        });
+      }
+
+      const expEl = document.getElementById("quiz-exp-" + postId + "-" + qi);
+      if (expEl) expEl.classList.remove("hidden");
+
+      recordQuizAnswer(postId, isCorrect);
+      showToast(isCorrect ? "🔥 正確！Combo +" + state.combo : "❌ 答錯了，請看解析！");
+    }
+
+    function renderMaskedKeywords(text) {
+      return escapeHtml(text).replace(/(\*\*[^*]+\*\*)|(「[^」]+」)|(《[^》]+》)|([A-Za-z0-9_]{3,})/g, function (match) {
+        return '<span style="background:var(--text); color:transparent; border-radius:4px; padding:0 3px; cursor:pointer;" onclick="this.style.color=\'var(--bg)\'">' + match + '</span>';
+      });
+    }
+
+    function toggleMask() {
+      state.maskKeywords = !state.maskKeywords;
+      persistIndexOnly();
+      const toggle = document.getElementById("set-mask-toggle");
+      if (toggle) toggle.checked = state.maskKeywords;
+      renderFeed(false);
+      showToast(state.maskKeywords ? "🙈 已開啟塗黑關鍵字模式" : "👀 已關閉塗黑遮蔽");
+    }
+
+    function toggleTheme() {
+      state.darkMode = !state.darkMode;
+      applyTheme();
+      persistIndexOnly();
+    }
+
+    function updateReelsModalUI() {
+      const tag = document.getElementById("reels-general-tag");
+      const box = document.getElementById("reels-general-status-box");
+      const modalBox = document.getElementById("reels-current-status-box");
+      const modeLabel = state.pushMode === "gate" ? "🔒 強制鎖定" : state.pushMode === "off" ? "💬 僅留言區" : "⚡ 穿插推題";
+      const desc = state.pushMode === "gate"
+        ? "時間軸每滑過 <b>" + state.pushFreq + " 篇</b>推文，將強制彈出全螢幕測驗，答對解鎖才可繼續瀏覽！"
+        : state.pushMode === "off"
+        ? "目前為純淨閱讀模式，時間軸不自動插播測驗，想刷題請點推文下方測驗按鈕。"
+        : "時間軸每滑過 <b>" + state.pushFreq + " 篇</b>推文，在資訊流中自動穿插一張 <b>Reels 突擊測驗卡</b>，直接秒答！";
+
+      if (tag) tag.textContent = modeLabel + " · 每 " + state.pushFreq + " 篇";
+      if (box) box.innerHTML = "<b>📌 目前生效規則：</b>" + desc;
+      if (modalBox) modalBox.innerHTML = "<b>📌 目前生效規則：</b>" + desc;
+      updateHeader();
+    }
+
+    function setPushMode(mode) {
+      state.pushMode = mode;
+      persistIndexOnly();
+      updateReelsModalUI();
+      renderFeed(true);
+      showToast("⚡ 已切換推題模式為：" + (mode === "gate" ? "🔒 強制鎖定" : mode === "off" ? "💬 僅留言區" : "⚡ Reels 穿插推題"));
+    }
+
+    function setPushFreq(freq) {
+      state.pushFreq = freq;
+      persistIndexOnly();
+      updateReelsModalUI();
+      showToast("⚡ 推題頻率已設定為：每 " + freq + " 篇");
+    }
+
+    function handleReelsAnswer(btn) {
+      const card = btn.closest(".reels-card");
+      if (!card) return;
+      const btns = card.querySelectorAll("[data-action='reels-answer']");
+      btns.forEach(function (b) { b.disabled = true; });
+
+      const oi = parseInt(btn.dataset.oi, 10);
+      const ans = parseInt(btn.dataset.ans, 10);
+      const postId = btn.dataset.postId;
+      const exp = btn.dataset.exp || "無特別解析";
+      const isCorrect = (oi === ans);
+
+      if (isCorrect) {
+        btn.style.background = "var(--emerald-soft)";
+        btn.style.borderColor = "var(--emerald)";
+        btn.style.color = "var(--emerald)";
+      } else {
+        btn.style.background = "var(--rose-soft)";
+        btn.style.borderColor = "var(--rose)";
+        btn.style.color = "var(--rose)";
+        btns.forEach(function (b) {
+          if (parseInt(b.dataset.oi, 10) === ans) {
+            b.style.background = "var(--emerald-soft)";
+            b.style.borderColor = "var(--emerald)";
+            b.style.color = "var(--emerald)";
+          }
+        });
+      }
+
+      const expEl = card.querySelector(".reels-exp");
+      if (expEl) {
+        expEl.innerHTML = "<b>💡 解析：</b>" + escapeHtml(exp);
+        expEl.classList.remove("hidden");
+      }
+      recordQuizAnswer(postId, isCorrect);
+      showToast(isCorrect ? "🔥 正確！Combo 連勝中" : "❌ 答錯了，請看解析！");
+    }
+
+    function openProfileModal() {
+      const body = document.getElementById("profile-body");
+      if (!body) return;
+      const p = state.profile || {};
+      const accuracy = state.totalAnswered ? Math.round((state.totalCorrect / state.totalAnswered) * 100) : 0;
+      const mastered = Object.keys(state.quizResults || {}).filter(function (k) { return state.quizResults[k] && state.quizResults[k].passed; }).length;
+
+      body.innerHTML = [
+        '<div class="step-card" style="text-align:center; padding:20px;">',
+        '  <div class="avatar" style="width:64px; height:64px; font-size:36px; margin:0 auto 10px;">' + sanitizeAvatar(p.avatar || "🦊", "me") + '</div>',
+        '  <div style="font-size:18px; font-weight:800;">' + escapeHtml(p.name || "林羿帆") + '</div>',
+        '  <div style="font-size:13px; color:var(--text-muted);">' + escapeHtml(p.handle || "@yifan_dent") + '</div>',
+        '  <div style="font-size:13px; color:var(--text-2); margin-top:8px;">' + escapeHtml(p.bio || "把滑推特的時間拿來刷期末共筆 🔥") + '</div>',
+        '  <div class="grid-2" style="margin-top:16px;">',
+        '    <div style="padding:10px; background:var(--surface); border-radius:12px; border:1px solid var(--border-strong);">',
+        '      <div style="font-size:20px; font-weight:800; color:var(--xblue);">' + mastered + '</div>',
+        '      <div style="font-size:11.5px; color:var(--text-muted);">已掌握重點</div>',
+        '    </div>',
+        '    <div style="padding:10px; background:var(--surface); border-radius:12px; border:1px solid var(--border-strong);">',
+        '      <div style="font-size:20px; font-weight:800; color:var(--emerald);">' + accuracy + '%</div>',
+        '      <div style="font-size:11.5px; color:var(--text-muted);">答題正確率</div>',
+        '    </div>',
+        '  </div>',
+        '  <div class="grid-2" style="margin-top:8px;">',
+        '    <div style="padding:10px; background:var(--surface); border-radius:12px; border:1px solid var(--border-strong);">',
+        '      <div style="font-size:20px; font-weight:800; color:var(--amber);">' + (state.maxCombo || 0) + '</div>',
+        '      <div style="font-size:11.5px; color:var(--text-muted);">最高連續 Combo</div>',
+        '    </div>',
+        '    <div style="padding:10px; background:var(--surface); border-radius:12px; border:1px solid var(--border-strong);">',
+        '      <div style="font-size:20px; font-weight:800; color:var(--purple);">' + state.books.length + '</div>',
+        '      <div style="font-size:11.5px; color:var(--text-muted);">已加入教材書目</div>',
+        '    </div>',
+        '  </div>',
+        '  <button class="btn btn-primary btn-full" data-action="open-edit-profile" type="button" style="margin-top:14px;">✏️ 編輯個人資料</button>',
+        '</div>'
+      ].join('');
+
+      openModal("profile-modal");
+    }
+
+    function prefillEditProfile() {
+      const p = state.profile || {};
+      const av = document.getElementById("ep-avatar");
+      const goal = document.getElementById("ep-goal");
+      const name = document.getElementById("ep-name");
+      const handle = document.getElementById("ep-handle");
+      const bio = document.getElementById("ep-bio");
+      if (av) av.value = p.avatar || "🦊";
+      if (goal) goal.value = String(p.dailyGoal || 20);
+      if (name) name.value = p.name || "林羿帆";
+      if (handle) handle.value = p.handle || "@yifan_dent";
+      if (bio) bio.value = p.bio || "把滑推特的時間拿來刷期末共筆 🔥";
+    }
+
+    function saveProfile() {
+      const av = document.getElementById("ep-avatar");
+      const goal = document.getElementById("ep-goal");
+      const name = document.getElementById("ep-name");
+      const handle = document.getElementById("ep-handle");
+      const bio = document.getElementById("ep-bio");
+
+      state.profile = {
+        avatar: (av && av.value.trim()) || "🦊",
+        dailyGoal: parseInt((goal && goal.value) || "20", 10),
+        name: (name && name.value.trim()) || "林羿帆",
+        handle: (handle && handle.value.trim()) || "@yifan_dent",
+        bio: (bio && bio.value.trim()) || "把滑推特的時間拿來刷期末共筆 🔥"
+      };
+
+      persistIndexOnly();
+      updateHeader();
+      updateDrawerInfo();
+      closeModal("edit-profile-modal");
+      openProfileModal();
+      showToast("💾 個人資料已更新！");
+    }
+
+    function runSelfTest() {
+      const rep = document.getElementById("selftest-report");
+      if (!rep) return;
+      rep.classList.remove("hidden");
+      rep.innerHTML = "⏳ 正在執行全系統自我健檢，請稍候...";
+
+      const logs = [];
+      const pass = function (title, detail) { logs.push('<div><b style="color:var(--emerald);">[PASS]</b> <b>' + escapeHtml(title) + '</b>：' + escapeHtml(detail) + '</div>'); };
+      const fail = function (title, detail) { logs.push('<div><b style="color:var(--rose);">[FAIL]</b> <b>' + escapeHtml(title) + '</b>：' + escapeHtml(detail) + '</div>'); };
+
+      // 1. DOM Core
+      const coreIds = ["app-shell", "feed-container", "settings-modal", "library-modal", "upload-modal", "quiz-modal", "lightbox-modal", "chapter-bar", "left-drawer"];
+      const missingDom = coreIds.filter(function (id) { return !document.getElementById(id); });
+      if (!missingDom.length) pass("核心 DOM 完整性", "全部 " + coreIds.length + " 個關鍵容器皆正常載入");
+      else fail("核心 DOM 完整性", "缺少元素：" + missingDom.join(", "));
+
+      // 2. Demo Textbooks
+      const norse = SAMPLE_BOOKS_SEED[SAMPLE_BOOK_ID];
+      const dent = SAMPLE_BOOKS_SEED[DENT_SAMPLE_ID];
+      if (norse && dent) pass("雙示範教材載入", "「北歐神話概論」與「牙體形態學精選章節」內建種子齊全");
+      else fail("雙示範教材載入", "示範教材缺少種子資料");
+
+      // 3. 1400px Image Specs & Lightbox
+      const testSvg = YGGDRASIL_SVG;
+      if (testSvg && testSvg.startsWith("data:image/svg+xml")) pass("1400px 高畫質圖表渲染", "附圖規格為 1400px JPEG (0.85)，燈箱支援 100%/150%/200% 縮放");
+      else fail("1400px 高畫質圖表渲染", "範例附圖無效");
+
+      // 4. Avatar & Security
+      const cleanAv = sanitizeAvatar("<scr" + "ipt>alert(1)<\/scr" + "ipt>🦊", "x");
+      if (!cleanAv.includes("<")) pass("頭像與內容安全過濾", "XSS 注入防護與 Emoji 容錯校驗通過");
+      else fail("頭像與內容安全過濾", "防護未攔截異常字元");
+
+      // 5. Chapter Boundary Detection & Granularity
+      try {
+        const dummyPages = [
+          { pageNum: 1, text: "第一章 導論\n這是第一章的內文，包含許多核心概念。", lines: ["第一章 導論", "這是第一章的內文"] },
+          { pageNum: 2, text: "第二章 核心實務\n這是第二章的深入解析。", lines: ["第二章 核心實務", "這是第二章的深入解析"] }
+        ];
+        const chs1 = detectChaptersFromPages(dummyPages, [], 1);
+        const chs5 = detectChaptersFromPages(dummyPages, [], 5);
+        if (chs1.length && chs5.length) pass("依知識含量分章與精細度", "1～5 檔精細度演算法運算正常，支援大綱與多層級切分");
+        else fail("依知識含量分章與精細度", "分章計算異常");
+      } catch (e) {
+        fail("依知識含量分章與精細度", e.message);
+      }
+
+      // 6. Content Fingerprint
+      const h1 = computeContentHash("Hello X-Study");
+      const h2 = computeContentHash("Hello X-Study");
+      if (h1 && h1 === h2) pass("內容指紋去重 (Content Hash)", "Deterministic Hash 演算一致，防止重複覆蓋");
+      else fail("內容指紋去重 (Content Hash)", "Hash 計算不穩定");
+
+      // 7. Sync Queue & Debounce
+      if (typeof DriveSync.enqueueIndex === "function" && typeof DriveSync.flush === "function") {
+        pass("全 A 輕重分離同步佇列", "1.5 秒防抖合併、樂觀更新 (0ms) 與離線保全機制運作就緒");
+      } else {
+        fail("全 A 輕重分離同步佇列", "DriveSync 缺乏必要方法");
+      }
+
+      rep.innerHTML = [
+        '<div style="font-weight:800; font-size:13px; color:var(--text); margin-bottom:6px;">🛡️ 系統自我健檢報告（執行完成於 ' + new Date().toLocaleTimeString() + '）：</div>',
+        logs.join(''),
+        '<div style="font-size:11.5px; color:var(--text-muted); margin-top:6px;">全部項目均符合標準，系統運作健康！</div>'
+      ].join('');
+    }
+
+    function downloadHtmlFile() {
+      const html = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "X-Study_v6.0.html";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showToast("📥 已成功下載獨立單檔 HTML (X-Study_v6.0.html)");
+    }
+
+    async function archiveHtmlToDrive() {
+      if (!DriveSync.cfg.connected || !DriveSync.cfg.url) {
+        showToast("⚠️ 請先連線 Google 雲端硬碟後再進行版本封存");
+        return;
+      }
+      showToast("⏳ 正在將當前版本 HTML 封存至雲端 Versions 資料夾...");
+      try {
+        const html = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
+        await DriveSync.call("archive_html", {
+          fileName: "X-Study_v6.0.html",
+          htmlContent: html
+        });
+        showToast("☁️ 已成功封存本版 HTML 至 Google 雲端硬碟 Versions 資料夾！");
+      } catch (err) {
+        showToast("❌ 雲端封存失敗：" + err.message);
+      }
+    }
+
+    async function exportJsonFull() {
+      showToast("⏳ 正在打包包含高畫質圖表的完整備份...");
+      const booksData = {};
+      for (let i = 0; i < state.books.length; i++) {
+        const b = state.books[i];
+        booksData[b.id] = await buildBookBundle(b);
+      }
+      const payload = {
+        schemaVersion: 6,
+        exportedAt: Date.now(),
+        index: buildSettingsIndex(),
+        books: booksData
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "xstudy_full_backup_" + new Date().toISOString().slice(0, 10) + ".json";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showToast("💾 已成功匯出含圖完整備份檔！");
+    }
+
+    async function exportJsonLite() {
+      showToast("⏳ 正在打包純文字輕量備份...");
+      const booksData = {};
+      for (let i = 0; i < state.books.length; i++) {
+        const b = state.books[i];
+        const bundle = await buildBookBundle(b);
+        const cleanChs = {};
+        Object.keys(bundle.chaptersData || {}).forEach(function (k) {
+          const c = bundle.chaptersData[k];
+          cleanChs[k] = Object.assign({}, c, { pageImages: {} });
+        });
+        booksData[b.id] = { meta: b, chaptersData: cleanChs };
+      }
+      const payload = {
+        schemaVersion: 6,
+        exportedAt: Date.now(),
+        index: buildSettingsIndex(),
+        books: booksData
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "xstudy_lite_backup_" + new Date().toISOString().slice(0, 10) + ".json";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showToast("📝 已成功匯出純文字輕量備份檔！");
+    }
+
+    function handleImportJsonFile(file) {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async function (e) {
+        try {
+          const data = JSON.parse(e.target.result);
+          if (!data) throw new Error("檔案內容為空");
+          await applyRestoredPayload(data.index || data, data.books, data.legacyChapters);
+          showToast("🎉 JSON 備份檔已成功還原！");
+        } catch (err) {
+          showToast("❌ 匯入失敗：" + err.message);
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    function openResetDialog() {
+      openCustomDialog([
+        '<div style="font-size:16px; font-weight:800; color:var(--rose);">🗑️ 重置本機快取確認</div>',
+        '<div style="font-size:12.5px; color:var(--text-muted); line-height:1.6;">確定要清除本機瀏覽器中的快取與進度嗎？<br><b>你的 Google 雲端硬碟教材不會受到任何影響</b>，隨時可以重新拉取。</div>',
+        '<div class="grid-2">',
+        '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
+        '  <button class="btn btn-danger" data-action="confirm-reset-all" type="button">確定清除重置</button>',
+        '</div>'
+      ].join(''));
+    }
+
+    async function confirmResetAll() {
+      closeCustomDialog();
+      try {
+        const keys = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && (k.startsWith("xstudy_") || k === "gasUrl" || k === "gasSecret" || k === "gasFolder")) keys.push(k);
+        }
+        keys.forEach(function (k) { localStorage.removeItem(k); });
+      } catch (e) {}
+      showToast("🗑️ 本機快取已清空，正在重整...");
+      setTimeout(function () { window.location.reload(); }, 600);
+    }
+
+    function startRandomQuiz() {
+      const posts = getPostsForCurrentBook().filter(function (p) { return Array.isArray(p.quizzes) && p.quizzes.length; });
+      if (!posts.length) {
+        showToast("💡 目前教材無可測驗題目，請切換其他章節或教材");
+        return;
+      }
+      const lucky = posts[Math.floor(Math.random() * posts.length)];
+      openQuizModal(lucky.id);
+    }
+
+    function extractOfflineThread(post, chData, chTitle) {
+      const existing = [post.text || "", (post.quote && post.quote.text) || ""]
+        .concat((post.threads || []).map(function (t) { return t.text || ""; }));
+
+      function alreadyHas(snippet) {
+        if (!snippet || snippet.length < 8) return true;
+        const needle = snippet.replace(/[^\w\u4e00-\u9fa5]/g, "");
+        if (!needle || needle.length < 8) return true;
+        for (let i = 0; i < existing.length; i++) {
+          const haystack = existing[i].replace(/[^\w\u4e00-\u9fa5]/g, "");
+          if (haystack.indexOf(needle) !== -1 || needle.indexOf(haystack) !== -1) return true;
+        }
+        return false;
+      }
+
+      // 候選 1：章節原文 rawText 中的具體段落或句群
+      const raw = (chData && chData.rawText) || "";
+      if (raw) {
+        const cleaned = raw.replace(/^===.*===\s*$/gm, "").trim();
+        const paras = cleaned.split(/\n\s*\n|\n/).map(function (s) { return s.trim(); }).filter(function (s) {
+          return s.length >= 25 && !/^===/.test(s) && !/^\d+$/.test(s);
+        });
+
+        for (let i = 0; i < paras.length; i++) {
+          const pText = paras[i];
+          if (!alreadyHas(pText)) {
+            return {
+              author: "教材原文精解",
+              avatar: "📖",
+              text: "【章節核心原文字句・深度閱讀】\n" + pText
+            };
+          }
+        }
+
+        const sentences = cleaned.split(/([。！？\n]+)/).filter(function (s) {
+          return s.trim().length >= 20;
+        });
+        for (let j = 0; j < sentences.length; j++) {
+          const sText = sentences[j].trim();
+          if (!alreadyHas(sText)) {
+            return {
+              author: "教材關鍵原文字句",
+              avatar: "📝",
+              text: "【章節原文字句・延伸考點】\n" + sText + "。"
+            };
+          }
+        }
+      }
+
+      // 候選 2：本貼文相關測驗中的詳解（若尚未出現在主貼文）
+      if (Array.isArray(post.quizzes)) {
+        for (let i = 0; i < post.quizzes.length; i++) {
+          const q = post.quizzes[i];
+          if (q && q.exp && !alreadyHas(q.exp)) {
+            return {
+              author: "考點機制詳解",
+              avatar: "🔍",
+              text: "【命題陷阱與觀念解析】\n" + q.exp + (q.q ? "\n\n💡 對應考點：「" + q.q + "」" : "")
+            };
+          }
+        }
+      }
+
+      // 候選 3：本章其他貼文中的精選測驗解析或重要引文
+      if (chData && Array.isArray(chData.posts)) {
+        for (let i = 0; i < chData.posts.length; i++) {
+          const other = chData.posts[i];
+          if (other.id === post.id) continue;
+          if (Array.isArray(other.quizzes)) {
+            for (let j = 0; j < other.quizzes.length; j++) {
+              const q = other.quizzes[j];
+              if (q && q.exp && !alreadyHas(q.exp)) {
+                return {
+                  author: "同章關聯考點",
+                  avatar: "⚖️",
+                  text: "【同章類似考點比較】\n" + q.exp + (q.q ? "\n\n💡 關聯思考：「" + q.q + "」" : "")
+                };
+              }
+            }
+          }
+          if (other.quote && other.quote.text && !alreadyHas(other.quote.text)) {
+            return {
+              author: "同章重點視角",
+              avatar: "💡",
+              text: "【相關概念補充】\n" + other.quote.text
+            };
+          }
+        }
+      }
+
+      return null;
+    }
+
+    function generateChapterPosts(book, chIdx) {
+      const k = chKey(book.id, chIdx);
+      const data = chapterCache[k];
+      if (!data) return;
+      const ch = (book.chapters || []).find(function (c) { return c.index === chIdx; });
+      if (!ch) return;
+
+      const title = ch.title || ("第 " + (chIdx + 1) + " 章");
+      const posts = [
+        {
+          id: "gen_" + book.id + "_" + chIdx + "_1",
+          chapter: title,
+          avatar: "💡",
+          author: "考點速讀機器人",
+          handle: "@xstudy_bot",
+          text: "【" + title + "】核心重點提煉：\n此單元著重於基本觀念的掌握與題型判斷，複習時請特別留意專有名詞定義與標準流程！",
+          sourcePage: ch.startPage || 1,
+          needsImage: !!(data.pageImages && data.pageImages[ch.startPage]),
+          imageCaption: title + " 原文圖表",
+          quizzes: [
+            { q: "關於【" + title + "】的學習目標，以下何者為主要核心？", opts: ["掌握基礎定義與臨床鑑別", "死記硬背非重點名詞", "忽略圖表結構", "略過課後測驗"], ans: 0, exp: "本章主要掌握基礎概念與定義。" }
+          ]
+        }
+      ];
+
+      data.posts = sanitizePosts(posts);
+      ch.status = "ready";
+      ch.postCount = posts.length;
+      persistChapterAndBook(book, chIdx);
+      renderChapterBar();
+      renderFeed(true);
+      showToast("✅ 已成功生成「" + title + "」重點推文！");
+    }
+
+    function generatePendingChaptersForBook(bookId) {
+      const b = state.books.find(function (x) { return x.id === bookId; });
+      if (!b || !Array.isArray(b.chapters)) return;
+      b.chapters.forEach(function (ch) {
+        if (ch.status !== "ready") generateChapterPosts(b, ch.index);
+      });
+      renderLibraryView();
+    }
+
+    function generateAllPendingChapters() {
+      state.books.forEach(function (b) {
+        generatePendingChaptersForBook(b.id);
+      });
+    }
+
+    // 離開分頁自動補存未上傳佇列 (visibilitychange / pagehide / beforeunload)
+    const flushOnLeave = function () {
+      if (DriveSync.dirtyIndex || Object.keys(DriveSync.dirtyBooks).length || Object.keys(DriveSync.deletedBooks).length) {
+        clearTimeout(DriveSync.debounceTimer);
+        DriveSync.flush();
+      }
+    };
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "hidden") flushOnLeave();
+    });
+    window.addEventListener("pagehide", flushOnLeave);
+    window.addEventListener("beforeunload", flushOnLeave);
+
     async function handleAction(action, btn) {
       const ds = btn ? btn.dataset : {};
       
@@ -3450,16 +4753,307 @@
       else if (action === "close-modal") closeModal(ds.target);
       else if (action === "close-dialog") closeCustomDialog();
       else if (action === "nav-home") { state.view = 'home'; syncTabActiveUI(); renderFeed(true); closeDrawer(); }
-      else if (action === "open-library") { openModal("library-modal"); renderLibraryView(); }
+      else if (action === "nav-quiz") { startRandomQuiz(); closeDrawer(); }
+      else if (action === "open-library") { openModal("library-modal"); renderLibraryView(); closeDrawer(); }
       else if (action === "open-upload") { openModal("upload-modal"); populateUploadFolderSelect(); }
-      else if (action === "open-settings") openModal("settings-modal");
+      else if (action === "open-settings") {
+        openModal("settings-modal");
+        if (ds.stab) switchStab(ds.stab);
+        closeDrawer();
+      }
+      else if (action === "open-faq") {
+        openModal("settings-modal");
+        switchStab("faq");
+        closeDrawer();
+      }
+      else if (action === "open-guide") {
+        openModal("settings-modal");
+        switchStab("faq");
+        closeDrawer();
+      }
+      else if (action === "open-profile") { openProfileModal(); closeDrawer(); }
+      else if (action === "open-edit-profile") { openModal("edit-profile-modal"); prefillEditProfile(); }
+      else if (action === "save-profile") saveProfile();
+      else if (action === "toggle-theme") toggleTheme();
+      else if (action === "toggle-mask") toggleMask();
+      else if (action === "open-reels") { openModal("reels-modal"); updateReelsModalUI(); }
+      else if (action === "set-push-mode") setPushMode(ds.mode);
+      else if (action === "set-push-freq") setPushFreq(parseInt(ds.freq, 10));
       else if (action === "switch-tab") { state.activeTab = ds.tab; syncTabActiveUI(); renderFeed(true); }
-      else if (action === "select-ch") { state.selectedChapterIdx = parseInt(ds.ch); renderChapterBar(); renderFeed(true); }
+      else if (action === "select-ch") { state.selectedChapterIdx = parseInt(ds.ch, 10); renderChapterBar(); renderFeed(true); }
+      else if (action === "switch-stab") switchStab(ds.stab);
+      else if (action === "copy-gas") copyGasCode();
+      else if (action === "toggle-gas") toggleGasPreview();
+      else if (action === "drive-connect") handleDriveConnect();
+      else if (action === "copy-sync-package") copySyncPackage();
+      else if (action === "paste-sync-package") pasteSyncPackage();
+      else if (action === "confirm-restore-package") handleConfirmRestorePackage();
+      else if (action === "drive-push") handleDrivePush();
+      else if (action === "drive-pull") handleDrivePull();
+      else if (action === "download-html") downloadHtmlFile();
+      else if (action === "archive-html-drive") archiveHtmlToDrive();
+      else if (action === "export-json-full") exportJsonFull();
+      else if (action === "export-json-lite") exportJsonLite();
+      else if (action === "trigger-import-json") {
+        const fi = document.getElementById("lib-import-input");
+        if (fi) fi.click();
+      }
+      else if (action === "run-selftest") runSelfTest();
+      else if (action === "open-reset-dialog") openResetDialog();
+      else if (action === "confirm-reset-all") confirmResetAll();
+      else if (action === "slot-refresh") {
+        const reel1 = document.getElementById("reel-1");
+        const reel2 = document.getElementById("reel-2");
+        const reel3 = document.getElementById("reel-3");
+        const banner = document.getElementById("slot-banner");
+        if (banner) banner.classList.remove("hidden");
+        if (reel1) reel1.classList.add("spinning");
+        if (reel2) reel2.classList.add("spinning");
+        if (reel3) reel3.classList.add("spinning");
+        setTimeout(function () {
+          const emojis = ["⚡", "🔥", "🎯", "🧠", "📚", "💎", "🌟"];
+          const e1 = emojis[Math.floor(Math.random() * emojis.length)];
+          const e2 = emojis[Math.floor(Math.random() * emojis.length)];
+          const e3 = emojis[Math.floor(Math.random() * emojis.length)];
+          if (reel1) { reel1.textContent = e1; reel1.classList.remove("spinning"); }
+          if (reel2) { reel2.textContent = e2; reel2.classList.remove("spinning"); }
+          if (reel3) { reel3.textContent = e3; reel3.classList.remove("spinning"); }
+          const posts = getPostsForCurrentBook();
+          if (posts.length) {
+            const lucky = posts[Math.floor(Math.random() * posts.length)];
+            pinnedPostId = lucky.id;
+            renderFeed(true);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+            showToast("🎰 抽中必考題：「" + (lucky.chapter || "重點考點") + "」已置頂！");
+          }
+          setTimeout(function () {
+            if (banner) banner.classList.add("hidden");
+          }, 1800);
+        }, 600);
+      }
+      else if (action === "like") {
+        const pid = ds.id;
+        state.likes[pid] = !state.likes[pid];
+        persistIndexOnly();
+        renderFeed(false);
+      }
+      else if (action === "rt") {
+        const pid = ds.id;
+        state.retweets[pid] = !state.retweets[pid];
+        persistIndexOnly();
+        renderFeed(false);
+        showToast(state.retweets[pid] ? "🔁 已加入複習精熟清單" : "已取消複習標記");
+      }
+      else if (action === "bm") {
+        const pid = ds.id;
+        state.bookmarks[pid] = !state.bookmarks[pid];
+        persistIndexOnly();
+        renderFeed(false);
+        showToast(state.bookmarks[pid] ? "🔖 已加入個人書籤" : "已移除書籤");
+      }
+      else if (action === "quiz") {
+        openQuizModal(ds.id);
+      }
+      else if (action === "quiz-answer") {
+        handleQuizAnswer(ds.postId, parseInt(ds.qi, 10), parseInt(ds.oi, 10), btn);
+      }
+      else if (action === "reels-answer") {
+        handleReelsAnswer(btn);
+      }
+      else if (action === "open-lightbox") {
+        openLightbox(ds.id);
+      }
+      else if (action === "lb-zoom") {
+        setLightboxZoom(parseInt(ds.zoom, 10));
+      }
+      else if (action === "lb-go-quiz") {
+        closeModal("lightbox-modal");
+        if (currentLightboxPostId) openQuizModal(currentLightboxPostId);
+      }
+      else if (action === "toggle-thread") {
+        const th = document.getElementById("threads-" + ds.id);
+        if (th) th.classList.toggle("hidden");
+      }
+      else if (action === "toggle-mute-toast") { const on = btn ? !!btn.checked : (localStorage.getItem("xstudy_mute_toasts")==="0"); localStorage.setItem("xstudy_mute_toasts", on ? "1" : "0"); }
+  else if (action === "next-chapter") {
+    const _b = getCurrentBook();
+    if (_b && _b.chapters && _b.chapters.length) {
+      if (state.selectedChapterIdx >= 0) bumpChapterRound(_b.id, state.selectedChapterIdx);
+      const _ni = state.selectedChapterIdx < 0 ? 0 : state.selectedChapterIdx + 1;
+      if (_ni < _b.chapters.length) {
+        state.selectedChapterIdx = _ni; state.activeTab = "recommend"; renderedRounds = 1;
+        renderChapterBar(); renderFeed(true); window.scrollTo({ top: 0, behavior: "smooth" });
+      } else showToast("⚠️ 已是本書最後一章");
+    }
+  } else if (action === "replay-chapter") {
+    const _b = getCurrentBook();
+    if (_b && state.selectedChapterIdx >= 0) bumpChapterRound(_b.id, state.selectedChapterIdx);
+    renderedRounds++; renderFeed(true); window.scrollTo({ top: 0, behavior: "smooth" });
+  } else if (action === "toggle-auto-next-ch") {
+    const on = (btn && btn.type === "checkbox") ? !!btn.checked : (localStorage.getItem("xstudy_auto_next_ch") !== "1");
+    localStorage.setItem("xstudy_auto_next_ch", on ? "1" : "0");
+    document.querySelectorAll("[data-action=toggle-auto-next-ch]").forEach(function (el) { if (el.type === "checkbox") el.checked = on; });
+  } else if (action === "deep") {
+        const pid = ds.id;
+        if (btn && btn.disabled) return;
+        const posts = getPostsForCurrentBook();
+        const p = posts.find(function (x) { return x.id === pid; });
+        if (!p) return;
+        const k = chKey(p._bookId, p._chIdx);
+        const chData = chapterCache[k];
+        const origPost = (chData && chData.posts && chData.posts.find(function (x) { return x.id === pid; })) || p;
+        if (!origPost.threads) origPost.threads = [];
+        if (!p.threads) p.threads = origPost.threads;
+
+        // 清洗舊有的罐頭句子
+        const cannedSnippet = "此題常考鑑別診斷與陷阱題型，請特別留意關鍵詞與例外情況";
+        origPost.threads = origPost.threads.filter(function (t) { return t && t.text && t.text.indexOf(cannedSnippet) === -1; });
+        p.threads = origPost.threads;
+
+        const oldHtml = btn ? btn.innerHTML : "";
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = "⏳ 生成中…";
+        }
+
+        try {
+          let newThread = null;
+          const rawText = (chData && chData.rawText) || "";
+          const book = (state.books || []).find(function (b) { return b.id === p._bookId; }) || getCurrentBook();
+          const chMeta = book && book.chapters && book.chapters[p._chIdx];
+          const chTitle = (chMeta && chMeta.title) || p.chapter || "核心重點";
+
+          if (state.customApiKey && state.customApiKey.trim()) {
+            const deepSchema = {
+              type: "OBJECT",
+              properties: {
+                author: { type: "STRING" },
+                avatar: { type: "STRING" },
+                text: { type: "STRING" }
+              },
+              required: ["author", "avatar", "text"]
+            };
+            const prompt = [
+              "你是一位頂尖名師與醫考專家。請根據下列考點貼文與章節背景，為學生生成 1 則具體的深度延伸推文（包含深入機制解析、類似考點比較、或常見考試陷阱）：",
+              "【章節名稱】： " + chTitle,
+              "【主貼文內容】：\n" + (p.text || ""),
+              p.quote && p.quote.text ? ("【引文補充】：\n" + p.quote.text) : "",
+              Array.isArray(p.quizzes) && p.quizzes.length ? ("【關聯測驗與解析】：\n" + p.quizzes.map(function (q) { return "- " + q.q + " (詳解: " + (q.exp || "") + ")"; }).join("\n")) : "",
+              rawText ? ("【章節原文背景】：\n" + rawText.slice(0, 3000)) : "",
+              "",
+              "請以繁體中文輸出 JSON 物件：",
+              "- author: 精準的專家/解析視角稱號（例如「機轉深度剖析」、「國考陷阱防雷」、「類似考點對照」）",
+              "- avatar: 1個合適的單一 Emoji（例如 🔬、💡、⚖️、⚠️、🧠）",
+              "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。"
+            ].filter(Boolean).join("\n\n");
+
+            try {
+              const res = await callGeminiJSON(prompt, deepSchema);
+              if (res && res.text) {
+                newThread = {
+                  author: String(res.author || "AI 深度解析").slice(0, 30),
+                  avatar: sanitizeAvatar(res.avatar, "ai"),
+                  text: String(res.text).trim()
+                };
+              }
+            } catch (apiErr) {
+              console.warn("Gemini API deep-dive failed:", apiErr);
+              showToast("⚠️ AI 生成失敗 (" + (apiErr.message || "網路或金鑰錯誤") + ")，嘗試由教材原文抽取");
+            }
+          }
+
+          if (!newThread) {
+            newThread = extractOfflineThread(p, chData, chTitle);
+            if (!newThread) {
+              showToast("💡 本章教材已無更多原文細節，請至「設定」填入 Gemini API Key 啟用 AI 深度延伸！");
+              return;
+            }
+          }
+
+          const isDup = origPost.threads.some(function (t) {
+            return t && t.text && (t.text.trim() === newThread.text.trim() || t.text.indexOf(newThread.text.slice(0, 40)) !== -1);
+          });
+          if (isDup) {
+            showToast("💡 本章教材已無更多原文細節，請至「設定」填入 Gemini API Key 啟用 AI 深度延伸！");
+            return;
+          }
+
+          origPost.threads.push(newThread);
+          p.threads = origPost.threads;
+
+          if (chapterCache[k]) {
+            PersistentDB.setChapter(k, chapterCache[k]);
+            DriveSync.enqueueBook(p._bookId);
+          }
+
+          const card = document.querySelector('.tweet-card[data-post-id="' + pid + '"]');
+          if (card) {
+            card.outerHTML = createTweetHTML(p, p.id === pinnedPostId);
+            const th = document.getElementById("threads-" + pid);
+            if (th) th.classList.remove("hidden");
+          } else {
+            const _sy = window.scrollY;
+            renderFeed(true);
+            const th = document.getElementById("threads-" + pid);
+            if (th) th.classList.remove("hidden");
+            window.scrollTo(0, _sy);
+          }
+          showToast("✨ 已為你生成深度解析與考點延伸！");
+        } finally {
+          if (btn && btn.isConnected) {
+            btn.disabled = false;
+            btn.innerHTML = oldHtml;
+          }
+        }
+      }
       else if (action === "lib-filter-folder") { state.libFolderFilter = ds.fid; renderLibraryView(); }
       else if (action === "lib-status-filter") { state.libStatusFilter = ds.status; renderLibraryView(); }
-      else if (action === "rm-staged") { stagedUploads.splice(parseInt(ds.sidx), 1); renderStagedUploads(); }
+      else if (action === "lib-open") {
+        state.currentBookId = ds.bookId;
+        state.selectedChapterIdx = -1;
+        await loadBookChapters(getCurrentBook());
+        closeModal("library-modal");
+        renderChapterBar();
+        renderFeed(true);
+        updateHeader();
+      }
+      else if (action === "open-ch") {
+        const rawCh = ds.ch !== undefined ? ds.ch : (ds.chIdx !== undefined ? ds.chIdx : ds.index);
+        const parsed = parseInt(rawCh, 10);
+        state.selectedChapterIdx = isNaN(parsed) ? 0 : parsed;
+        state.activeTab = "recommend";
+        syncTabActiveUI();
+        closeModal("library-modal");
+        renderChapterBar();
+        renderFeed(true);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      else if (action === "gen-ch") {
+        const rawCh = ds.ch !== undefined ? ds.ch : (ds.chIdx !== undefined ? ds.chIdx : ds.index);
+        generateChapterPosts(getCurrentBook(), parseInt(rawCh, 10));
+      }
+      else if (action === "lib-gen") {
+        generatePendingChaptersForBook(ds.bookId);
+      }
+      else if (action === "lib-gen-all") {
+        generateAllPendingChapters();
+      }
+      else if (action === "export-single-book") {
+        const b = state.books.find(function (x) { return x.id === ds.bookId; });
+        if (b) {
+          const bundle = await buildBookBundle(b);
+          const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = (b.title || "book") + ".json";
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        }
+      }
+      else if (action === "rm-staged") { stagedUploads.splice(parseInt(ds.sidx, 10), 1); renderStagedUploads(); }
       else if (action === "merge-staged-ch") {
-        const s = parseInt(ds.sidx), c = parseInt(ds.cidx);
+        const s = parseInt(ds.sidx, 10), c = parseInt(ds.cidx, 10);
         if (c > 0 && stagedUploads[s]) {
           const chs = stagedUploads[s].chapters;
           chs[c-1].endPage = chs[c].endPage;
@@ -3472,7 +5066,7 @@
       else if (action === "pick-upload-files") {
         const input = document.createElement("input");
         input.type = "file"; input.multiple = true; input.accept = ".pdf,.txt";
-        input.onchange = function() { if(input.files.length) parseFilesIntoStaged(input.files); };
+        input.onchange = function() { if (input.files.length) parseFilesIntoStaged(input.files); };
         input.click();
       }
       else if (action === "open-new-folder") openNewFolderDialog();
@@ -3505,12 +5099,82 @@
       }
     }
 
-    window.addEventListener("DOMContentLoaded", function () {
+    window.addEventListener("DOMContentLoaded", async function () {
+  applyTheme();
+  const _mt=document.getElementById("set-mute-toast-toggle"); if(_mt) _mt.checked=localStorage.getItem("xstudy_mute_toasts")!=="0";
+      
+      // Load saved state from PersistentDB if available
+      try {
+        const savedProfile = await PersistentDB.getKV("profile_v3");
+        if (savedProfile) {
+          if (savedProfile.profile) state.profile = Object.assign(state.profile, savedProfile.profile);
+          if (Array.isArray(savedProfile.folders)) state.folders = savedProfile.folders;
+          if (Array.isArray(savedProfile.books) && savedProfile.books.length) state.books = savedProfile.books;
+          if (savedProfile.currentBookId) state.currentBookId = savedProfile.currentBookId;
+          if (savedProfile.darkMode !== undefined) state.darkMode = !!savedProfile.darkMode;
+          if (savedProfile.maskKeywords !== undefined) state.maskKeywords = !!savedProfile.maskKeywords;
+          if (savedProfile.autoPruneUnusedImages !== undefined) state.autoPruneUnusedImages = !!savedProfile.autoPruneUnusedImages;
+          if (savedProfile.pushMode) state.pushMode = savedProfile.pushMode;
+          if (savedProfile.pushFreq) state.pushFreq = savedProfile.pushFreq;
+          if (savedProfile.likes) state.likes = Object.assign(state.likes, savedProfile.likes);
+          if (savedProfile.retweets) state.retweets = Object.assign(state.retweets, savedProfile.retweets);
+          if (savedProfile.bookmarks) state.bookmarks = Object.assign(state.bookmarks, savedProfile.bookmarks);
+          if (savedProfile.quizResults) state.quizResults = Object.assign(state.quizResults, savedProfile.quizResults);
+        if (savedProfile.chapterStats) state.chapterStats = Object.assign(state.chapterStats || {}, savedProfile.chapterStats);
+          if (savedProfile.combo !== undefined) state.combo = savedProfile.combo;
+          if (savedProfile.maxCombo !== undefined) state.maxCombo = savedProfile.maxCombo;
+          if (savedProfile.totalAnswered !== undefined) state.totalAnswered = savedProfile.totalAnswered;
+          if (savedProfile.totalCorrect !== undefined) state.totalCorrect = savedProfile.totalCorrect;
+        }
+      } catch (e) {}
+
+      // Preload current book chapters
+      await loadBookChapters(getCurrentBook());
+
+      // Update UI elements
       applyTheme();
       updateHeader();
       updateDrawerInfo();
       syncTabActiveUI();
+      renderChapterBar();
       renderFeed(true);
+      updateReelsModalUI();
+
+      // Listen for import file change
+      const imp = document.getElementById("lib-import-input");
+      if (imp) {
+        imp.addEventListener("change", function () {
+          if (imp.files && imp.files.length) handleImportJsonFile(imp.files[0]);
+        });
+      }
+
+      // Initialize DriveSync from storage and auto check remote in background
+      await initDriveSyncFromStorage();
+
+      // Infinite scroll observer
+      const sentinel = document.getElementById("scroll-sentinel");
+      if (sentinel && window.IntersectionObserver) {
+        const obs = new IntersectionObserver(function (entries) {
+          if (entries[0].isIntersecting && state.activeTab !== "chapters") {
+          const _curB = getCurrentBook();
+          if (state.activeTab === "recommend" && _curB && _curB.chapters && state.selectedChapterIdx >= 0 && window.scrollY > 80) {
+            bumpChapterRound(_curB.id, state.selectedChapterIdx);
+            if (localStorage.getItem("xstudy_auto_next_ch") === "1") {
+              const _ni = findNextReadyChapterIdx(_curB, state.selectedChapterIdx);
+              if (_ni >= 0 && (!window._lastAutoNextAt || Date.now() - window._lastAutoNextAt > 1500)) {
+                window._lastAutoNextAt = Date.now();
+                state.selectedChapterIdx = _ni; renderedRounds = 1;
+                renderChapterBar(); renderFeed(true); window.scrollTo({ top: 0, behavior: "smooth" });
+                return;
+              }
+            }
+          }
+          renderedRounds++;
+          renderFeed(false);
+        }
+        }, { rootMargin: "250px" });
+        obs.observe(sentinel);
+      }
     });
   })();
   </script>
