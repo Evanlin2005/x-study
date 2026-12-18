@@ -1,4 +1,4 @@
-// extras.js - X-Study v11 擴充功能：API Key 防呆與一鍵除錯報告
+// extras.js - X-Study v12 擴充功能：API Key 防呆與一鍵除錯報告
 (function () {
   'use strict';
 
@@ -210,7 +210,7 @@
     const logs = (window._xstudyLogs || []).map((l, i) => `[${i + 1}] [${l.time}] [${l.type}] ${l.detail}`).join('\n') || '（無錯誤紀錄）';
 
     return `=== X-Study 一鍵除錯報告 ===
-版本：X-Study v11
+版本：X-Study v12
 時間：${time}
 模型：${model}
 Key格式：${keyFormat}
@@ -271,7 +271,9 @@ ${logs}
     }
 
     if (badge) {
-      badge.textContent = 'X-Study v11';
+      if (badge.textContent !== 'X-Study v12') {
+        badge.textContent = 'X-Study v12';
+      }
       badge.style.pointerEvents = 'auto';
       badge.style.cursor = 'pointer';
       badge.title = '點擊直接複製除錯報告';
@@ -355,37 +357,19 @@ ${logs}
     }
   }
 
-  // ================= 5. 生命週期與 DOM 監聽 =================
+  // ================= 5. 生命週期與事件監聽 =================
   function initAll() {
     setupVerBadge();
     setupApiKeyFeature();
     setupSettingsReportButton();
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initAll);
-  } else {
-    initAll();
-  }
-
   window.addEventListener('load', initAll);
-
-  try {
-    const observer = new MutationObserver(function () {
-      setupVerBadge();
-      setupApiKeyFeature();
-      setupSettingsReportButton();
-    });
-    observer.observe(document.body || document.documentElement, {
-      childList: true,
-      subtree: true
-    });
-  } catch (e) {}
+  setTimeout(initAll, 500);
 
   document.addEventListener('click', function (e) {
-    if (e.target && e.target.closest && e.target.closest('[data-action*="settings"], [data-stab]')) {
-      setTimeout(setupSettingsReportButton, 100);
-      setTimeout(setupApiKeyFeature, 100);
+    if (e.target && e.target.closest && e.target.closest('[data-action="open-settings"], [data-stab]')) {
+      setTimeout(initAll, 80);
     }
   });
 
