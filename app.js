@@ -1,5 +1,26 @@
 (function () {
     "use strict";
+    function stripTocLines(text) {
+      return String(text || "").split(/\r?\n/).filter(function (line) {
+        var s = line.trim();
+        if (!s) return true;
+        if (/[\.·…•\-_]{4,}\s*\d+\s*$/.test(s)) return false;
+        if (/^[§\d\.\-\s]*目錄\s*$/i.test(s) || /^table\s+of\s+contents$/i.test(s)) return false;
+        return true;
+      }).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    }
+    function isTocChapter(title, rawText) {
+      var t = String(title || "").replace(/[\s§\d\.\-_:：]/g, "").toLowerCase();
+      if (t === "目錄" || t === "目次" || t === "contents" || t === "tableofcontents") return true;
+      var lines = String(rawText || "").replace(/^===\s*\[PAGE\s*\d+\]\s*===\s*$/gm, "").split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+      if (!lines.length) return false;
+      var tocLike = lines.filter(function (l) { return /[\.·…•\-_]{3,}\s*\d+\s*$/.test(l) || (/^§/.test(l) && /\s+\d+\s*$/.test(l)); }).length;
+      if (tocLike >= 2 && tocLike / lines.length >= 0.45) return true;
+      var cleaned = stripTocLines(rawText).replace(/^===\s*\[PAGE\s*\d+\]\s*===\s*$/gm, "").trim();
+      if (lines.length >= 3 && cleaned.length < 35) return true;
+      return false;
+    }
+
 
     // =========================================================================
     // 1. 常數與開箱即用範例教材（北歐神話概論 + 牙體形態學精選章節）
@@ -671,7 +692,7 @@
         const chIndex = (ch.index !== undefined && ch.index !== null) ? ch.index : ((ch.idx !== undefined && ch.idx !== null) ? ch.idx : _chMapIdx);
         if (state.selectedChapterIdx >= 0 && chIndex !== state.selectedChapterIdx) return;
         const data = chapterCache[chKey(book.id, chIndex)];
-        if (data && Array.isArray(data.posts)) { const beforeLen = data.posts.length; data.posts = data.posts.filter(function (p) { return p && p.text && p.text.indexOf("此單元著重於基本觀念的掌握與題型判斷，複習時請特別留意專有名詞定義與標準流程！") === -1; }); if (beforeLen > 0 && data.posts.length === 0) { ch.status = "pending"; ch.postCount = 0; }
+        if (isTocChapter(ch.title, data && data.rawText)) return; if (data && Array.isArray(data.posts)) { data.posts = data.posts.filter(function (p) { return p && p.text && !/[\.·…•\-_]{4,}\s*\d+/.test(p.text) && String(p.chapter || "").trim() !== "目錄"; }); const beforeLen = data.posts.length; data.posts = data.posts.filter(function (p) { return p && p.text && p.text.indexOf("此單元著重於基本觀念的掌握與題型判斷，複習時請特別留意專有名詞定義與標準流程！") === -1; }); if (beforeLen > 0 && data.posts.length === 0) { ch.status = "pending"; ch.postCount = 0; }
           data.posts.forEach(function (p) {
             if (Array.isArray(p.threads)) {
               p.threads = p.threads.filter(function (t) {
@@ -1089,7 +1110,7 @@
           const visualPages = sub.pages.filter(function (pg) { return pg.hasVisual && !pg.isScanned; }).map(function (pg) { return pg.pageNum; }).filter(function (v, i, a) { return a.indexOf(v) === i; });
           const scannedPages = sub.pages.filter(function (pg) { return pg.isScanned; }).map(function (pg) { return pg.pageNum; }).filter(function (v, i, a) { return a.indexOf(v) === i; });
 
-          refinedChapters.push({
+          if (!isTocChapter(title, sliceText)) refinedChapters.push({
             title: title,
             startPage: startP,
             endPage: endP,
@@ -1122,13 +1143,13 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload)
           });
-          if (!res.ok) throw new Error("HTTP " + res.status);
+          if (!res.ok) { var errMsg = "HTTP " + res.status; try { var errBody = await res.json(); if (errBody && errBody.error && errBody.error.message) errMsg += ": " + errBody.error.message; } catch (e) {} var httpErr = new Error(errMsg); httpErr.noRetry = (res.status === 400 || res.status === 401 || res.status === 403); throw httpErr; }
           const data = await res.json();
           const txt = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text;
           if (!txt) throw new Error("AI 回應為空");
           return JSON.parse(txt);
         } catch (err) {
-          if (attempt === 3) throw err;
+          if (attempt === 3 || err.noRetry) throw err;
           await new Promise(function (r) { setTimeout(r, delay); });
           delay *= 2;
         }
@@ -2887,7 +2908,7 @@ function renderChaptersTab() {
   if (btn) { btn.disabled = true; btn.innerHTML = "⏳ 生成中…"; }
   try {
     const title = ch.title || ("第 " + (chIdx + 1) + " 章");
-    const rawText = String(data.rawText || "").replace(/^=== \[PAGE (\d+)\] ===/gm, "\n[第$1頁]\n").trim();
+    if (isTocChapter(ch.title, data.rawText)) { ch.status = "skipped"; ch.postCount = 0; return false; } const rawText = stripTocLines(String(data.rawText || "").replace(/^=== \[PAGE (\d+)\] ===/gm, "\n[第$1頁]\n"));
     const imgPages = Object.keys(data.pageImages || {}).map(function (n) { return parseInt(n, 10); }).filter(function (n) { return !isNaN(n); });
     let posts = [];
     if (state.customApiKey && state.customApiKey.trim() && rawText) {
@@ -2904,7 +2925,7 @@ function renderChaptersTab() {
         }
       } catch (apiErr) {
         console.warn("Gemini chapter generation failed:", apiErr);
-        if (!opts.silent) showToast("⚠️ AI 生成失敗 (" + (apiErr.message || "連線異常") + ")，改由原文萃取");
+        if (!opts.silent || !window._batchApiErrShown) { window._batchApiErrShown = true; showToast("⚠️ AI 生成失敗：" + (apiErr.message || "請檢查 API Key 與所選模型")); }
       }
     }
     if (!posts.length && rawText) {
