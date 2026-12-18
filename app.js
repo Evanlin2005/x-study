@@ -2912,15 +2912,15 @@ function renderChaptersTab() {
     const imgPages = Object.keys(data.pageImages || {}).map(function (n) { return parseInt(n, 10); }).filter(function (n) { return !isNaN(n); });
     let posts = [];
     if (state.customApiKey && state.customApiKey.trim() && rawText) {
-      const genSchema = { type: "OBJECT", properties: { posts: { type: "ARRAY", items: { type: "OBJECT", properties: { author: { type: "STRING" }, avatar: { type: "STRING" }, text: { type: "STRING" }, sourcePage: { type: "INTEGER" }, needsImage: { type: "BOOLEAN" }, imageCaption: { type: "STRING" }, quizzes: { type: "ARRAY", items: { type: "OBJECT", properties: { q: { type: "STRING" }, opts: { type: "ARRAY", items: { type: "STRING" } }, ans: { type: "INTEGER" }, exp: { type: "STRING" } }, required: ["q", "opts", "ans", "exp"] } } }, required: ["author", "avatar", "text", "sourcePage", "quizzes"] } } }, required: ["posts"] };
-      const prompt = ["你是一位頂尖大學教授與國考命題專家。請根據以下教材章節原文，精煉出 2 到 4 則高含金量的「社群微學習考點貼文」：", "【章節名稱】：" + title, "【頁碼範圍】：第 " + (ch.startPage || 1) + " ~ " + (ch.endPage || ch.startPage || 1) + " 頁", imgPages.length ? ("【含原文圖表之頁碼】：第 " + imgPages.join(", ") + " 頁（若貼文內容涉及該頁實驗裝置、流程圖或數據圖表，請將 sourcePage 設為該頁並設 needsImage=true）") : "", "【教材章節原文】：\n" + rawText.slice(0, 7500), "", "輸出要求（繁體中文 JSON）：", "1. 每則貼文聚焦 1 個獨立核心觀念、實驗原理、步驟關鍵或鑑別比較，嚴禁寫空泛套話。", "2. text 約 90~180 字，善用 **粗體** 標出專有名詞、試劑條件、數據與易錯陷阱。", "3. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），題幹具體、選項具誘答力、exp 寫出清楚解析。"].filter(Boolean).join("\n\n");
+      const genSchema = { type: "OBJECT", properties: { posts: { type: "ARRAY", items: { type: "OBJECT", properties: { author: { type: "STRING" }, avatar: { type: "STRING" }, text: { type: "STRING" }, sourcePage: { type: "INTEGER" }, needsImage: { type: "BOOLEAN" }, imageCaption: { type: "STRING" }, quote: { type: "OBJECT", properties: { author: { type: "STRING" }, avatar: { type: "STRING" }, text: { type: "STRING" } } }, quizzes: { type: "ARRAY", items: { type: "OBJECT", properties: { q: { type: "STRING" }, opts: { type: "ARRAY", items: { type: "STRING" } }, ans: { type: "INTEGER" }, exp: { type: "STRING" } }, required: ["q", "opts", "ans", "exp"] } } }, required: ["author", "avatar", "text", "sourcePage", "quizzes"] } } }, required: ["posts"] };
+      const prompt = ["你是一位超懂梗、語氣輕鬆幽默甚至帶點戲謔吐槽的醫科／理工學長姐兼迷因推主。請把下面硬梆梆的教材原文，改寫成 2 到 4 則「讓人滑 X (Twitter) 會邊笑邊秒懂」的爆紅考點推文：", "【章節名稱】：" + title, "【頁碼範圍】：第 " + (ch.startPage || 1) + " ~ " + (ch.endPage || ch.startPage || 1) + " 頁", imgPages.length ? ("【含原文圖表之頁碼】：第 " + imgPages.join(", ") + " 頁（若貼文內容涉及該頁實驗裝置、流程圖或數據圖表，請將 sourcePage 設為該頁並設 needsImage=true）") : "", "【教材章節原文】：\n" + rawText.slice(0, 7500), "", "輸出要求（繁體中文 JSON）：", "1. 嚴禁照抄課本原文或寫成死板講義！請用口語、生活神比喻、反諷吐槽或趣味角色扮演（例如「厭世實驗室學長」「金針菇本菇」「限制酶剪刀手」「跑膠崩潰仔」）帶出核心原理與實驗步驟。", "2. 幽默但考點 100% 精準：text 約 90~180 字，笑點歸笑點，專有名詞、試劑條件、反應機制與易錯陷阱一定要用 **粗體** 標清楚。", "3. 可在 quote 欄位附上一則 20~50 字的同學或教授神吐槽引文（author、avatar、text），增加滑社群的互動笑點。", "4. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），題幹帶情境感、選項具誘答力、exp 寫出清楚解析。"].filter(Boolean).join("\n\n");
       try {
         const res = await callGeminiJSON(prompt, genSchema);
         if (res && Array.isArray(res.posts) && res.posts.length) {
           posts = res.posts.map(function (item, idx) {
             const sp = parseInt(item.sourcePage, 10) || ch.startPage || 1;
             const hasImg = !!(data.pageImages && data.pageImages[sp]);
-            return { id: "ai_" + book.id + "_" + chIdx + "_" + idx + "_" + Date.now().toString(36), chapter: title, avatar: sanitizeAvatar(item.avatar, "bio"), author: String(item.author || "核心考點精析").slice(0, 24), handle: "@xstudy_ai", text: String(item.text || "").trim(), sourcePage: sp, needsImage: hasImg && (item.needsImage !== false), imageCaption: String(item.imageCaption || (title + " 第 " + sp + " 頁圖表")), quizzes: Array.isArray(item.quizzes) ? item.quizzes : [] };
+            return { id: "ai_" + book.id + "_" + chIdx + "_" + idx + "_" + Date.now().toString(36), chapter: title, avatar: sanitizeAvatar(item.avatar, "bio"), author: String(item.author || "核心考點精析").slice(0, 24), handle: "@xstudy_ai", text: String(item.text || "").trim(), sourcePage: sp, needsImage: hasImg && (item.needsImage !== false), imageCaption: String(item.imageCaption || (title + " 第 " + sp + " 頁圖表")), quote: (item.quote && item.quote.text) ? { author: String(item.quote.author || "路過同學").slice(0, 20), avatar: sanitizeAvatar(item.quote.avatar, "q"), handle: "@classmate", text: String(item.quote.text).trim() } : null, quizzes: Array.isArray(item.quizzes) ? item.quizzes : [] };
           }).filter(function (x) { return x.text.length >= 15; });
         }
       } catch (apiErr) {
@@ -2928,7 +2928,7 @@ function renderChaptersTab() {
         if (!opts.silent || !window._batchApiErrShown) { window._batchApiErrShown = true; showToast("⚠️ AI 生成失敗：" + (apiErr.message || "請檢查 API Key 與所選模型")); }
       }
     }
-    if (!posts.length && rawText) {
+    if (!posts.length && rawText && !(state.customApiKey && state.customApiKey.trim())) {
       const cleaned = rawText.replace(/\[第\d+頁\]/g, "").trim();
       const blocks = cleaned.split(/\n\s*\n|\n/).map(function (s) { return s.trim(); }).filter(function (s) { return s.length >= 28 && !/^\d+$/.test(s); });
       const chunks = []; let buf = "";
@@ -2967,14 +2967,14 @@ async function generatePendingChaptersForBook(bookId, btn) {
   if (!b || !Array.isArray(b.chapters)) return;
   const oldHtml = btn ? btn.innerHTML : "";
   if (btn) btn.disabled = true;
-  let done = 0;
+  let done = 0; window._batchApiErrShown = false;
   try {
     const targets = [];
     b.chapters.forEach(function (ch, idx) {
       const cIdx = (ch.index !== undefined && ch.index !== null) ? ch.index : ((ch.idx !== undefined && ch.idx !== null) ? ch.idx : idx);
       const cached = chapterCache[chKey(b.id, cIdx)];
       const validCount = (cached && Array.isArray(cached.posts)) ? cached.posts.filter(function (p) { return p && p.text && p.text.indexOf("此單元著重於基本觀念的掌握與題型判斷，複習時請特別留意專有名詞定義與標準流程！") === -1; }).length : (ch.postCount || 0);
-      if (ch.status !== "ready" || validCount === 0) targets.push(cIdx);
+      const _hasKey = !!(state.customApiKey && state.customApiKey.trim()); const _onlyRaw = _hasKey && cached && Array.isArray(cached.posts) && cached.posts.length > 0 && cached.posts.every(function(p){ return p && p.handle === "@textbook"; }); if (ch.status !== "ready" || validCount === 0 || _onlyRaw) targets.push(cIdx);
     });
     for (let i = 0; i < targets.length; i++) {
       if (btn) btn.innerHTML = "⏳ 生成中 (" + (i + 1) + "/" + targets.length + ")…";
@@ -3187,7 +3187,7 @@ async function generateAllPendingChapters(btn) {
     const chTitle = (chMeta && chMeta.title) || p.chapter || "核心重點";
     if (state.customApiKey && state.customApiKey.trim()) {
       const deepSchema = { type: "OBJECT", properties: { author: { type: "STRING" }, avatar: { type: "STRING" }, text: { type: "STRING" } }, required: ["author", "avatar", "text"] };
-      const prompt = ["你是一位頂尖名師與考點專家。請根據下列考點貼文與章節背景，為學生生成 1 則具體的深度延伸推文（包含深入機制解析、類似考點比較、或常見考試陷阱）：", "【章節名稱】： " + chTitle, "【主貼文內容】：\n" + (p.text || ""), p.quote && p.quote.text ? ("【引文補充】：\n" + p.quote.text) : "", Array.isArray(p.quizzes) && p.quizzes.length ? ("【關聯測驗與解析】：\n" + p.quizzes.map(function (q) { return "- " + q.q + " (詳解: " + (q.exp || "") + ")"; }).join("\n")) : "", rawText ? ("【章節原文背景】：\n" + rawText.slice(0, 3500)) : "", "", "請以繁體中文輸出 JSON 物件：", "- author: 精準的專家/解析視角稱號（例如「機轉深度剖析」、「考試陷阱防雷」、「類似考點對照」）", "- avatar: 1個合適的單一 Emoji（例如 🔬、💡、⚖️、⚠️、🧠）", "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。"].filter(Boolean).join("\n\n");
+      const prompt = ["你是一位超懂梗、語氣輕鬆幽默又一針見血的醫科／理工學長姐。請根據下列考點貼文與章節背景，為學生生成 1 則具體的深度延伸推文（包含深入機制解析、類似考點比較、或常見考試陷阱）：", "【章節名稱】： " + chTitle, "【主貼文內容】：\n" + (p.text || ""), p.quote && p.quote.text ? ("【引文補充】：\n" + p.quote.text) : "", Array.isArray(p.quizzes) && p.quizzes.length ? ("【關聯測驗與解析】：\n" + p.quizzes.map(function (q) { return "- " + q.q + " (詳解: " + (q.exp || "") + ")"; }).join("\n")) : "", rawText ? ("【章節原文背景】：\n" + rawText.slice(0, 3500)) : "", "", "請以繁體中文輸出 JSON 物件：", "- author: 精準的專家/解析視角稱號（例如「機轉深度剖析」、「考試陷阱防雷」、「類似考點對照」）", "- avatar: 1個合適的單一 Emoji（例如 🔬、💡、⚖️、⚠️、🧠）", "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。"].filter(Boolean).join("\n\n");
       try {
         const res = await callGeminiJSON(prompt, deepSchema);
         if (res && res.text) {
