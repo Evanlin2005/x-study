@@ -4982,7 +4982,7 @@
         for (let p = startP; p <= endP; p++) {
           if (data.pageImages && data.pageImages[p]) {
             candidatePages.push(p);
-            if (candidatePages.length >= 4) break;
+            if (candidatePages.length >= 6) break;
           }
         }
         const imageParts = [];
@@ -6233,7 +6233,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v27";
+    var APP_VER = "v28";
     if (typeof window.syncApiKeyPersistence !== "function") {
       var _mk = "";
       try {
