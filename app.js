@@ -656,7 +656,9 @@
     async function loadBookChapters(book) {
       if (!book || !Array.isArray(book.chapters)) return;
       for (let i = 0; i < book.chapters.length; i++) {
-        await ensureChapter(book.id, book.chapters[i].index);
+        const ch = book.chapters[i];
+        const chIdx = (ch && ch.index !== undefined && ch.index !== null) ? ch.index : ((ch && ch.idx !== undefined && ch.idx !== null) ? ch.idx : i);
+        await ensureChapter(book.id, chIdx);
       }
     }
 
@@ -727,7 +729,8 @@
     async function buildBookBundle(book) {
       const chaptersData = {};
       for (let i = 0; i < (book.chapters || []).length; i++) {
-        const idx = book.chapters[i].index;
+        const ch = book.chapters[i];
+        const idx = (ch && ch.index !== undefined && ch.index !== null) ? ch.index : ((ch && ch.idx !== undefined && ch.idx !== null) ? ch.idx : i);
         chaptersData[idx] = await ensureChapter(book.id, idx);
       }
       return { meta: book, chaptersData: chaptersData };
@@ -737,7 +740,10 @@
       const k = chKey(book.id, chIdx);
       const data = chapterCache[k];
       if (!data) return;
-      const chMeta = (book.chapters || []).find(function (c) { return c.index === chIdx; });
+      const chMeta = (book.chapters || []).find(function (c, idx) {
+        const cIdx = (c && c.index !== undefined && c.index !== null) ? c.index : ((c && c.idx !== undefined && c.idx !== null) ? c.idx : idx);
+        return cIdx === chIdx;
+      });
       if (chMeta) chMeta.imageCount = Object.keys(data.pageImages || {}).length;
       await PersistentDB.setChapter(k, data);
       state.updatedAt = Date.now();
@@ -1417,7 +1423,12 @@ function renderChaptersTab() {
       const book = getCurrentBook();
       const feed = document.getElementById("feed-container");
       if (!book || !feed) return;
-      const pendingCount = book.chapters.filter(function (c) { return c.status !== "ready"; }).length;
+      const pendingCount = book.chapters.filter(function (c, idx) {
+        const chIdx = (c.index !== undefined && c.index !== null) ? c.index : ((c.idx !== undefined && c.idx !== null) ? c.idx : idx);
+        const cache = chapterCache[chKey(book.id, chIdx)];
+        const postCount = (cache && Array.isArray(cache.posts)) ? cache.posts.length : (c.postCount || 0);
+        return !(c.status === "ready" && postCount > 0);
+      }).length;
       feed.innerHTML = '<div style="padding:14px; display:flex; flex-direction:column; gap:10px;">' +
         '<div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">' +
         '  <span style="font-size:13px; color:var(--text-muted); font-weight:700;">共 ' + book.chapters.length + ' 個實質章節</span>' +
@@ -1425,11 +1436,14 @@ function renderChaptersTab() {
         '</div>' +
         book.chapters.map(function (ch, _chMapIdx) {
           const chIdx = (ch.index !== undefined && ch.index !== null) ? ch.index : ((ch.idx !== undefined && ch.idx !== null) ? ch.idx : _chMapIdx);
+          const cache = chapterCache[chKey(book.id, chIdx)];
+          const postCount = (cache && Array.isArray(cache.posts)) ? cache.posts.length : (ch.postCount || 0);
+          const isReady = ch.status === "ready" && postCount > 0;
           const range = ch.startPage ? (" · P." + ch.startPage + "-" + ch.endPage) : "";
           let imgTxt = ch.imageCount ? (" · 🖼️ " + ch.imageCount + " 張HD圖") : "";
           imgTxt += getChapterStatsText(book, ch, _chMapIdx);
-          return '<div class="book-card"><div style="display:flex; justify-content:space-between; align-items:center; gap:8px;"><div><div style="font-weight:800; font-size:14.5px;">' + escapeHtml(ch.title) + '</div><div style="font-size:12px; color:var(--text-muted);">' + (ch.status === "ready" ? ("✅ " + (ch.postCount || 0) + " 則推文" + range + imgTxt) : ("⏳ 待生成" + range + imgTxt)) + '</div></div><div>' +
-            (ch.status === "ready"
+          return '<div class="book-card"><div style="display:flex; justify-content:space-between; align-items:center; gap:8px;"><div><div style="font-weight:800; font-size:14.5px;">' + escapeHtml(ch.title) + '</div><div style="font-size:12px; color:var(--text-muted);">' + (isReady ? ("✅ " + postCount + " 則推文" + range + imgTxt) : ("⏳ 待生成" + range + imgTxt)) + '</div></div><div>' +
+            (isReady
               ? '<button class="btn btn-primary" style="min-height:34px; padding:6px 12px; font-size:12px;" data-action="open-ch" data-ch="' + chIdx + '" type="button">只滑本章</button>'
               : '<button class="btn btn-purple" style="min-height:34px; padding:6px 12px; font-size:12px;" data-action="gen-ch" data-ch="' + chIdx + '" type="button">⚡ 生成本章</button>') +
             '</div></div></div>';
@@ -1533,13 +1547,28 @@ function renderChaptersTab() {
       const qEl = document.getElementById("lib-search");
       const q = ((qEl && qEl.value) || "").trim().toLowerCase();
 
+      const getBookChapterStats = function (b) {
+        const totalCh = (b.chapters || []).length;
+        let readyCount = 0;
+        let totalTweets = 0;
+        (b.chapters || []).forEach(function (c, idx) {
+          const chIdx = (c.index !== undefined && c.index !== null) ? c.index : ((c.idx !== undefined && c.idx !== null) ? c.idx : idx);
+          const cache = chapterCache[chKey(b.id, chIdx)];
+          const postCount = (cache && Array.isArray(cache.posts)) ? cache.posts.length : (c.postCount || 0);
+          if (c.status === "ready" && postCount > 0) {
+            readyCount++;
+          }
+          totalTweets += postCount;
+        });
+        return { totalCh: totalCh, readyCount: readyCount, totalTweets: totalTweets };
+      };
+
       const filtered = state.books.filter(function (b) {
         if (state.libFolderFilter === "uncategorized" && b.folderId && getFolderById(b.folderId)) return false;
         if (state.libFolderFilter !== "all" && state.libFolderFilter !== "uncategorized" && b.folderId !== state.libFolderFilter) return false;
-        const readyCnt = (b.chapters || []).filter(function (c) { return c.status === "ready"; }).length;
-        const totalCh = (b.chapters || []).length;
-        if (state.libStatusFilter === "ready" && readyCnt === 0) return false;
-        if (state.libStatusFilter === "pending" && readyCnt >= totalCh) return false;
+        const stats = getBookChapterStats(b);
+        if (state.libStatusFilter === "ready" && stats.readyCount === 0) return false;
+        if (state.libStatusFilter === "pending" && stats.readyCount >= stats.totalCh) return false;
         if (q && !b.title.toLowerCase().includes(q) && !(b.contentHash || "").toLowerCase().includes(q)) return false;
         return true;
       });
@@ -1550,9 +1579,10 @@ function renderChaptersTab() {
       }
 
       list.innerHTML = filtered.map(function (b) {
-        const readyCount = (b.chapters || []).filter(function (c) { return c.status === "ready"; }).length;
-        const totalCh = (b.chapters || []).length;
-        const totalTweets = (b.chapters || []).reduce(function (acc, c) { return acc + (c.postCount || 0); }, 0);
+        const stats = getBookChapterStats(b);
+        const readyCount = stats.readyCount;
+        const totalCh = stats.totalCh;
+        const totalTweets = stats.totalTweets;
         const pct = totalCh ? Math.round((readyCount / totalCh) * 100) : 0;
         const isCurrent = b.id === state.currentBookId;
         const hashShort = b.contentHash ? String(b.contentHash).slice(0, 6) : "builtin";
@@ -1965,16 +1995,20 @@ function renderChaptersTab() {
 
         for (let j = 0; j < item.chapters.length; j++) {
           const ch = item.chapters[j];
+          const chIdx = (ch.index !== undefined && ch.index !== null) ? ch.index : ((ch.idx !== undefined && ch.idx !== null) ? ch.idx : j);
+          const chPosts = Array.isArray(ch.posts) ? sanitizePosts(ch.posts) : [];
+          const isReady = !triggerGen && chPosts.length > 0;
           const chMeta = {
-            index: j,
+            index: chIdx,
             title: ch.title,
             startPage: ch.startPage,
             endPage: ch.endPage,
-            status: triggerGen ? 'pending' : 'ready',
+            status: isReady ? 'ready' : 'pending',
+            postCount: chPosts.length,
             imageCount: 0
           };
           
-          const k = chKey(newBook.id, j);
+          const k = chKey(newBook.id, chIdx);
           const chImages = {};
           let imgCount = 0;
           Object.keys(item.pageImages).forEach(function(p) {
@@ -1989,18 +2023,19 @@ function renderChaptersTab() {
 
           chapterCache[k] = {
             bookId: newBook.id,
-            index: j,
+            index: chIdx,
             title: ch.title,
             rawText: ch.rawText || "",
             imageMode: item.imageMode,
             pageImages: chImages,
-            posts: []
+            posts: chPosts
           };
         }
 
         state.books.unshift(newBook);
         for (let j = 0; j < newBook.chapters.length; j++) {
-          await persistChapterAndBook(newBook, j);
+          const chIdx = (newBook.chapters[j].index !== undefined && newBook.chapters[j].index !== null) ? newBook.chapters[j].index : j;
+          await persistChapterAndBook(newBook, chIdx);
         }
       }
 
@@ -2839,7 +2874,10 @@ function renderChaptersTab() {
       const k = chKey(book.id, chIdx);
       const data = chapterCache[k];
       if (!data) return;
-      const ch = (book.chapters || []).find(function (c) { return c.index === chIdx; });
+      const ch = (book.chapters || []).find(function (c, idx) {
+        const cIdx = (c.index !== undefined && c.index !== null) ? c.index : ((c.idx !== undefined && c.idx !== null) ? c.idx : idx);
+        return cIdx === chIdx;
+      });
       if (!ch) return;
 
       const title = ch.title || ("第 " + (chIdx + 1) + " 章");
@@ -2860,20 +2898,32 @@ function renderChaptersTab() {
         }
       ];
 
-      data.posts = sanitizePosts(posts);
-      ch.status = "ready";
-      ch.postCount = posts.length;
+      data.posts = sanitizePosts(posts || []);
+      if (data.posts.length > 0) {
+        ch.status = "ready";
+        ch.postCount = data.posts.length;
+      } else {
+        ch.status = "pending";
+        ch.postCount = 0;
+      }
       persistChapterAndBook(book, chIdx);
       renderChapterBar();
       renderFeed(true);
-      showToast("✅ 已成功生成「" + title + "」重點推文！");
+      if (data.posts.length > 0) {
+        showToast("✅ 已成功生成「" + title + "」重點推文！");
+      }
     }
 
     function generatePendingChaptersForBook(bookId) {
       const b = state.books.find(function (x) { return x.id === bookId; });
       if (!b || !Array.isArray(b.chapters)) return;
-      b.chapters.forEach(function (ch) {
-        if (ch.status !== "ready") generateChapterPosts(b, ch.index);
+      b.chapters.forEach(function (ch, idx) {
+        const chIdx = (ch.index !== undefined && ch.index !== null) ? ch.index : ((ch.idx !== undefined && ch.idx !== null) ? ch.idx : idx);
+        const cache = chapterCache[chKey(b.id, chIdx)];
+        const postCount = (cache && Array.isArray(cache.posts)) ? cache.posts.length : (ch.postCount || 0);
+        if (ch.status !== "ready" || postCount === 0) {
+          generateChapterPosts(b, chIdx);
+        }
       });
       renderLibraryView();
     }
