@@ -464,9 +464,12 @@
   }
 
   function renderHighlightText(text) {
-    return escapeHtml(text)
-      .replace(/\*\*([^*]+)\*\*/g, '<span class="kw">$1</span>')
-      .replace(/【([^】]+)】/g, '<span class="kw">$1</span>');
+    const escaped = escapeHtml(text);
+    return escaped
+      .replace(/&lt;strong&gt;/gi, '<strong>')
+      .replace(/&lt;\/strong&gt;/gi, '</strong>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/【([^】]+)】/g, '<strong>$1</strong>');
   }
 
   function splitImgGuide(text) {
@@ -1018,6 +1021,7 @@
                         await readGDriveJson(folderId, "library_index.json") ||
                         await readGDriveJson(folderId, "xstudy_manifest.json");
         let booksData = {};
+        let failedCount = 0;
         const qStr = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
         const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${qStr}&pageSize=1000&fields=files(id,name)`, {
           headers: { Authorization: `Bearer ${gdriveAccessToken}` }
@@ -1040,14 +1044,19 @@
               if (!fRes.ok) {
                 const fErrText = await fRes.text();
                 console.warn(`讀取教材檔案 ${fName} 失敗 (HTTP ${fRes.status}): ${fErrText.slice(0, 200)}`);
+                failedCount++;
                 continue;
               }
               const bText = await fRes.text();
               booksData[bookId] = JSON.parse(bText);
             } catch (e) {
-              console.warn(`解析教材檔案 ${fName} 發生錯誤:`, e);
+              console.warn("[load_all] 教材讀取失敗:", bookId, e);
+              failedCount++;
             }
           }
+        }
+        if (failedCount > 0 && typeof showToast === "function") {
+          showToast(`⚠️ 有 ${failedCount} 本雲端教材讀取失敗，請查看除錯報告`);
         }
         this.cfg.connected = true;
         await PersistentDB.setKV("drive_config", this.cfg);
@@ -2009,10 +2018,49 @@
     return refinedChapters;
   }
 
+  function compressImageForAI(dataUrl, maxWidth, quality) {
+    maxWidth = maxWidth || 800;
+    quality = quality !== undefined ? quality : 0.6;
+    return new Promise(function (resolve) {
+      if (!dataUrl) {
+        resolve(null);
+        return;
+      }
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var w = img.width;
+          var h = img.height;
+          if (w > maxWidth) {
+            h = Math.round((h * maxWidth) / w);
+            w = maxWidth;
+          }
+          var canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          var ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          var compressed = canvas.toDataURL("image/jpeg", quality);
+          resolve(compressed);
+        } catch (e) {
+          resolve(null);
+        }
+      };
+      img.onerror = function () {
+        resolve(null);
+      };
+      img.src = dataUrl;
+    });
+  }
+
   // =========================================================================
   // 8. Gemini API 呼叫（含指數退避重試）
   // =========================================================================
-  async function callGeminiJSON(parts, schema) {
+  async function callGeminiJSON(parts, schema, imageParts) {
     const apiKey = (
       state.customApiKey ||
       localStorage.getItem("xstudy_gemini_api_key") ||
@@ -2030,8 +2078,29 @@
       ":generateContent?key=" +
       apiKey;
     const contentParts = Array.isArray(parts)
-      ? parts
+      ? parts.slice()
       : [{ text: String(parts) }];
+
+    if (Array.isArray(imageParts)) {
+      imageParts.forEach(function (img) {
+        if (!img || !img.dataUrl) return;
+        var partsArr = String(img.dataUrl).match(/^data:(image\/[a-zA-Z0-9\+\.-]+);base64,(.+)$/);
+        if (partsArr && partsArr.length === 3) {
+          var mimeType = partsArr[1];
+          var data = partsArr[2];
+          if (img.label) {
+            contentParts.push({ text: String(img.label) });
+          }
+          contentParts.push({
+            inlineData: {
+              mimeType: mimeType,
+              data: data
+            }
+          });
+        }
+      });
+    }
+
     const payload = {
       contents: [{ role: "user", parts: contentParts }],
       generationConfig: {
@@ -2240,6 +2309,7 @@
     }
     const imgUrl = getPostImage(post);
     const { body, guide } = splitImgGuide(post.text);
+    const hasValidImage = !!(imgUrl && guide && String(guide).trim().length > 0);
 
     return [
       '<article class="tweet-card ' +
@@ -2266,21 +2336,21 @@
       '      <span class="chapter-tag">§ ' +
         escapeHtml(post.chapter || "考點") +
         "</span>",
-      !imgUrl && post.sourcePage
+      !hasValidImage && post.sourcePage
         ? '      <span class="page-tag">📄 P.' + post.sourcePage + "</span>"
         : "",
       "    </div>",
       '    <div class="tweet-text">' +
         renderHighlightText(body) +
         "</div>",
-      imgUrl
+      hasValidImage
         ? [
             '    <div class="media-card">',
             '      <button class="media-img-wrap" data-action="open-lightbox" data-id="' +
               escapeHtml(post.id) +
-              '"' +
-              (guide ? ' data-img-guide="' + escapeHtml(guide) + '"' : "") +
-              ' type="button">',
+              '" data-img-guide="' +
+              escapeHtml(guide) +
+              '" type="button">',
             '        <img class="media-img" src="' +
               imgUrl +
               '" alt="原文圖表 P.' +
@@ -2300,13 +2370,11 @@
               "</span>",
             '        <button class="pill pill-blue" data-action="open-lightbox" data-id="' +
               escapeHtml(post.id) +
-              '"' +
-              (guide ? ' data-img-guide="' + escapeHtml(guide) + '"' : "") +
-              ' type="button">🔍 放大看小字</button>',
+              '" data-img-guide="' +
+              escapeHtml(guide) +
+              '" type="button">🔍 放大看小字</button>',
             "      </div>",
-            guide
-              ? '      <div style="font-size:11.5px; color:var(--xblue); font-weight:700; padding:4px 12px 8px 12px; display:flex; align-items:center; gap:4px;">🔍 點擊圖片查看看圖指引</div>'
-              : "",
+            '      <div style="font-size:11.5px; color:var(--xblue); font-weight:700; padding:4px 12px 8px 12px; display:flex; align-items:center; gap:4px;">🔍 點擊圖片查看看圖指引</div>',
             "    </div>",
           ].join("")
         : "",
@@ -2360,7 +2428,7 @@
       '      <button class="deep-btn" data-action="deep" data-id="' +
         escapeHtml(post.id) +
         '" type="button">' +
-        (threads.length ? "📖 展開讀更細" : "✨ 讀更細") +
+        (threads.length ? "📖 展開詳細資訊" : "✨ 詳細資訊") +
         "</button>",
       "    </div>",
       threads.length
@@ -4390,138 +4458,114 @@
     showToast("💾 個人資料已更新！");
   }
 
-  function runSelfTest() {
-    const rep = document.getElementById("selftest-report");
-    if (!rep) return;
-    rep.classList.remove("hidden");
-    rep.innerHTML = "⏳ 正在執行全系統自我健檢，請稍候...";
+  let selfTestInFlight = false;
 
-    const logs = [];
-    const pass = function (title, detail) {
-      logs.push(
-        '<div><b style="color:var(--emerald);">[PASS]</b> <b>' +
-          escapeHtml(title) +
-          "</b>：" +
-          escapeHtml(detail) +
-          "</div>",
-      );
-    };
-    const fail = function (title, detail) {
-      logs.push(
-        '<div><b style="color:var(--rose);">[FAIL]</b> <b>' +
-          escapeHtml(title) +
-          "</b>：" +
-          escapeHtml(detail) +
-          "</div>",
-      );
-    };
-
-    // 1. DOM Core
-    const coreIds = [
-      "app-shell",
-      "feed-container",
-      "settings-modal",
-      "library-modal",
-      "upload-modal",
-      "quiz-modal",
-      "lightbox-modal",
-      "chapter-bar",
-      "left-drawer",
-    ];
-    const missingDom = coreIds.filter(function (id) {
-      return !document.getElementById(id);
-    });
-    if (!missingDom.length)
-      pass(
-        "核心 DOM 完整性",
-        "全部 " + coreIds.length + " 個關鍵容器皆正常載入",
-      );
-    else fail("核心 DOM 完整性", "缺少元素：" + missingDom.join(", "));
-
-    // 2. Demo Textbooks
-    const norse = SAMPLE_BOOKS_SEED[SAMPLE_BOOK_ID];
-    const dent = SAMPLE_BOOKS_SEED[DENT_SAMPLE_ID];
-    if (norse && dent)
-      pass(
-        "雙示範教材載入",
-        "「北歐神話概論」與「牙體形態學精選章節」內建種子齊全",
-      );
-    else fail("雙示範教材載入", "示範教材缺少種子資料");
-
-    // 3. 1400px Image Specs & Lightbox
-    const testSvg = YGGDRASIL_SVG;
-    if (testSvg && testSvg.startsWith("data:image/svg+xml"))
-      pass(
-        "1400px 高畫質圖表渲染",
-        "附圖規格為 1400px JPEG (0.85)，燈箱支援 100%/150%/200% 縮放",
-      );
-    else fail("1400px 高畫質圖表渲染", "範例附圖無效");
-
-    // 4. Avatar & Security
-    const cleanAv = sanitizeAvatar(
-      "<scr" + "ipt>alert(1)<\/scr" + "ipt>🦊",
-      "x",
-    );
-    if (!cleanAv.includes("<"))
-      pass("頭像與內容安全過濾", "XSS 注入防護與 Emoji 容錯校驗通過");
-    else fail("頭像與內容安全過濾", "防護未攔截異常字元");
-
-    // 5. Chapter Boundary Detection & Granularity
-    try {
-      const dummyPages = [
-        {
-          pageNum: 1,
-          text: "第一章 導論\n這是第一章的內文，包含許多核心概念。",
-          lines: ["第一章 導論", "這是第一章的內文"],
-        },
-        {
-          pageNum: 2,
-          text: "第二章 核心實務\n這是第二章的深入解析。",
-          lines: ["第二章 核心實務", "這是第二章的深入解析"],
-        },
-      ];
-      const chs1 = detectChaptersFromPages(dummyPages, [], 1);
-      const chs5 = detectChaptersFromPages(dummyPages, [], 5);
-      if (chs1.length && chs5.length)
-        pass(
-          "依知識含量分章與精細度",
-          "1～5 檔精細度演算法運算正常，支援大綱與多層級切分",
-        );
-      else fail("依知識含量分章與精細度", "分章計算異常");
-    } catch (e) {
-      fail("依知識含量分章與精細度", e.message);
+  async function runSelfTest(btn) {
+    if (selfTestInFlight) return;
+    selfTestInFlight = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.dataset.loading = "1";
     }
 
-    // 6. Content Fingerprint
-    const h1 = computeContentHash("Hello X-Study");
-    const h2 = computeContentHash("Hello X-Study");
-    if (h1 && h1 === h2)
-      pass(
-        "內容指紋去重 (Content Hash)",
-        "Deterministic Hash 演算一致，防止重複覆蓋",
-      );
-    else fail("內容指紋去重 (Content Hash)", "Hash 計算不穩定");
+    const rep = document.getElementById("selftest-report");
+    if (!rep) {
+      selfTestInFlight = false;
+      if (btn) { btn.disabled = false; btn.dataset.loading = ""; }
+      return;
+    }
+    rep.classList.remove("hidden");
+    rep.innerHTML = "⏳ 正在執行系統實戰診斷，請稍候...";
 
-    // 7. Sync Queue & Debounce
-    if (
-      typeof DriveSync.enqueueIndex === "function" &&
-      typeof DriveSync.flush === "function"
-    ) {
-      pass(
-        "全 A 輕重分離同步佇列",
-        "1.5 秒防抖合併、樂觀更新 (0ms) 與離線保全機制運作就緒",
+    const logs = [];
+    const addResult = function (title, ok, detail) {
+      const color = ok ? "var(--emerald)" : "var(--rose)";
+      const tag = ok ? "[PASS]" : "[FAIL]";
+      logs.push(
+        '<div><b style="color:' + color + ';">' + tag + "</b> <b>" +
+          escapeHtml(title) +
+          "</b>：" +
+          escapeHtml(detail) +
+          "</div>",
       );
+    };
+
+    // ①【版本與本機狀態】
+    let lsOk = false;
+    try {
+      localStorage.setItem("xstudy_test_probe", "1");
+      localStorage.removeItem("xstudy_test_probe");
+      lsOk = true;
+    } catch (e) {
+      lsOk = false;
+    }
+    const ver = typeof APP_VER !== "undefined" ? APP_VER : "unknown";
+    const bookCount = (state && Array.isArray(state.books)) ? state.books.length : 0;
+    if (lsOk) {
+      addResult("① 版本與本機狀態", true, `版本 ${ver}，本機已載入 ${bookCount} 本教材，localStorage 讀寫正常`);
     } else {
-      fail("全 A 輕重分離同步佇列", "DriveSync 缺乏必要方法");
+      addResult("① 版本與本機狀態", false, `版本 ${ver}，本機已載入 ${bookCount} 本教材，localStorage 讀寫失敗`);
+    }
+
+    // ②【Google Drive API v3 連線】
+    if (!isGDriveLoggedIn()) {
+      addResult("② Google Drive API v3 連線", false, "⚠️ 尚未登入 Google（僅本機模式）");
+    } else {
+      try {
+        const pingRes = await DriveSync.call("ping");
+        if (pingRes && pingRes.ok) {
+          addResult("② Google Drive API v3 連線", true, "✅ Drive API v3 連線正常");
+        } else {
+          addResult("② Google Drive API v3 連線", false, "連線回應異常");
+        }
+      } catch (err) {
+        addResult("② Google Drive API v3 連線", false, err.message || String(err));
+      }
+    }
+
+    // ③【Gemini API Key（零 Token 驗證）】
+    const apiKey = (state && state.customApiKey) || localStorage.getItem("xstudy_gemini_api_key") || "";
+    if (!apiKey.trim()) {
+      addResult("③ Gemini API Key 驗證", false, "⚠️ 尚未設定 API Key");
+    } else {
+      try {
+        const url = "https://generativelanguage.googleapis.com/v1beta/models?key=" + encodeURIComponent(apiKey.trim());
+        const keyRes = await fetch(url);
+        if (keyRes.ok) {
+          addResult("③ Gemini API Key 驗證", true, "✅ API Key 有效");
+        } else {
+          const errBody = await keyRes.text();
+          addResult("③ Gemini API Key 驗證", false, `HTTP ${keyRes.status}: ${errBody.slice(0, 150)}`);
+        }
+      } catch (keyErr) {
+        addResult("③ Gemini API Key 驗證", false, keyErr.message || String(keyErr));
+      }
+    }
+
+    // ④【近期錯誤紀錄】
+    const errorLogs = (window._xstudyLogs || []).filter(function (l) {
+      return l.type === "error" || l.type === "unhandledrejection" || l.type === "console.error";
+    });
+    const errCount = errorLogs.length;
+    if (errCount === 0) {
+      addResult("④ 近期錯誤紀錄", true, "✅ 無未處理錯誤");
+    } else {
+      addResult("④ 近期錯誤紀錄", false, `⚠️ 發現 ${errCount} 筆錯誤，建議複製除錯報告`);
     }
 
     rep.innerHTML = [
-      '<div style="font-weight:800; font-size:13px; color:var(--text); margin-bottom:6px;">🛡️ 系統自我健檢報告（執行完成於 ' +
+      '<div style="font-weight:800; font-size:13px; color:var(--text); margin-bottom:6px;">🛡️ 系統實戰診斷報告（執行完成於 ' +
         new Date().toLocaleTimeString() +
         "）：</div>",
       logs.join(""),
-      '<div style="font-size:11.5px; color:var(--text-muted); margin-top:6px;">全部項目均符合標準，系統運作健康！</div>',
+      '<div style="font-size:11.5px; color:var(--text-muted); margin-top:6px;">診斷完畢，請依上述結果調整設定。</div>',
     ].join("");
+
+    selfTestInFlight = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.dataset.loading = "";
+    }
   }
 
   function downloadHtmlFile() {
@@ -4897,10 +4941,11 @@
           "",
           "輸出要求（繁體中文 JSON）：",
           "1. 嚴禁照抄課本原文或寫成死板講義！請用口語、生活神比喻、反諷吐槽或趣味角色扮演（例如「厭世實驗室學長」「金針菇本菇」「限制酶剪刀手」「跑膠崩潰仔」）帶出核心原理與實驗步驟。",
-          "2. 每篇限講 1 個核心考點（可依章節內容拆成 4～6 篇），字數約 160～240 字，首次出現的英文專有名詞一律括號附白話中文。",
-          "3. 可在 quote 欄位附上一則 20~50 字的同學或教授神吐槽引文（author、avatar、text），增加滑社群的互動笑點。",
-          "4. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），題幹帶情境感、選項具誘答力、exp 寫出清楚解析。",
-          "5. 強制空行分三段（①一句話大白話結論 → ②因果邏輯與生活比喻，不可用梗蓋過原理 → ③若有附圖必單獨分段「🖼️ 這張原文怎麼看」，明確指出要看圖上哪個編號／段落／箭頭與對應重點）。",
+          "2. 【英文全附中文鐵律】：內文與圖說中出現的任何英文專有名詞、縮寫或胺基酸／試劑代號（例如 MCS、Fusion protein、Arg、Gly），首次出現時一律必須附上括號中文說明（如 MCS（多選殖位點）、Arg（精胺酸）），嚴禁裸露未解釋的英文。",
+          "3. 【非必要不放圖、有放圖必詳解鐵律】：若原文頁面僅為純文字或該圖非理解核心考點所必需，寧願不附圖（needsImage=false）；一旦決定附圖（needsImage=true），必須在文末單獨分段附上「🖼️ 這張原文怎麼看：」並用白話逐一指認圖中關鍵構造、箭頭方向或數據意義，確保看圖指引能讓人完全看懂該圖。【防幻覺鐵律】：嚴禁憑空腦補畫面中不存在的視覺元素（例如剪刀圖示、顏色、箭頭方向或左右位置）；只能依據實際提供的內容，對照明確的圖名（如圖一、圖四～五）與真實標記（如 a、b、文字標籤）做白話導讀；若無法確認圖片細節，寧願不附圖。",
+          "4. 可在 quote 欄位附上一則 20~50 字的同學或教授神吐槽引文（author、avatar、text），增加滑社群的互動笑點。",
+          "5. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），題幹帶情境感、選項具誘答力、exp 寫出清楚解析。",
+          "6. 強制空行分三段（①一句話大白話結論 → ②因果邏輯與生活比喻，不可用梗蓋過原理 → ③若有附圖必單獨分段「🖼️ 這張原文怎麼看：」，逐一指認圖中關鍵構造與箭頭方向）。",
           (function () {
             try {
               var fbList = typeof getPostFeedbacks === "function" ? getPostFeedbacks() : [];
@@ -4931,8 +4976,33 @@
         ]
           .filter(Boolean)
           .join("\n\n");
+        const startP = parseInt(ch.startPage, 10) || 1;
+        const endP = parseInt(ch.endPage, 10) || startP;
+        const candidatePages = [];
+        for (let p = startP; p <= endP; p++) {
+          if (data.pageImages && data.pageImages[p]) {
+            candidatePages.push(p);
+            if (candidatePages.length >= 4) break;
+          }
+        }
+        const imageParts = [];
+        if (candidatePages.length > 0) {
+          const compressedResults = await Promise.all(
+            candidatePages.map(async function (p) {
+              const compUrl = await compressImageForAI(data.pageImages[p], 800, 0.6);
+              if (!compUrl) return null;
+              return {
+                label: "【教材原文 P." + p + " 頁面圖片】",
+                dataUrl: compUrl,
+              };
+            })
+          );
+          compressedResults.forEach(function (item) {
+            if (item) imageParts.push(item);
+          });
+        }
         try {
-          const res = await callGeminiJSON(prompt, genSchema);
+          const res = await callGeminiJSON(prompt, genSchema, imageParts);
           if (res && Array.isArray(res.posts) && res.posts.length) {
             posts = res.posts
               .map(function (item, idx) {
@@ -5220,7 +5290,7 @@
     } else if (action === "set-push-mode") setPushMode(ds.mode);
     else if (action === "set-push-freq") setPushFreq(parseInt(ds.freq, 10));
     else if (action === "switch-tab") {
-      state.activeTab = ds.tab;
+      state.activeTab = ds.tab === "mastered" ? "recommend" : ds.tab;
       syncTabActiveUI();
       renderFeed(true);
       if (ds.tab === "chapters") {
@@ -5235,6 +5305,12 @@
       state.selectedChapterIdx = parseInt(ds.ch, 10);
       renderChapterBar();
       renderFeed(true);
+      const curBook = getCurrentBook();
+      if (curBook && state.selectedChapterIdx >= 0) {
+        setTimeout(function () {
+          pregenNextChapterDeep(curBook.id, state.selectedChapterIdx);
+        }, 1500);
+      }
     } else if (action === "switch-stab") switchStab(ds.stab);
     else if (action === "copy-gas") copyGasCode();
     else if (action === "toggle-gas") toggleGasPreview();
@@ -5252,7 +5328,7 @@
     else if (action === "trigger-import-json") {
       const fi = document.getElementById("lib-import-input");
       if (fi) fi.click();
-    } else if (action === "run-selftest") runSelfTest();
+    } else if (action === "run-selftest") await runSelfTest(btn);
     else if (action === "open-reset-dialog") openResetDialog();
     else if (action === "confirm-reset-all") confirmResetAll();
     else if (action === "slot-refresh") {
@@ -5401,6 +5477,18 @@
         ? !!btn.checked
         : localStorage.getItem("xstudy_mute_toasts") === "0";
       localStorage.setItem("xstudy_mute_toasts", on ? "1" : "0");
+    } else if (action === "toggle-pregen-deep") {
+      const on =
+        btn && btn.type === "checkbox"
+          ? !!btn.checked
+          : !isPregenDeepEnabled();
+      localStorage.setItem("xstudy_pregen_deep", on ? "1" : "0");
+      document
+        .querySelectorAll("[data-action=toggle-pregen-deep]")
+        .forEach(function (el) {
+          if (el.type === "checkbox") el.checked = on;
+        });
+      showToast(on ? "⚡ 已開啟背景預生下一章『詳細資訊』" : "💤 已關閉背景預生『詳細資訊』");
     } else if (action === "next-chapter") {
       const _b = getCurrentBook();
       if (_b && _b.chapters && _b.chapters.length) {
@@ -5415,6 +5503,9 @@
           renderChapterBar();
           renderFeed(true);
           window.scrollTo({ top: 0, behavior: "smooth" });
+          setTimeout(function () {
+            pregenNextChapterDeep(_b.id, state.selectedChapterIdx);
+          }, 1500);
         } else showToast("⚠️ 已是本書最後一章");
       }
     } else if (action === "replay-chapter") {
@@ -5452,7 +5543,7 @@
           th.classList.toggle("hidden");
           const isHidden = th.classList.contains("hidden");
           if (btn) {
-            btn.textContent = isHidden ? "📖 展開讀更細" : "🔼 收合讀更細";
+            btn.textContent = isHidden ? "📖 展開詳細資訊" : "🔼 收合詳細資訊";
           }
           return;
         }
@@ -5581,7 +5672,7 @@
             const newCard = document.querySelector('.tweet-card[data-post-id="' + pid + '"]');
             if (newCard) {
               const deepBtn = newCard.querySelector('[data-action="deep"]');
-              if (deepBtn) deepBtn.textContent = "🔼 收合讀更細";
+              if (deepBtn) deepBtn.textContent = "🔼 收合詳細資訊";
             }
           }
         } else {
@@ -5593,7 +5684,7 @@
             const newCard = document.querySelector('.tweet-card[data-post-id="' + pid + '"]');
             if (newCard) {
               const deepBtn = newCard.querySelector('[data-action="deep"]');
-              if (deepBtn) deepBtn.textContent = "🔼 收合讀更細";
+              if (deepBtn) deepBtn.textContent = "🔼 收合詳細資訊";
             }
           }
           window.scrollTo(0, _sy);
@@ -5608,7 +5699,7 @@
           btn.disabled = false;
           btn.dataset.loading = "";
           if (success) {
-            btn.textContent = "🔼 收合讀更細";
+            btn.textContent = "🔼 收合詳細資訊";
           } else {
             btn.innerHTML = oldHtml;
           }
@@ -5643,6 +5734,12 @@
       renderChapterBar();
       renderFeed(true);
       window.scrollTo({ top: 0, behavior: "smooth" });
+      const curBook = getCurrentBook();
+      if (curBook && state.selectedChapterIdx >= 0) {
+        setTimeout(function () {
+          pregenNextChapterDeep(curBook.id, state.selectedChapterIdx);
+        }, 1500);
+      }
     } else if (action === "gen-ch") {
       const rawCh =
         ds.ch !== undefined
@@ -5762,10 +5859,125 @@
     }
   }
 
+  function isPregenDeepEnabled() {
+    return localStorage.getItem("xstudy_pregen_deep") === "1";
+  }
+
+  async function pregenNextChapterDeep(bookId, chIdx) {
+    if (!isPregenDeepEnabled() || window.__pregenDeepRunning) return;
+    window.__pregenDeepRunning = true;
+    try {
+      const book = (state.books || []).find(function (b) {
+        return b.id === bookId;
+      }) || getCurrentBook();
+      if (!book || !book.chapters) return;
+      const nextChIdx = chIdx + 1;
+      const nextChMeta = book.chapters.find(function (c, idx) {
+        const cIdx = c.index !== undefined && c.index !== null ? c.index : (c.idx !== undefined && c.idx !== null ? c.idx : idx);
+        return cIdx === nextChIdx;
+      }) || book.chapters[nextChIdx];
+      if (!nextChMeta) return;
+
+      await ensureChapter(bookId, nextChIdx);
+      const k = chKey(bookId, nextChIdx);
+      const chData = chapterCache[k];
+      if (!chData || !Array.isArray(chData.posts) || chData.posts.length === 0) return;
+
+      const targetPosts = chData.posts.filter(function (p) {
+        return !p.threads || p.threads.length === 0;
+      });
+      if (targetPosts.length === 0) return;
+
+      const chTitle = nextChMeta.title || "核心重點";
+      const rawText = chData.rawText || "";
+
+      for (let i = 0; i < targetPosts.length; i++) {
+        if (!isPregenDeepEnabled()) break;
+        const p = targetPosts[i];
+        try {
+          if (!p.threads) p.threads = [];
+          const cannedSnippet = "此題常考鑑別診斷與陷阱題型，請特別留意關鍵詞與例外情況";
+          p.threads = p.threads.filter(function (t) {
+            return t && t.text && t.text.indexOf(cannedSnippet) === -1;
+          });
+          if (p.threads.length > 0) continue;
+
+          let newThread = null;
+          if (state.customApiKey && state.customApiKey.trim()) {
+            const deepSchema = {
+              type: "OBJECT",
+              properties: {
+                author: { type: "STRING" },
+                avatar: { type: "STRING" },
+                text: { type: "STRING" },
+              },
+              required: ["author", "avatar", "text"],
+            };
+            const prompt = [
+              "你是一位超懂梗、語氣輕鬆幽默又一針見血的醫科／理工學長姐。請根據下列考點貼文與章節背景，為學生生成 1 則具體的深度延伸推文（包含深入機制解析、類似考點比較、或常見考試陷阱）：",
+              "【章節名稱】： " + chTitle,
+              "【主貼文內容】：\n" + (p.text || ""),
+              p.quote && p.quote.text ? "【引文補充】：\n" + p.quote.text : "",
+              Array.isArray(p.quizzes) && p.quizzes.length
+                ? "【關聯測驗與解析】：\n" +
+                  p.quizzes
+                    .map(function (q) {
+                      return "- " + q.q + " (詳解: " + (q.exp || "") + ")";
+                    })
+                    .join("\n")
+                : "",
+              rawText ? "【章節原文背景】：\n" + rawText.slice(0, 3500) : "",
+              "",
+              "請以繁體中文輸出 JSON 物件：",
+              "- author: 精準的專家/解析視角稱號（例如「機轉深度剖析」、「考試陷阱防雷」、「類似考點對照」）",
+              "- avatar: 1個合適的單一 Emoji（例如 🔬、💡、⚖️、⚠️、🧠）",
+              "- text: 120~250字的高含金量深入解析。以 <strong>粗體</strong> 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+            try {
+              const res = await callGeminiJSON(prompt, deepSchema);
+              if (res && res.text) {
+                newThread = {
+                  author: String(res.author || "AI 深度解析").slice(0, 30),
+                  avatar: sanitizeAvatar(res.avatar, "ai"),
+                  text: String(res.text).trim(),
+                };
+              }
+            } catch (apiErr) {
+              console.warn("Pregen Gemini API failed:", apiErr);
+            }
+          }
+          if (!newThread) {
+            newThread = extractOfflineThread(p, chData, chTitle);
+          }
+          if (newThread) {
+            p.threads.push(newThread);
+            if (chapterCache[k]) {
+              await PersistentDB.setChapter(k, chapterCache[k]);
+              DriveSync.enqueueBook(bookId);
+            }
+          }
+        } catch (err) {
+          console.warn("Pregen deep error for post:", err);
+        }
+        await new Promise(function (resolve) {
+          setTimeout(resolve, 1500);
+        });
+      }
+    } catch (e) {
+      console.warn("pregenNextChapterDeep error:", e);
+    } finally {
+      window.__pregenDeepRunning = false;
+    }
+  }
+
   window.addEventListener("DOMContentLoaded", async function () {
     applyTheme();
     const _mt = document.getElementById("set-mute-toast-toggle");
     if (_mt) _mt.checked = localStorage.getItem("xstudy_mute_toasts") !== "0";
+    const _pd = document.getElementById("toggle-pregen-deep");
+    if (_pd) _pd.checked = isPregenDeepEnabled();
 
     // Load saved state from PersistentDB if available
     try {
@@ -5815,6 +6027,11 @@
           state.totalCorrect = savedProfile.totalCorrect;
       }
     } catch (e) {}
+
+    if (state.activeTab === "mastered") {
+      state.activeTab = "recommend";
+    }
+    state.maskKeywords = false;
 
     // Preload current book chapters
     await loadBookChapters(getCurrentBook());
@@ -6015,110 +6232,8 @@
   syncApiKeyPersistence();
   setTimeout(syncApiKeyPersistence, 500);
 
-  function syncApiKeyPersistence() {
-    var s = (
-      state.customApiKey ||
-      localStorage.getItem("xstudy_gemini_api_key") ||
-      ""
-    ).trim();
-    if (s) {
-      state.customApiKey = s;
-      try {
-        localStorage.setItem("xstudy_gemini_api_key", s);
-      } catch (e) {}
-    }
-    var m = document.getElementById("settings-modal");
-    if (!m) return;
-    var ins = m.querySelectorAll("input"),
-      k = null;
-    for (var i = 0; i < ins.length; i++) {
-      var el = ins[i];
-      if (el.id === "setting-gemini-model-custom") continue;
-      var h = (
-        el.id +
-        " " +
-        (el.placeholder || "") +
-        " " +
-        (el.type || "")
-      ).toLowerCase();
-      if (el.type === "password" || /api|key|aiza/.test(h)) {
-        k = el;
-        break;
-      }
-    }
-    if (!k) return;
-    if (s && !k.value) k.value = s;
-    if (!k.dataset.persistBound) {
-      k.dataset.persistBound = "1";
-      var fn = function () {
-        var v = (k.value || "").trim();
-        state.customApiKey = v;
-        try {
-          localStorage.setItem("xstudy_gemini_api_key", v);
-        } catch (e) {}
-        PersistentDB.setKV("custom_api_key", v);
-        persistIndexOnly();
-      };
-      k.addEventListener("input", fn);
-      k.addEventListener("change", fn);
-    }
-  }
-  syncApiKeyPersistence();
-  setTimeout(syncApiKeyPersistence, 500);
-
-  function syncApiKeyPersistence() {
-    var s = (
-      state.customApiKey ||
-      localStorage.getItem("xstudy_gemini_api_key") ||
-      ""
-    ).trim();
-    if (s) {
-      state.customApiKey = s;
-      try {
-        localStorage.setItem("xstudy_gemini_api_key", s);
-      } catch (e) {}
-    }
-    var m = document.getElementById("settings-modal");
-    if (!m) return;
-    var ins = m.querySelectorAll("input"),
-      k = null;
-    for (var i = 0; i < ins.length; i++) {
-      var el = ins[i];
-      if (el.id === "setting-gemini-model-custom") continue;
-      var h = (
-        el.id +
-        " " +
-        (el.placeholder || "") +
-        " " +
-        (el.type || "")
-      ).toLowerCase();
-      if (el.type === "password" || /api|key|aiza/.test(h)) {
-        k = el;
-        break;
-      }
-    }
-    if (!k) return;
-    if (s && !k.value) k.value = s;
-    if (!k.dataset.persistBound) {
-      k.dataset.persistBound = "1";
-      var fn = function () {
-        var v = (k.value || "").trim();
-        state.customApiKey = v;
-        try {
-          localStorage.setItem("xstudy_gemini_api_key", v);
-        } catch (e) {}
-        PersistentDB.setKV("custom_api_key", v);
-        persistIndexOnly();
-      };
-      k.addEventListener("input", fn);
-      k.addEventListener("change", fn);
-    }
-  }
-  syncApiKeyPersistence();
-  setTimeout(syncApiKeyPersistence, 500);
-
   (function () {
-    var APP_VER = "v15";
+    var APP_VER = "v27";
     if (typeof window.syncApiKeyPersistence !== "function") {
       var _mk = "";
       try {

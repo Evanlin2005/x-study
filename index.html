@@ -31,7 +31,7 @@
       <div class="timeline-tabs" id="timeline-tabs">
         <button class="tab-btn active" data-action="switch-tab" data-tab="recommend" type="button">首頁</button>
         <button class="tab-btn" data-action="switch-tab" data-tab="chapters" type="button">章節</button>
-        <button class="tab-btn" data-action="switch-tab" data-tab="mastered" type="button">背過的</button>
+        <button class="tab-btn" data-action="switch-tab" data-tab="mastered" type="button" style="display:none">背過的</button>
         <button class="tab-btn" data-action="switch-tab" data-tab="bookmarks" type="button">書籤</button>
       </div>
     </header>
@@ -292,11 +292,15 @@
           <div class="step-card">
             <div style="font-weight:800; font-size:14px; margin-bottom:4px;">🎨 外觀與閱讀體驗</div>
             <div class="settings-row"><div><div style="font-weight:800; font-size:13.5px;">🔕 閱讀靜音模式（隱藏進度彈窗）</div><div style="font-size:12px; color:var(--text-muted);">開啟後不再彈出提示擋住閱讀，僅顯示錯誤警告</div></div><input id="set-mute-toast-toggle" class="switch-input" data-action="toggle-mute-toast" type="checkbox"></div>
+            <div class="settings-row">
+              <div><div style="font-weight:800; font-size:13.5px;">⚡ 背景預生下一章『詳細資訊』</div><div style="font-size:12px; color:var(--text-muted);">切換章節時自動在背景預生下一章的詳細資訊（預設關閉，開啟會額外消耗少量 Token）</div></div>
+              <input id="toggle-pregen-deep" class="switch-input" data-action="toggle-pregen-deep" type="checkbox" />
+            </div>
 <div class="settings-row">
               <div><div style="font-weight:800; font-size:13.5px;">🌙 深色模式 (Lights-out X)</div><div style="font-size:12px; color:var(--text-muted);">極黑純色主題，夜間刷題更護眼</div></div>
               <input id="set-dark-toggle" class="switch-input" data-action="toggle-theme" type="checkbox" />
             </div>
-            <div class="settings-row">
+            <div class="settings-row" style="display:none">
               <div><div style="font-weight:800; font-size:13.5px;">🙈 測驗時預設遮住關鍵字</div><div style="font-size:12px; color:var(--text-muted);">點開留言測驗時自動塗黑重點詞，強化回想記憶</div></div>
               <input id="set-mask-toggle" class="switch-input" data-action="toggle-mask" type="checkbox" />
             </div>
@@ -597,7 +601,7 @@
       <div class="modal-header">
         <h2 class="modal-title">💬 回覆留言小測驗</h2>
         <div style="display:flex; align-items:center; gap:8px;">
-          <button class="pill pill-blue" data-action="toggle-mask" type="button">🙈 遮住關鍵字</button>
+          <button class="pill pill-blue" data-action="toggle-mask" type="button" style="display:none">🙈 遮住關鍵字</button>
           <button class="modal-close" data-action="close-modal" data-target="quiz-modal" type="button">✕</button>
         </div>
       </div>
@@ -658,6 +662,6 @@
 
   <div id="toast-wrap" class="toast-wrap"></div>
 
-  <script src="app.js?v=15"></script>
+  <script src="app.js?v=27"></script>
 </body>
 </html>
