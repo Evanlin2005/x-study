@@ -148,12 +148,11 @@
       <div id="lightbox-img-guide" style="padding:10px 14px; font-size:13px; line-height:1.5; white-space:pre-wrap;"></div>
     </div>
     <div class="lightbox-bottom">
-      <div style="display:flex; gap:6px;">
-        <button class="btn btn-ghost" style="min-height:34px; padding:5px 10px; font-size:12px; background:rgba(255,255,255,0.12); color:#fff; border-color:rgba(255,255,255,0.2);" data-action="lb-zoom" data-zoom="100" type="button">100%</button>
-        <button class="btn btn-ghost" style="min-height:34px; padding:5px 10px; font-size:12px; background:rgba(255,255,255,0.12); color:#fff; border-color:rgba(255,255,255,0.2);" data-action="lb-zoom" data-zoom="150" type="button">150%</button>
-        <button class="btn btn-ghost" style="min-height:34px; padding:5px 10px; font-size:12px; background:rgba(255,255,255,0.12); color:#fff; border-color:rgba(255,255,255,0.2);" data-action="lb-zoom" data-zoom="200" type="button">200%</button>
+      <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 120px; margin-right: 10px;">
+        <input id="lightbox-zoom-slider" type="range" min="100" max="500" step="50" value="100" aria-label="圖片放大倍率" style="flex: 1; min-width: 90px; accent-color: var(--xblue);" />
+        <span id="lightbox-zoom-label" style="min-width: 44px; font-size: 13px; font-weight: 700; color: #fff; text-align: right; font-variant-numeric: tabular-nums;">100%</span>
       </div>
-      <button class="btn btn-primary" style="min-height:34px; padding:5px 14px; font-size:12.5px;" data-action="lb-go-quiz" type="button">💬 去做小測驗</button>
+      <button class="btn btn-primary" style="min-height:34px; padding:5px 14px; font-size:12.5px; flex-shrink: 0;" data-action="lb-go-quiz" type="button">💬 去做小測驗</button>
     </div>
   </div>
 
@@ -683,6 +682,6 @@
       });
     }
   </script>
-  <script src="app.js?v=31"></script>
+  <script src="app.js?v=32"></script>
 </body>
 </html>

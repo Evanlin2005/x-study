@@ -3702,6 +3702,11 @@
         );
         renderStagedUploads();
       }
+    } else if (el.id === "lightbox-zoom-slider") {
+      const val = parseInt(el.value, 10);
+      if (!isNaN(val)) {
+        setLightboxZoom(val);
+      }
     } else if (el.classList.contains("fb-note-input")) {
       const pid = el.getAttribute("data-id");
       const panel = document.getElementById("fb-panel-" + pid);
@@ -4144,26 +4149,46 @@
   function setLightboxZoom(zoom) {
     const img = document.getElementById("lb-img");
     const stage = document.querySelector(".lightbox-stage");
+    const slider = document.getElementById("lightbox-zoom-slider");
+    const label = document.getElementById("lightbox-zoom-label");
+
+    let oldZoom = 100;
+    if (slider) {
+      oldZoom = parseInt(slider.value, 10) || 100;
+      slider.value = zoom;
+    }
+    if (label) {
+      label.textContent = zoom + "%";
+    }
+
     if (stage) {
-      stage.scrollTop = 0;
-      stage.scrollLeft = 0;
-      if (zoom > 100) {
-        stage.style.alignItems = "flex-start";
-        stage.style.justifyContent = "flex-start";
-      } else {
+      if (zoom === 100) {
+        stage.scrollTop = 0;
+        stage.scrollLeft = 0;
         stage.style.alignItems = "center";
         stage.style.justifyContent = "center";
+      } else {
+        stage.style.alignItems = "flex-start";
+        stage.style.justifyContent = "flex-start";
+        if (oldZoom > 100 && zoom > 100 && oldZoom !== zoom) {
+          const cx = stage.scrollLeft + stage.clientWidth / 2;
+          const cy = stage.scrollTop + stage.clientHeight / 2;
+          const ratio = zoom / oldZoom;
+          stage.scrollLeft = cx * ratio - stage.clientWidth / 2;
+          stage.scrollTop = cy * ratio - stage.clientHeight / 2;
+        } else if (oldZoom === 100 && zoom > 100) {
+          stage.scrollTop = 0;
+          stage.scrollLeft = 0;
+        }
       }
     }
     if (img) {
       img.style.width = zoom + "%";
+      img.style.maxWidth = "none";
+      img.style.height = "auto";
+      img.style.flexShrink = "0";
       img.style.transform = "";
     }
-    document.querySelectorAll("[data-action='lb-zoom']").forEach(function (b) {
-      const match = b.dataset.zoom === String(zoom);
-      b.style.borderColor = match ? "var(--xblue)" : "rgba(255,255,255,0.2)";
-      b.style.color = match ? "var(--xblue)" : "#fff";
-    });
   }
 
   function openQuizModal(postId) {
@@ -5438,8 +5463,6 @@
       handleReelsAnswer(btn);
     } else if (action === "open-lightbox") {
       openLightbox(ds.id, ds.imgGuide);
-    } else if (action === "lb-zoom") {
-      setLightboxZoom(parseInt(ds.zoom, 10));
     } else if (action === "toggle-lightbox-guide") {
       toggleLightboxGuide();
     } else if (action === "lb-go-quiz") {
@@ -6255,7 +6278,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v31";
+    var APP_VER = "v32";
     if (typeof window.syncApiKeyPersistence !== "function") {
       var _mk = "";
       try {
