@@ -207,7 +207,7 @@
     }
 
     function showToast(msg, onClick) {
-      if(localStorage.getItem("xstudy_mute_toasts")!=="0" && !/❌|失敗|錯誤|無法|異常|⚠️/.test(String(msg||""))) return;
+      if(localStorage.getItem("xstudy_mute_toasts")!=="0" && !/❌|失敗|錯誤|無法|異常|⚠️|💡|✨|✅/.test(String(msg||""))) return;
   const wrap = document.getElementById("toast-wrap");
       if (!wrap) return;
       const el = document.createElement("div");
@@ -671,7 +671,7 @@
         const chIndex = (ch.index !== undefined && ch.index !== null) ? ch.index : ((ch.idx !== undefined && ch.idx !== null) ? ch.idx : _chMapIdx);
         if (state.selectedChapterIdx >= 0 && chIndex !== state.selectedChapterIdx) return;
         const data = chapterCache[chKey(book.id, chIndex)];
-        if (data && Array.isArray(data.posts)) {
+        if (data && Array.isArray(data.posts)) { const beforeLen = data.posts.length; data.posts = data.posts.filter(function (p) { return p && p.text && p.text.indexOf("此單元著重於基本觀念的掌握與題型判斷，複習時請特別留意專有名詞定義與標準流程！") === -1; }); if (beforeLen > 0 && data.posts.length === 0) { ch.status = "pending"; ch.postCount = 0; }
           data.posts.forEach(function (p) {
             if (Array.isArray(p.threads)) {
               p.threads = p.threads.filter(function (t) {
@@ -2870,69 +2870,114 @@ function renderChaptersTab() {
       return null;
     }
 
-    function generateChapterPosts(book, chIdx) {
-      const k = chKey(book.id, chIdx);
-      const data = chapterCache[k];
-      if (!data) return;
-      const ch = (book.chapters || []).find(function (c, idx) {
-        const cIdx = (c.index !== undefined && c.index !== null) ? c.index : ((c.idx !== undefined && c.idx !== null) ? c.idx : idx);
-        return cIdx === chIdx;
-      });
-      if (!ch) return;
-
-      const title = ch.title || ("第 " + (chIdx + 1) + " 章");
-      const posts = [
-        {
-          id: "gen_" + book.id + "_" + chIdx + "_1",
-          chapter: title,
-          avatar: "💡",
-          author: "考點速讀機器人",
-          handle: "@xstudy_bot",
-          text: "【" + title + "】核心重點提煉：\n此單元著重於基本觀念的掌握與題型判斷，複習時請特別留意專有名詞定義與標準流程！",
-          sourcePage: ch.startPage || 1,
-          needsImage: !!(data.pageImages && data.pageImages[ch.startPage]),
-          imageCaption: title + " 原文圖表",
-          quizzes: [
-            { q: "關於【" + title + "】的學習目標，以下何者為主要核心？", opts: ["掌握基礎定義與臨床鑑別", "死記硬背非重點名詞", "忽略圖表結構", "略過課後測驗"], ans: 0, exp: "本章主要掌握基礎概念與定義。" }
-          ]
+    async function generateChapterPosts(book, chIdx, opts) {
+  opts = opts || {};
+  if (!book) return false;
+  await ensureChapter(book.id, chIdx);
+  const k = chKey(book.id, chIdx);
+  const data = chapterCache[k];
+  if (!data) return false;
+  const ch = (book.chapters || []).find(function (c, idx) {
+    const cIdx = (c.index !== undefined && c.index !== null) ? c.index : ((c.idx !== undefined && c.idx !== null) ? c.idx : idx);
+    return cIdx === chIdx;
+  });
+  if (!ch) return false;
+  const btn = opts.btn;
+  const oldBtnHtml = btn ? btn.innerHTML : "";
+  if (btn) { btn.disabled = true; btn.innerHTML = "⏳ 生成中…"; }
+  try {
+    const title = ch.title || ("第 " + (chIdx + 1) + " 章");
+    const rawText = String(data.rawText || "").replace(/^=== \[PAGE (\d+)\] ===/gm, "\n[第$1頁]\n").trim();
+    const imgPages = Object.keys(data.pageImages || {}).map(function (n) { return parseInt(n, 10); }).filter(function (n) { return !isNaN(n); });
+    let posts = [];
+    if (state.customApiKey && state.customApiKey.trim() && rawText) {
+      const genSchema = { type: "OBJECT", properties: { posts: { type: "ARRAY", items: { type: "OBJECT", properties: { author: { type: "STRING" }, avatar: { type: "STRING" }, text: { type: "STRING" }, sourcePage: { type: "INTEGER" }, needsImage: { type: "BOOLEAN" }, imageCaption: { type: "STRING" }, quizzes: { type: "ARRAY", items: { type: "OBJECT", properties: { q: { type: "STRING" }, opts: { type: "ARRAY", items: { type: "STRING" } }, ans: { type: "INTEGER" }, exp: { type: "STRING" } }, required: ["q", "opts", "ans", "exp"] } } }, required: ["author", "avatar", "text", "sourcePage", "quizzes"] } } }, required: ["posts"] };
+      const prompt = ["你是一位頂尖大學教授與國考命題專家。請根據以下教材章節原文，精煉出 2 到 4 則高含金量的「社群微學習考點貼文」：", "【章節名稱】：" + title, "【頁碼範圍】：第 " + (ch.startPage || 1) + " ~ " + (ch.endPage || ch.startPage || 1) + " 頁", imgPages.length ? ("【含原文圖表之頁碼】：第 " + imgPages.join(", ") + " 頁（若貼文內容涉及該頁實驗裝置、流程圖或數據圖表，請將 sourcePage 設為該頁並設 needsImage=true）") : "", "【教材章節原文】：\n" + rawText.slice(0, 7500), "", "輸出要求（繁體中文 JSON）：", "1. 每則貼文聚焦 1 個獨立核心觀念、實驗原理、步驟關鍵或鑑別比較，嚴禁寫空泛套話。", "2. text 約 90~180 字，善用 **粗體** 標出專有名詞、試劑條件、數據與易錯陷阱。", "3. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），題幹具體、選項具誘答力、exp 寫出清楚解析。"].filter(Boolean).join("\n\n");
+      try {
+        const res = await callGeminiJSON(prompt, genSchema);
+        if (res && Array.isArray(res.posts) && res.posts.length) {
+          posts = res.posts.map(function (item, idx) {
+            const sp = parseInt(item.sourcePage, 10) || ch.startPage || 1;
+            const hasImg = !!(data.pageImages && data.pageImages[sp]);
+            return { id: "ai_" + book.id + "_" + chIdx + "_" + idx + "_" + Date.now().toString(36), chapter: title, avatar: sanitizeAvatar(item.avatar, "bio"), author: String(item.author || "核心考點精析").slice(0, 24), handle: "@xstudy_ai", text: String(item.text || "").trim(), sourcePage: sp, needsImage: hasImg && (item.needsImage !== false), imageCaption: String(item.imageCaption || (title + " 第 " + sp + " 頁圖表")), quizzes: Array.isArray(item.quizzes) ? item.quizzes : [] };
+          }).filter(function (x) { return x.text.length >= 15; });
         }
-      ];
-
-      data.posts = sanitizePosts(posts || []);
-      if (data.posts.length > 0) {
-        ch.status = "ready";
-        ch.postCount = data.posts.length;
-      } else {
-        ch.status = "pending";
-        ch.postCount = 0;
-      }
-      persistChapterAndBook(book, chIdx);
-      renderChapterBar();
-      renderFeed(true);
-      if (data.posts.length > 0) {
-        showToast("✅ 已成功生成「" + title + "」重點推文！");
+      } catch (apiErr) {
+        console.warn("Gemini chapter generation failed:", apiErr);
+        if (!opts.silent) showToast("⚠️ AI 生成失敗 (" + (apiErr.message || "連線異常") + ")，改由原文萃取");
       }
     }
-
-    function generatePendingChaptersForBook(bookId) {
-      const b = state.books.find(function (x) { return x.id === bookId; });
-      if (!b || !Array.isArray(b.chapters)) return;
-      b.chapters.forEach(function (ch, idx) {
-        const chIdx = (ch.index !== undefined && ch.index !== null) ? ch.index : ((ch.idx !== undefined && ch.idx !== null) ? ch.idx : idx);
-        const cache = chapterCache[chKey(b.id, chIdx)];
-        const postCount = (cache && Array.isArray(cache.posts)) ? cache.posts.length : (ch.postCount || 0);
-        if (ch.status !== "ready" || postCount === 0) {
-          generateChapterPosts(b, chIdx);
-        }
+    if (!posts.length && rawText) {
+      const cleaned = rawText.replace(/\[第\d+頁\]/g, "").trim();
+      const blocks = cleaned.split(/\n\s*\n|\n/).map(function (s) { return s.trim(); }).filter(function (s) { return s.length >= 28 && !/^\d+$/.test(s); });
+      const chunks = []; let buf = "";
+      for (let i = 0; i < blocks.length; i++) {
+        if ((buf + "\n" + blocks[i]).length > 260 && buf.length >= 60) { chunks.push(buf.trim()); buf = blocks[i]; } else { buf = buf ? (buf + "\n" + blocks[i]) : blocks[i]; }
+        if (chunks.length >= 4) break;
+      }
+      if (buf && chunks.length < 4) chunks.push(buf.trim());
+      if (!chunks.length && cleaned.length >= 10) chunks.push(cleaned.slice(0, 280));
+      posts = chunks.map(function (chunk, idx) {
+        const sp = ch.startPage || 1;
+        const hasImg = !!(data.pageImages && data.pageImages[sp]);
+        return { id: "raw_" + book.id + "_" + chIdx + "_" + idx + "_" + Date.now().toString(36), chapter: title, avatar: ["🧬", "🔬", "🧪", "📖"][idx % 4], author: title + "・重點 " + (idx + 1), handle: "@textbook", text: chunk, sourcePage: sp, needsImage: idx === 0 && hasImg, imageCaption: title + " 原文 P." + sp, quizzes: [] };
       });
+      if (!opts.silent && posts.length && !(state.customApiKey && state.customApiKey.trim())) showToast("💡 未填 Gemini API Key，已改用教材原文段落生成（填入 Key 可啟用 AI 出題）");
+    }
+    if (!posts.length) {
+      ch.status = "pending"; ch.postCount = 0;
+      if (!opts.silent) showToast("⚠️ 本章無可讀取的原文文字（若為掃描圖片 PDF，請先至「設定」填入 Gemini API Key）");
+      return false;
+    }
+    data.posts = sanitizePosts(posts);
+    ch.status = data.posts.length > 0 ? "ready" : "pending";
+    ch.postCount = data.posts.length;
+    await persistChapterAndBook(book, chIdx);
+    renderChapterBar();
+    renderFeed(true);
+    if (!opts.silent) showToast("✅ 已成功生成「" + title + "」共 " + data.posts.length + " 則推文！");
+    return true;
+  } finally {
+    if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = oldBtnHtml; }
+  }
+}
+async function generatePendingChaptersForBook(bookId, btn) {
+  const b = state.books.find(function (x) { return x.id === bookId; });
+  if (!b || !Array.isArray(b.chapters)) return;
+  const oldHtml = btn ? btn.innerHTML : "";
+  if (btn) btn.disabled = true;
+  let done = 0;
+  try {
+    const targets = [];
+    b.chapters.forEach(function (ch, idx) {
+      const cIdx = (ch.index !== undefined && ch.index !== null) ? ch.index : ((ch.idx !== undefined && ch.idx !== null) ? ch.idx : idx);
+      const cached = chapterCache[chKey(b.id, cIdx)];
+      const validCount = (cached && Array.isArray(cached.posts)) ? cached.posts.filter(function (p) { return p && p.text && p.text.indexOf("此單元著重於基本觀念的掌握與題型判斷，複習時請特別留意專有名詞定義與標準流程！") === -1; }).length : (ch.postCount || 0);
+      if (ch.status !== "ready" || validCount === 0) targets.push(cIdx);
+    });
+    for (let i = 0; i < targets.length; i++) {
+      if (btn) btn.innerHTML = "⏳ 生成中 (" + (i + 1) + "/" + targets.length + ")…";
+      const ok = await generateChapterPosts(b, targets[i], { silent: true });
+      if (ok) done++;
       renderLibraryView();
+      await new Promise(function (r) { setTimeout(r, 250); });
     }
+    if (done > 0) showToast("✅ 已完成「" + b.title + "」共 " + done + " 個章節的推文生成！");
+    else showToast("⚠️ 沒有可生成的新章節（請確認教材含有文字或已填入 Gemini API Key）");
+  } finally {
+    if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = oldHtml; }
+    renderLibraryView();
+  }
+}
+async function generateAllPendingChapters(btn) {
+  for (let i = 0; i < state.books.length; i++) {
+    await generatePendingChaptersForBook(state.books[i].id, btn);
+  }
+}
 
-    function generateAllPendingChapters() {
-      state.books.forEach(function (b) {
-        generatePendingChaptersForBook(b.id);
-      });
-    }
+    
+
+    
 
     // 離開分頁自動補存未上傳佇列 (visibilitychange / pagehide / beforeunload)
     const flushOnLeave = function () {
@@ -3097,118 +3142,76 @@ function renderChaptersTab() {
     localStorage.setItem("xstudy_auto_next_ch", on ? "1" : "0");
     document.querySelectorAll("[data-action=toggle-auto-next-ch]").forEach(function (el) { if (el.type === "checkbox") el.checked = on; });
   } else if (action === "deep") {
-        const pid = ds.id;
-        if (btn && btn.disabled) return;
-        const posts = getPostsForCurrentBook();
-        const p = posts.find(function (x) { return x.id === pid; });
-        if (!p) return;
-        const k = chKey(p._bookId, p._chIdx);
-        const chData = chapterCache[k];
-        const origPost = (chData && chData.posts && chData.posts.find(function (x) { return x.id === pid; })) || p;
-        if (!origPost.threads) origPost.threads = [];
-        if (!p.threads) p.threads = origPost.threads;
-
-        // 清洗舊有的罐頭句子
-        const cannedSnippet = "此題常考鑑別診斷與陷阱題型，請特別留意關鍵詞與例外情況";
-        origPost.threads = origPost.threads.filter(function (t) { return t && t.text && t.text.indexOf(cannedSnippet) === -1; });
-        p.threads = origPost.threads;
-
-        const oldHtml = btn ? btn.innerHTML : "";
-        if (btn) {
-          btn.disabled = true;
-          btn.innerHTML = "⏳ 生成中…";
+  const pid = ds.id;
+  if (btn && btn.disabled) return;
+  const posts = getPostsForCurrentBook();
+  const p = posts.find(function (x) { return x.id === pid; });
+  if (!p) { showToast("⚠️ 找不到對應貼文資料，請重新整理後再試"); return; }
+  const oldHtml = btn ? btn.innerHTML : "";
+  if (btn) { btn.disabled = true; btn.innerHTML = "⏳ 生成中…"; }
+  try {
+    await ensureChapter(p._bookId, p._chIdx);
+    const k = chKey(p._bookId, p._chIdx);
+    const chData = chapterCache[k];
+    const origPost = (chData && chData.posts && chData.posts.find(function (x) { return x.id === pid; })) || p;
+    if (!origPost.threads) origPost.threads = [];
+    if (!p.threads) p.threads = origPost.threads;
+    const cannedSnippet = "此題常考鑑別診斷與陷阱題型，請特別留意關鍵詞與例外情況";
+    origPost.threads = origPost.threads.filter(function (t) { return t && t.text && t.text.indexOf(cannedSnippet) === -1; });
+    p.threads = origPost.threads;
+    let newThread = null;
+    const rawText = (chData && chData.rawText) || "";
+    const book = (state.books || []).find(function (b) { return b.id === p._bookId; }) || getCurrentBook();
+    const chMeta = book && book.chapters && book.chapters[p._chIdx];
+    const chTitle = (chMeta && chMeta.title) || p.chapter || "核心重點";
+    if (state.customApiKey && state.customApiKey.trim()) {
+      const deepSchema = { type: "OBJECT", properties: { author: { type: "STRING" }, avatar: { type: "STRING" }, text: { type: "STRING" } }, required: ["author", "avatar", "text"] };
+      const prompt = ["你是一位頂尖名師與考點專家。請根據下列考點貼文與章節背景，為學生生成 1 則具體的深度延伸推文（包含深入機制解析、類似考點比較、或常見考試陷阱）：", "【章節名稱】： " + chTitle, "【主貼文內容】：\n" + (p.text || ""), p.quote && p.quote.text ? ("【引文補充】：\n" + p.quote.text) : "", Array.isArray(p.quizzes) && p.quizzes.length ? ("【關聯測驗與解析】：\n" + p.quizzes.map(function (q) { return "- " + q.q + " (詳解: " + (q.exp || "") + ")"; }).join("\n")) : "", rawText ? ("【章節原文背景】：\n" + rawText.slice(0, 3500)) : "", "", "請以繁體中文輸出 JSON 物件：", "- author: 精準的專家/解析視角稱號（例如「機轉深度剖析」、「考試陷阱防雷」、「類似考點對照」）", "- avatar: 1個合適的單一 Emoji（例如 🔬、💡、⚖️、⚠️、🧠）", "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。"].filter(Boolean).join("\n\n");
+      try {
+        const res = await callGeminiJSON(prompt, deepSchema);
+        if (res && res.text) {
+          newThread = { author: String(res.author || "AI 深度解析").slice(0, 30), avatar: sanitizeAvatar(res.avatar, "ai"), text: String(res.text).trim() };
         }
-
-        try {
-          let newThread = null;
-          const rawText = (chData && chData.rawText) || "";
-          const book = (state.books || []).find(function (b) { return b.id === p._bookId; }) || getCurrentBook();
-          const chMeta = book && book.chapters && book.chapters[p._chIdx];
-          const chTitle = (chMeta && chMeta.title) || p.chapter || "核心重點";
-
-          if (state.customApiKey && state.customApiKey.trim()) {
-            const deepSchema = {
-              type: "OBJECT",
-              properties: {
-                author: { type: "STRING" },
-                avatar: { type: "STRING" },
-                text: { type: "STRING" }
-              },
-              required: ["author", "avatar", "text"]
-            };
-            const prompt = [
-              "你是一位頂尖名師與醫考專家。請根據下列考點貼文與章節背景，為學生生成 1 則具體的深度延伸推文（包含深入機制解析、類似考點比較、或常見考試陷阱）：",
-              "【章節名稱】： " + chTitle,
-              "【主貼文內容】：\n" + (p.text || ""),
-              p.quote && p.quote.text ? ("【引文補充】：\n" + p.quote.text) : "",
-              Array.isArray(p.quizzes) && p.quizzes.length ? ("【關聯測驗與解析】：\n" + p.quizzes.map(function (q) { return "- " + q.q + " (詳解: " + (q.exp || "") + ")"; }).join("\n")) : "",
-              rawText ? ("【章節原文背景】：\n" + rawText.slice(0, 3000)) : "",
-              "",
-              "請以繁體中文輸出 JSON 物件：",
-              "- author: 精準的專家/解析視角稱號（例如「機轉深度剖析」、「國考陷阱防雷」、「類似考點對照」）",
-              "- avatar: 1個合適的單一 Emoji（例如 🔬、💡、⚖️、⚠️、🧠）",
-              "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。"
-            ].filter(Boolean).join("\n\n");
-
-            try {
-              const res = await callGeminiJSON(prompt, deepSchema);
-              if (res && res.text) {
-                newThread = {
-                  author: String(res.author || "AI 深度解析").slice(0, 30),
-                  avatar: sanitizeAvatar(res.avatar, "ai"),
-                  text: String(res.text).trim()
-                };
-              }
-            } catch (apiErr) {
-              console.warn("Gemini API deep-dive failed:", apiErr);
-              showToast("⚠️ AI 生成失敗 (" + (apiErr.message || "網路或金鑰錯誤") + ")，嘗試由教材原文抽取");
-            }
-          }
-
-          if (!newThread) {
-            newThread = extractOfflineThread(p, chData, chTitle);
-            if (!newThread) {
-              showToast("💡 本章教材已無更多原文細節，請至「設定」填入 Gemini API Key 啟用 AI 深度延伸！");
-              return;
-            }
-          }
-
-          const isDup = origPost.threads.some(function (t) {
-            return t && t.text && (t.text.trim() === newThread.text.trim() || t.text.indexOf(newThread.text.slice(0, 40)) !== -1);
-          });
-          if (isDup) {
-            showToast("💡 本章教材已無更多原文細節，請至「設定」填入 Gemini API Key 啟用 AI 深度延伸！");
-            return;
-          }
-
-          origPost.threads.push(newThread);
-          p.threads = origPost.threads;
-
-          if (chapterCache[k]) {
-            PersistentDB.setChapter(k, chapterCache[k]);
-            DriveSync.enqueueBook(p._bookId);
-          }
-
-          const card = document.querySelector('.tweet-card[data-post-id="' + pid + '"]');
-          if (card) {
-            card.outerHTML = createTweetHTML(p, p.id === pinnedPostId);
-            const th = document.getElementById("threads-" + pid);
-            if (th) th.classList.remove("hidden");
-          } else {
-            const _sy = window.scrollY;
-            renderFeed(true);
-            const th = document.getElementById("threads-" + pid);
-            if (th) th.classList.remove("hidden");
-            window.scrollTo(0, _sy);
-          }
-          showToast("✨ 已為你生成深度解析與考點延伸！");
-        } finally {
-          if (btn && btn.isConnected) {
-            btn.disabled = false;
-            btn.innerHTML = oldHtml;
-          }
-        }
+      } catch (apiErr) {
+        console.warn("Gemini API deep-dive failed:", apiErr);
+        showToast("⚠️ AI 生成失敗 (" + (apiErr.message || "網路或金鑰錯誤") + ")，改由教材原文抽取");
       }
+    }
+    if (!newThread) {
+      newThread = extractOfflineThread(p, chData, chTitle);
+      if (!newThread) {
+        showToast("⚠️ 本章已無更多未讀原文，請至「設定」填入 Gemini API Key 啟用 AI 深度延伸！");
+        return;
+      }
+    }
+    const isDup = origPost.threads.some(function (t) { return t && t.text && (t.text.trim() === newThread.text.trim() || t.text.indexOf(newThread.text.slice(0, 40)) !== -1); });
+    if (isDup) {
+      showToast("⚠️ 本章已無更多未讀原文，請至「設定」填入 Gemini API Key 啟用 AI 深度延伸！");
+      return;
+    }
+    origPost.threads.push(newThread);
+    p.threads = origPost.threads;
+    if (chapterCache[k]) {
+      await PersistentDB.setChapter(k, chapterCache[k]);
+      DriveSync.enqueueBook(p._bookId);
+    }
+    const card = (btn && btn.closest(".tweet-card")) || document.querySelector(".tweet-card[data-post-id=\"" + pid + "\"]");
+    if (card) {
+      card.outerHTML = createTweetHTML(p, p.id === pinnedPostId);
+      const th = document.getElementById("threads-" + pid);
+      if (th) th.classList.remove("hidden");
+    } else {
+      const _sy = window.scrollY;
+      renderFeed(true);
+      const th = document.getElementById("threads-" + pid);
+      if (th) th.classList.remove("hidden");
+      window.scrollTo(0, _sy);
+    }
+    showToast("✨ 已展開深度解析與類似考點！");
+  } finally {
+    if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = oldHtml; }
+  }
+}
       else if (action === "lib-filter-folder") { state.libFolderFilter = ds.fid; renderLibraryView(); }
       else if (action === "lib-status-filter") { state.libStatusFilter = ds.status; renderLibraryView(); }
       else if (action === "lib-open") {
@@ -3233,13 +3236,13 @@ function renderChaptersTab() {
       }
       else if (action === "gen-ch") {
         const rawCh = ds.ch !== undefined ? ds.ch : (ds.chIdx !== undefined ? ds.chIdx : ds.index);
-        generateChapterPosts(getCurrentBook(), parseInt(rawCh, 10));
+        await generateChapterPosts(getCurrentBook(), parseInt(rawCh, 10), { btn: btn });
       }
       else if (action === "lib-gen") {
-        generatePendingChaptersForBook(ds.bookId);
+        await generatePendingChaptersForBook(ds.bookId, btn);
       }
       else if (action === "lib-gen-all") {
-        generateAllPendingChapters();
+        await generateAllPendingChapters(btn);
       }
       else if (action === "export-single-book") {
         const b = state.books.find(function (x) { return x.id === ds.bookId; });
