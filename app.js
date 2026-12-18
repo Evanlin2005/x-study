@@ -70,8 +70,50 @@
   let gdriveAccessToken = "";
   let gdriveTokenExpiresAt = 0;
 
+  function loadGDriveTokenFromStorage() {
+    try {
+      const raw = localStorage.getItem("xstudy_gdrive_token");
+      if (!raw) return;
+      const data = JSON.parse(raw);
+      if (data && data.accessToken && data.expiresAt && Date.now() < data.expiresAt) {
+        gdriveAccessToken = data.accessToken;
+        gdriveTokenExpiresAt = data.expiresAt;
+      } else {
+        localStorage.removeItem("xstudy_gdrive_token");
+      }
+    } catch (e) {
+      localStorage.removeItem("xstudy_gdrive_token");
+    }
+  }
+  loadGDriveTokenFromStorage();
+
   function isGDriveLoggedIn() {
     return !!(gdriveAccessToken && Date.now() < gdriveTokenExpiresAt - 60000);
+  }
+
+  function handleGDriveUnauthorized() {
+    gdriveAccessToken = "";
+    gdriveTokenExpiresAt = 0;
+    try {
+      localStorage.removeItem("xstudy_gdrive_token");
+    } catch (e) {}
+    if (DriveSync.cfg) DriveSync.cfg.connected = false;
+    DriveSync.setStatus("local");
+    updateCloudSettingsUI();
+    showToast("🔒 雲端登入已過期，請重新點擊登入");
+  }
+
+  async function fetchGDrive(url, options = {}) {
+    const opts = Object.assign({}, options);
+    opts.headers = Object.assign({}, opts.headers, {
+      Authorization: `Bearer ${gdriveAccessToken}`
+    });
+    const res = await fetch(url, opts);
+    if (res.status === 401) {
+      handleGDriveUnauthorized();
+      throw new Error("HTTP 401 Unauthorized");
+    }
+    return res;
   }
 
   function requestGDriveToken() {
@@ -85,17 +127,33 @@
           client_id: getDriveClientId(),
           scope: "https://www.googleapis.com/auth/drive.file",
           callback: (response) => {
-            if (response.error) {
-              reject(new Error(response.error));
-              return;
+            try {
+              if (!response || response.error || !response.access_token) {
+                const errMsg = (response && response.error) ? response.error : "未取得有效 Access Token";
+                reject(new Error(errMsg));
+                return;
+              }
+              gdriveAccessToken = response.access_token;
+              const expiresIn = parseInt(response.expires_in, 10) || 3600;
+              gdriveTokenExpiresAt = Date.now() + ((expiresIn - 60) * 1000);
+              try {
+                localStorage.setItem("xstudy_gdrive_token", JSON.stringify({
+                  accessToken: gdriveAccessToken,
+                  expiresAt: gdriveTokenExpiresAt
+                }));
+              } catch (e) {}
+              resolve(gdriveAccessToken);
+            } catch (err) {
+              console.error("[GIS Callback Error]", err);
+              reject(err);
             }
-            gdriveAccessToken = response.access_token;
-            const expiresIn = parseInt(response.expires_in, 10) || 3600;
-            gdriveTokenExpiresAt = Date.now() + expiresIn * 1000;
-            resolve(gdriveAccessToken);
           },
+          error_callback: (err) => {
+            const errInfo = (err && (err.type || err.message)) ? (err.type || err.message) : "授權視窗關閉或出錯";
+            reject(new Error(errInfo));
+          }
         });
-        client.requestAccessToken();
+        client.requestAccessToken({ prompt: "select_account" });
       } catch (err) {
         reject(err);
       }
@@ -464,12 +522,62 @@
   }
 
   function renderHighlightText(text) {
-    const escaped = escapeHtml(text);
-    return escaped
+    const raw = String(text || "");
+    const mathStore = [];
+    let counter = 0;
+
+    let processed = raw.replace(/\$\$([\s\S]+?)\$\$/g, function (match, expr) {
+      const placeholder = "@@KMATH_" + (counter++) + "@@";
+      mathStore.push({ expr: expr.trim(), displayMode: true });
+      return placeholder;
+    });
+
+    processed = processed.replace(/\\\[([\s\S]+?)\\\]/g, function (match, expr) {
+      const placeholder = "@@KMATH_" + (counter++) + "@@";
+      mathStore.push({ expr: expr.trim(), displayMode: true });
+      return placeholder;
+    });
+
+    processed = processed.replace(/\\\(([^\)\r\n]+?)\\\)/g, function (match, expr) {
+      const placeholder = "@@KMATH_" + (counter++) + "@@";
+      mathStore.push({ expr: expr.trim(), displayMode: false });
+      return placeholder;
+    });
+
+    const inlineMathRegex = /(?<!\\)\$(?!\s|\$)([^\$\r\n\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]*?[^\s\$\r\n\\\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])\$(?!\d)/g;
+    processed = processed.replace(inlineMathRegex, function (match, expr) {
+      const placeholder = "@@KMATH_" + (counter++) + "@@";
+      mathStore.push({ expr: expr.trim(), displayMode: false });
+      return placeholder;
+    });
+
+    const escaped = escapeHtml(processed);
+    let highlighted = escaped
       .replace(/&lt;strong&gt;/gi, '<strong>')
       .replace(/&lt;\/strong&gt;/gi, '</strong>')
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .replace(/【([^】]+)】/g, '<strong>$1</strong>');
+
+    mathStore.forEach(function (item, idx) {
+      const placeholder = "@@KMATH_" + idx + "@@";
+      let rendered = "";
+      if (typeof window.katex !== "undefined") {
+        try {
+          rendered = window.katex.renderToString(item.expr, {
+            displayMode: item.displayMode,
+            throwOnError: false,
+            strict: false,
+          });
+        } catch (e) {
+          rendered = escapeHtml((item.displayMode ? "$$" : "$") + item.expr + (item.displayMode ? "$$" : "$"));
+        }
+      } else {
+        rendered = escapeHtml((item.displayMode ? "$$" : "$") + item.expr + (item.displayMode ? "$$" : "$"));
+      }
+      highlighted = highlighted.split(placeholder).join(rendered);
+    });
+
+    return highlighted;
   }
 
   function splitImgGuide(text) {
@@ -805,9 +913,7 @@
     const name = (folderName || "X-Study_推學教材庫").trim();
     if (cachedFolderId && cachedFolderName === name) {
       try {
-        const checkRes = await fetch(`https://www.googleapis.com/drive/v3/files/${cachedFolderId}?fields=id,trashed`, {
-          headers: { Authorization: `Bearer ${gdriveAccessToken}` }
-        });
+        const checkRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files/${cachedFolderId}?fields=id,trashed`);
         if (checkRes.ok) {
           const checkData = await checkRes.json();
           if (checkData && checkData.trashed !== true) {
@@ -825,9 +931,7 @@
     gdriveFolderPromise = (async () => {
       try {
         const q = encodeURIComponent(`name = '${name}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`);
-        const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime&fields=files(id,name,createdTime)`, {
-          headers: { Authorization: `Bearer ${gdriveAccessToken}` }
-        });
+        const res = await fetchGDrive(`https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime&fields=files(id,name,createdTime)`);
         if (!res.ok) throw new Error("查詢雲端資料夾失敗");
         const data = await res.json();
         if (data.files && data.files.length > 0) {
@@ -835,10 +939,9 @@
           cachedFolderName = name;
           return cachedFolderId;
         }
-        const createRes = await fetch("https://www.googleapis.com/drive/v3/files", {
+        const createRes = await fetchGDrive("https://www.googleapis.com/drive/v3/files", {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${gdriveAccessToken}`,
             "Content-Type": "application/json"
           },
           body: JSON.stringify({
@@ -861,9 +964,7 @@
 
   async function findGDriveFile(folderId, fileName) {
     const q = encodeURIComponent(`'${folderId}' in parents and name = '${fileName}' and trashed = false`);
-    const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}`, {
-      headers: { Authorization: `Bearer ${gdriveAccessToken}` }
-    });
+    const res = await fetchGDrive(`https://www.googleapis.com/drive/v3/files?q=${q}`);
     if (!res.ok) throw new Error("查詢雲端檔案失敗");
     const data = await res.json();
     if (data.files && data.files.length > 0) {
@@ -875,9 +976,7 @@
   async function readGDriveJson(folderId, fileName) {
     const fileId = await findGDriveFile(folderId, fileName);
     if (!fileId) return null;
-    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, {
-      headers: { Authorization: `Bearer ${gdriveAccessToken}` }
-    });
+    const res = await fetchGDrive(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`);
     if (!res.ok) return null;
     try {
       const text = await res.text();
@@ -917,10 +1016,9 @@
       ? `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=multipart`
       : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart`;
 
-    const res = await fetch(url, {
+    const res = await fetchGDrive(url, {
       method: method,
       headers: {
-        Authorization: `Bearer ${gdriveAccessToken}`,
         "Content-Type": `multipart/related; boundary=${boundary}`
       },
       body: multipartBody
@@ -935,9 +1033,8 @@
   async function deleteGDriveFile(folderId, fileName) {
     const fileId = await findGDriveFile(folderId, fileName);
     if (!fileId) return { ok: true };
-    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${gdriveAccessToken}` }
+    const res = await fetchGDrive(`https://www.googleapis.com/drive/v3/files/${fileId}`, {
+      method: "DELETE"
     });
     if (!res.ok && res.status !== 404) {
       throw new Error("刪除雲端檔案失敗");
@@ -999,6 +1096,14 @@
         await PersistentDB.setKV("drive_config", this.cfg);
         return { ok: true };
       }
+      if (action === "save_book_imgs") {
+        const bookId = payload && payload.bookId;
+        if (!bookId) throw new Error("缺少 bookId");
+        await writeGDriveFile(folderId, `book_${bookId}_imgs.json`, JSON.stringify(payload.data), "application/json");
+        this.cfg.connected = true;
+        await PersistentDB.setKV("drive_config", this.cfg);
+        return { ok: true };
+      }
       if (action === "load_book") {
         const bookId = payload && payload.bookId;
         if (!bookId) throw new Error("缺少 bookId");
@@ -1007,10 +1112,19 @@
         await PersistentDB.setKV("drive_config", this.cfg);
         return { ok: true, data: data };
       }
+      if (action === "load_book_imgs") {
+        const bookId = payload && payload.bookId;
+        if (!bookId) throw new Error("缺少 bookId");
+        const data = await readGDriveJson(folderId, `book_${bookId}_imgs.json`);
+        this.cfg.connected = true;
+        await PersistentDB.setKV("drive_config", this.cfg);
+        return { ok: true, data: data };
+      }
       if (action === "delete_book") {
         const bookId = payload && payload.bookId;
         if (!bookId) throw new Error("缺少 bookId");
         await deleteGDriveFile(folderId, `book_${bookId}.json`);
+        await deleteGDriveFile(folderId, `book_${bookId}_imgs.json`);
         this.cfg.connected = true;
         await PersistentDB.setKV("drive_config", this.cfg);
         return { ok: true };
@@ -1021,53 +1135,116 @@
                         await readGDriveJson(folderId, "library_index.json") ||
                         await readGDriveJson(folderId, "xstudy_manifest.json");
         let booksData = {};
-        let failedCount = 0;
+        let updatedCount = 0;
+        let skippedCount = 0;
+        const remoteBooksMeta = (idxData && idxData.books) || [];
         const qStr = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
-        const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${qStr}&pageSize=1000&fields=files(id,name)`, {
-          headers: { Authorization: `Bearer ${gdriveAccessToken}` }
-        });
+        const listRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files?q=${qStr}&pageSize=1000&fields=files(id,name)`);
         if (!listRes.ok) {
           const errText = await listRes.text();
           throw new Error(`讀取雲端檔案清單失敗 (HTTP ${listRes.status}): ${errText.slice(0, 200)}`);
         }
         const listData = await listRes.json();
         const files = listData.files || [];
-        for (let i = 0; i < files.length; i++) {
-          const file = files[i];
-          const fName = file.name;
-          if (fName && fName.indexOf("book_") === 0 && fName.slice(-5) === ".json") {
-            const bookId = fName.slice(5, -5);
+        const fileMap = {};
+        files.forEach(function (f) { fileMap[f.name] = f.id; });
+
+        const localBooksMap = {};
+        (state.books || []).forEach(function (b) { localBooksMap[b.id] = b; });
+
+        for (let i = 0; i < remoteBooksMeta.length; i++) {
+          const rBook = remoteBooksMeta[i];
+          const bid = rBook.id;
+          const lBook = localBooksMap[bid];
+          const rUpdatedAt = rBook.updatedAt || 0;
+          const lUpdatedAt = (lBook && lBook.updatedAt) || 0;
+
+          let hasLocalChapters = false;
+          if (lBook) {
+            const sampleChKey = chKey(bid, 0);
+            if (chapterCache[sampleChKey]) hasLocalChapters = true;
+          }
+
+          if (lBook && hasLocalChapters && lUpdatedAt >= rUpdatedAt) {
+            skippedCount++;
+            continue;
+          }
+
+          const textFileId = fileMap[`book_${bid}.json`];
+          if (textFileId) {
             try {
-              const fRes = await fetch(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, {
-                headers: { Authorization: `Bearer ${gdriveAccessToken}` }
-              });
-              if (!fRes.ok) {
-                const fErrText = await fRes.text();
-                console.warn(`讀取教材檔案 ${fName} 失敗 (HTTP ${fRes.status}): ${fErrText.slice(0, 200)}`);
-                failedCount++;
-                continue;
+              const tRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files/${textFileId}?alt=media`);
+              if (tRes.ok) {
+                const tText = await tRes.text();
+                const textBundle = JSON.parse(tText);
+                booksData[bid] = textBundle;
+
+                let hasLocalImgs = false;
+                if (textBundle && textBundle.chaptersData) {
+                  const cKeys = Object.keys(textBundle.chaptersData);
+                  for (let ci = 0; ci < cKeys.length; ci++) {
+                    const cIdx = parseInt(cKeys[ci], 10);
+                    const localCh = chapterCache[chKey(bid, cIdx)];
+                    if (localCh && localCh.pageImages && Object.keys(localCh.pageImages).length > 0) {
+                      hasLocalImgs = true;
+                      break;
+                    }
+                  }
+                }
+
+                if (!hasLocalImgs) {
+                  const imgFileId = fileMap[`book_${bid}_imgs.json`];
+                  if (imgFileId) {
+                    try {
+                      const iRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files/${imgFileId}?alt=media`);
+                      if (iRes.ok) {
+                        const iText = await iRes.text();
+                        const imgBundle = JSON.parse(iText);
+                        if (imgBundle && imgBundle.chaptersData && textBundle.chaptersData) {
+                          const imgKeys = Object.keys(imgBundle.chaptersData);
+                          for (let ii = 0; ii < imgKeys.length; ii++) {
+                            const icIdx = imgKeys[ii];
+                            if (textBundle.chaptersData[icIdx]) {
+                              textBundle.chaptersData[icIdx].pageImages = imgBundle.chaptersData[icIdx].pageImages || {};
+                            }
+                          }
+                        }
+                      }
+                    } catch (e) {
+                      console.warn("[load_all] 讀取圖片檔失敗:", bid, e);
+                    }
+                  } else {
+                    // Backward compatibility: textBundle may already contain pageImages if legacy
+                  }
+                } else {
+                  if (textBundle && textBundle.chaptersData) {
+                    const cKeys = Object.keys(textBundle.chaptersData);
+                    for (let ci = 0; ci < cKeys.length; ci++) {
+                      const cIdx = parseInt(cKeys[ci], 10);
+                      const localCh = chapterCache[chKey(bid, cIdx)];
+                      if (localCh && localCh.pageImages) {
+                        textBundle.chaptersData[cIdx].pageImages = localCh.pageImages;
+                      }
+                    }
+                  }
+                }
+
+                updatedCount++;
               }
-              const bText = await fRes.text();
-              booksData[bookId] = JSON.parse(bText);
             } catch (e) {
-              console.warn("[load_all] 教材讀取失敗:", bookId, e);
-              failedCount++;
+              console.warn("[load_all] 教材讀取失敗:", bid, e);
             }
           }
         }
-        if (failedCount > 0 && typeof showToast === "function") {
-          showToast(`⚠️ 有 ${failedCount} 本雲端教材讀取失敗，請查看除錯報告`);
-        }
+
         this.cfg.connected = true;
         await PersistentDB.setKV("drive_config", this.cfg);
-        return { ok: true, index: idxData, books: booksData, legacyChapters: null };
+        return { ok: true, index: idxData, books: booksData, legacyChapters: null, summary: { updated: updatedCount, skipped: skippedCount } };
       }
       if (action === "archive_html") {
         const fileName = (payload && payload.fileName) || "X-Study_v6.0.html";
         const htmlContent = (payload && payload.htmlContent) || "";
-        const vFolderRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`'${folderId}' in parents and name = 'Versions' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`)}`, {
-          headers: { Authorization: `Bearer ${gdriveAccessToken}` }
-        });
+        const vFolderRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`'${folderId}' in parents and name = 'Versions' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`)}`);
         let vFolderId = null;
         if (vFolderRes.ok) {
           const vData = await vFolderRes.json();
@@ -1076,10 +1253,9 @@
           }
         }
         if (!vFolderId) {
-          const cRes = await fetch("https://www.googleapis.com/drive/v3/files", {
+          const cRes = await fetchGDrive("https://www.googleapis.com/drive/v3/files", {
             method: "POST",
             headers: {
-              Authorization: `Bearer ${gdriveAccessToken}`,
               "Content-Type": "application/json"
             },
             body: JSON.stringify({
@@ -1166,8 +1342,22 @@
             return b.id === bid;
           });
           if (book) {
-            const bundle = await buildBookBundle(book);
-            await this.call("save_book", { bookId: bid, data: bundle });
+            book.updatedAt = Date.now();
+            state.updatedAt = Date.now();
+            const textBundle = await buildTextBookBundle(book);
+            await this.call("save_book", { bookId: bid, data: textBundle });
+            if (!book._imgsSynced) {
+              const folderName = (this.cfg.folderName || "X-Study_推學教材庫").trim();
+              const folderId = await ensureGDriveFolder(folderName);
+              const imgBundle = await buildImageBookBundle(book);
+              if (imgBundle) {
+                const imgFileId = await findGDriveFile(folderId, `book_${bid}_imgs.json`);
+                if (!imgFileId) {
+                  await writeGDriveFile(folderId, `book_${bid}_imgs.json`, JSON.stringify(imgBundle), "application/json");
+                }
+              }
+              book._imgsSynced = true;
+            }
           }
         }
         if (this.dirtyIndex) {
@@ -1447,22 +1637,17 @@
   }
 
   function buildSettingsIndex() {
+    if (Array.isArray(state.books)) {
+      state.books.forEach(function (b) {
+        if (!b.updatedAt) b.updatedAt = Date.now();
+      });
+    }
     return {
       schemaVersion: 6,
       updatedAt: state.updatedAt || Date.now(),
       folders: state.folders,
       books: state.books,
       currentBookId: state.currentBookId,
-      customApiKey: (
-        state.customApiKey ||
-        localStorage.getItem("xstudy_gemini_api_key") ||
-        ""
-      ).trim(),
-      customApiKey: (
-        state.customApiKey ||
-        localStorage.getItem("xstudy_gemini_api_key") ||
-        ""
-      ).trim(),
       customApiKey: (
         state.customApiKey ||
         localStorage.getItem("xstudy_gemini_api_key") ||
@@ -1507,6 +1692,42 @@
     DriveSync.enqueueIndex();
   }
 
+  async function buildTextBookBundle(book) {
+    const chaptersData = {};
+    for (let i = 0; i < (book.chapters || []).length; i++) {
+      const ch = book.chapters[i];
+      const idx =
+        ch && ch.index !== undefined && ch.index !== null
+          ? ch.index
+          : ch && ch.idx !== undefined && ch.idx !== null
+            ? ch.idx
+            : i;
+      const chData = await ensureChapter(book.id, idx);
+      chaptersData[idx] = Object.assign({}, chData, { pageImages: {} });
+    }
+    return { meta: book, chaptersData: chaptersData };
+  }
+
+  async function buildImageBookBundle(book) {
+    const chaptersData = {};
+    let hasImgs = false;
+    for (let i = 0; i < (book.chapters || []).length; i++) {
+      const ch = book.chapters[i];
+      const idx =
+        ch && ch.index !== undefined && ch.index !== null
+          ? ch.index
+          : ch && ch.idx !== undefined && ch.idx !== null
+            ? ch.idx
+            : i;
+      const chData = await ensureChapter(book.id, idx);
+      if (chData && chData.pageImages && Object.keys(chData.pageImages).length > 0) {
+        chaptersData[idx] = { pageImages: chData.pageImages };
+        hasImgs = true;
+      }
+    }
+    return hasImgs ? { id: book.id, chaptersData: chaptersData } : null;
+  }
+
   async function buildBookBundle(book) {
     const chaptersData = {};
     for (let i = 0; i < (book.chapters || []).length; i++) {
@@ -1537,6 +1758,7 @@
     });
     if (chMeta) chMeta.imageCount = Object.keys(data.pageImages || {}).length;
     await PersistentDB.setChapter(k, data);
+    book.updatedAt = Date.now();
     state.updatedAt = Date.now();
     const idx = buildSettingsIndex();
     PersistentDB.setKV("profile_v3", idx);
@@ -1550,8 +1772,19 @@
       if (indexData.profile)
         state.profile = Object.assign(state.profile, indexData.profile);
       if (Array.isArray(indexData.folders)) state.folders = indexData.folders;
-      if (Array.isArray(indexData.books) && indexData.books.length)
-        state.books = indexData.books;
+      if (Array.isArray(indexData.books) && indexData.books.length) {
+        const remoteBookIds = {};
+        indexData.books.forEach(function (b) { remoteBookIds[b.id] = true; });
+        state.books = state.books.filter(function (b) { return remoteBookIds[b.id]; });
+        indexData.books.forEach(function (rB) {
+          const existing = state.books.find(function (b) { return b.id === rB.id; });
+          if (existing) {
+            Object.assign(existing, rB);
+          } else {
+            state.books.push(rB);
+          }
+        });
+      }
       if (indexData.currentBookId)
         state.currentBookId = indexData.currentBookId;
       if (indexData.darkMode !== undefined)
@@ -1679,6 +1912,23 @@
         bEl.style.color = "var(--text-muted)";
       }
     }
+    const connectBtn = document.querySelector('button[data-action="drive-connect"]');
+    if (connectBtn) {
+      if (isConn) {
+        connectBtn.textContent = "✅ 已登入";
+        connectBtn.style.background = "rgba(16, 185, 129, 0.15)";
+        connectBtn.style.color = "var(--emerald)";
+        connectBtn.style.borderColor = "var(--emerald)";
+        connectBtn.style.borderWidth = "1px";
+        connectBtn.style.borderStyle = "solid";
+      } else {
+        connectBtn.textContent = "🔑 一鍵登入 Google 同步";
+        connectBtn.style.background = "";
+        connectBtn.style.color = "";
+        connectBtn.style.borderColor = "";
+        connectBtn.style.borderWidth = "";
+      }
+    }
     if (wiz) {
       wiz.open = !isConn;
     }
@@ -1709,18 +1959,25 @@
       (cfg && cfg.clientId) ||
       DEFAULT_GDRIVE_CLIENT_ID;
 
+    if (isGDriveLoggedIn()) {
+      DriveSync.cfg.connected = true;
+    }
     if (gasUrl) {
       DriveSync.cfg.url = gasUrl;
       DriveSync.cfg.secret = gasSecret;
       DriveSync.cfg.folderName = gasFolder;
       DriveSync.cfg.clientId = gasClientId;
       DriveSync.cfg.connected = true;
-      DriveSync.setStatus("synced");
+      if (!DriveSync.status || DriveSync.status === "local") {
+        DriveSync.setStatus("synced");
+      }
       updateCloudSettingsUI();
       DriveSync.autoCheckRemoteOnBoot();
     } else {
       DriveSync.cfg.clientId = gasClientId;
-      DriveSync.setStatus("local");
+      if (!isGDriveLoggedIn()) {
+        DriveSync.setStatus("local");
+      }
       updateCloudSettingsUI();
     }
   }
@@ -2198,6 +2455,25 @@
     if (st) st.checked = !!state.darkMode;
   }
 
+  function applyFontSize(size) {
+    if (size !== "sm" && size !== "md" && size !== "lg") {
+      size = "sm";
+    }
+    if (document.body) {
+      document.body.dataset.fontSize = size;
+    }
+    try {
+      localStorage.setItem("xstudy_font_size", size);
+    } catch (e) {}
+
+    const btns = document.querySelectorAll('[data-action="set-font-size"]');
+    btns.forEach(function (btn) {
+      const match = btn.dataset.size === size;
+      btn.classList.toggle("active", match);
+      btn.setAttribute("aria-pressed", match ? "true" : "false");
+    });
+  }
+
   function updateDrawerInfo() {
     const p = state.profile || {};
     const mastered = Object.values(state.quizResults).filter(function (r) {
@@ -2218,7 +2494,7 @@
 
   function updateHeader() {
     const book = getCurrentBook();
-    const drOn = !!(DriveSync.cfg.connected && DriveSync.cfg.url);
+    const loggedIn = isGDriveLoggedIn();
     const folderTag = book ? getFolderDisplay(book.folderId) : "📂 未分類";
     const reelsLabel =
       state.pushMode === "gate"
@@ -2228,9 +2504,16 @@
           : "⚡ Reels推題";
 
     let syncBadgeText = "🟠 僅本機";
-    if (drOn) {
-      syncBadgeText =
-        DriveSync.status === "syncing" ? "🟡 同步中..." : "🟢 已同步";
+    if (loggedIn) {
+      if (DriveSync.status === "syncing") {
+        syncBadgeText = "🟡 同步中...";
+      } else if (DriveSync.status === "synced") {
+        syncBadgeText = "🟢 雲端已同步";
+      } else {
+        syncBadgeText = "🔵 雲端已連線";
+      }
+    } else {
+      syncBadgeText = "🟠 僅本機";
     }
 
     const titleEl = document.getElementById("header-book-title");
@@ -2247,7 +2530,7 @@
         folderTag +
         " · 第 " +
         renderedRounds +
-        "/3 遍 · 🔥 " +
+        " 輪 · 🔥 " +
         state.combo +
         " · " +
         syncBadgeText;
@@ -2258,13 +2541,13 @@
       );
     if (dot) {
       dot.classList.remove("synced", "syncing");
-      if (drOn)
+      if (loggedIn)
         dot.classList.add(
           DriveSync.status === "syncing" ? "syncing" : "synced",
         );
     }
     if (drBtn) {
-      drBtn.classList.toggle("connected-drive", drOn);
+      drBtn.classList.toggle("connected-drive", loggedIn);
       drBtn.textContent = syncBadgeText;
     }
     if (rp) rp.textContent = reelsLabel;
@@ -2464,12 +2747,12 @@
       '  <div class="reels-badge">⚡ Reels 突擊測驗・' +
         escapeHtml(post.chapter || "考點") +
         "</div>",
-      '  <p class="reels-q">' + escapeHtml(q.q) + "</p>",
+      '  <p class="reels-q quiz-q-text">' + renderHighlightText(q.q) + "</p>",
       "  <div>",
       q.opts
         .map(function (o, oi) {
           return (
-            '<button class="reels-opt" data-action="reels-answer" data-reels-card="' +
+            '<button class="reels-opt quiz-opt-btn" data-action="reels-answer" data-reels-card="' +
             rid +
             '" data-post-id="' +
             escapeHtml(post.id) +
@@ -2482,13 +2765,13 @@
             '" type="button">' +
             String.fromCharCode(65 + oi) +
             ". " +
-            escapeHtml(o) +
+            renderHighlightText(o) +
             "</button>"
           );
         })
         .join(""),
       "  </div>",
-      '  <div class="reels-exp hidden"></div>',
+      '  <div class="reels-exp quiz-exp-box hidden"></div>',
       "</div>",
     ].join("");
   }
@@ -2587,40 +2870,44 @@
       "</div>"
     );
   }
-  function buildChapterEndCardHTML(book) {
-    if (!book || !book.chapters || state.selectedChapterIdx < 0) return "";
+  function buildRoundDividerHTML(roundNum, book) {
     const curIdx = state.selectedChapterIdx;
     const nextIdx = curIdx + 1;
-    const nextCh =
-      nextIdx < book.chapters.length ? book.chapters[nextIdx] : null;
-    const k = chKey(book.id, curIdx);
-    const r =
-      ((state.chapterStats &&
-        state.chapterStats[k] &&
-        state.chapterStats[k].rounds) ||
-        0) + 1;
+    const nextCh = (book && book.chapters && nextIdx < book.chapters.length) ? book.chapters[nextIdx] : null;
     const autoOn = localStorage.getItem("xstudy_auto_next_ch") === "1";
-    const nextBtn = nextCh
-      ? '<button class="btn btn-primary" style="flex:1; min-height:38px;" data-action="next-chapter">➡️ 繼續滑下一章：' +
-        escapeHtml(
-          (nextCh.title || "第 " + (nextIdx + 1) + " 章").slice(0, 18),
-        ) +
-        "</button>"
-      : '<div style="font-size:13px; color:var(--text-muted); font-weight:700;">🏁 已是本書最後一章</div>';
+    const totalCh = book && Array.isArray(book.chapters) ? book.chapters.length : 0;
+    const readyCount = totalCh > 0 ? book.chapters.filter(function (c, idx) {
+      const chIdx = c.index !== undefined && c.index !== null ? c.index : (c.idx !== undefined && c.idx !== null ? c.idx : idx);
+      const cache = chapterCache[chKey(book.id, chIdx)];
+      const postCount = cache && Array.isArray(cache.posts) ? cache.posts.length : (c.postCount || 0);
+      return c.status === "ready" && postCount > 0;
+    }).length : 0;
+    const showGenBtn = book && totalCh > 0 && readyCount < totalCh;
+
     return (
-      '<div class="ch-end-card">' +
-      '<div style="font-weight:800; font-size:14px; margin-bottom:8px;">🎉 本章已滑完（累計第 ' +
-      r +
-      " 輪）</div>" +
-      '<div style="margin-bottom:8px;">' +
-      nextBtn +
-      "</div>" +
-      '<label style="display:inline-flex; align-items:center; gap:6px; margin-top:4px; font-size:12.5px; color:var(--text-muted); cursor:pointer;">' +
+      '<div class="round-divider" style="padding:16px; background:var(--surface); border:1px solid var(--border); border-radius:12px; margin:16px 14px; text-align:center;">' +
+      '<div style="font-weight:800; font-size:14px; color:var(--xblue); margin-bottom:10px; display:flex; align-items:center; justify-content:space-between;">' +
+      '<span>第 ' + roundNum + ' 輪</span>' +
+      '<span style="font-size:12px; color:var(--text-muted); font-weight:600;">刷題不中斷</span>' +
+      '</div>' +
+      '<div style="margin-bottom:10px; display:flex; flex-direction:column; gap:8px;">' +
+      (nextCh
+        ? '<button class="btn btn-primary" style="width:100%; min-height:38px; font-size:13.5px;" data-action="next-chapter">⏭️ 進入下一章</button>'
+        : '<button class="btn btn-purple" style="width:100%; min-height:38px; font-size:13.5px;" data-action="switch-tab" data-tab="chapters">📚 回章節列表（已是最後一章）</button>') +
+      (showGenBtn
+        ? '<button class="btn btn-purple" style="width:100%; min-height:38px; font-size:13.5px;" data-action="lib-gen" data-book-id="' + escapeHtml(book.id) + '">✨ 生成其餘章節貼文 (' + readyCount + '/' + totalCh + ')</button>'
+        : '') +
+      '</div>' +
+      '<label style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; color:var(--text-muted); cursor:pointer;">' +
       '<input type="checkbox" data-action="toggle-auto-next-ch"' +
       (autoOn ? " checked" : "") +
       "> ⚡ 滑到底自動切換下一章（免手動切頁）</label>" +
-      "</div>"
+      '</div>'
     );
+  }
+
+  function buildChapterEndCardHTML(book) {
+    return buildRoundDividerHTML(renderedRounds, book);
   }
 
   function renderChaptersTab() {
@@ -2650,7 +2937,7 @@
       (pendingCount
         ? '  <button class="btn btn-purple" style="min-height:32px; padding:5px 10px; font-size:12px;" data-action="lib-gen" data-book-id="' +
           escapeHtml(book.id) +
-          '" type="button">🚀 生成全部待處理 (' +
+          '" type="button">✨ 生成全部待處理 (' +
           pendingCount +
           ")</button>"
         : "") +
@@ -2677,10 +2964,17 @@
             ? " · 🖼️ " + ch.imageCount + " 張HD圖"
             : "";
           imgTxt += getChapterStatsText(book, ch, _chMapIdx);
+          const statKey = chKey(book.id, chIdx);
+          const chStat = (state.chapterStats && state.chapterStats[statKey]) || {};
+          const chRounds = chStat.rounds || 0;
+          const hasRecord = chRounds > 0 || (chStat.answered || 0) > 0;
+          const resetBtnHTML = hasRecord
+            ? '<button class="btn btn-ghost" style="padding:1px 6px; font-size:11px; min-height:auto; margin-left:6px; color:var(--text-muted); background:var(--surface-2); border:1px solid var(--border);" data-action="reset-ch-rounds" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + chIdx + '" type="button" title="複習輪數歸零">↺ 歸零</button>'
+            : "";
           return (
             '<div class="book-card' +
             (isCurrent ? " active-book" : "") +
-            '"><div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">' +
+            '"' + (isCurrent ? ' data-active-chapter="true" style="border: 2px solid var(--xblue); background: var(--surface-2);"' : '') + '><div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">' +
             (isReady
               ? '<div data-action="open-ch" data-ch="' +
                 chIdx +
@@ -2689,12 +2983,13 @@
             '<div style="font-weight:800; font-size:14.5px; display:flex; align-items:center; gap:6px;">' +
             escapeHtml(ch.title) +
             (isCurrent
-              ? '<span class="chapter-tag" style="background:var(--xblue-soft); color:var(--xblue);">📍 目前閱讀</span>'
+              ? '<span class="chapter-tag" style="background:var(--xblue-soft); color:var(--xblue); font-size:11px; padding:2px 6px; border-radius:4px; font-weight:700;">📍 目前閱讀</span>'
               : "") +
-            '</div><div style="font-size:12px; color:var(--text-muted);">' +
+            '</div><div style="font-size:12px; color:var(--text-muted); display:flex; align-items:center; flex-wrap:wrap; gap:2px;">' +
             (isReady
               ? "✅ " + postCount + " 則推文" + range + imgTxt
               : "⏳ 待生成" + range + imgTxt) +
+            resetBtnHTML +
             "</div></div><div>" +
             (isReady
               ? '<button class="btn btn-purple" style="min-height:34px; padding:6px 12px; font-size:12px;" data-action="gen-ch" data-ch="' +
@@ -2708,6 +3003,15 @@
         })
         .join("") +
       "</div>";
+
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        const activeChEl = document.querySelector('[data-active-chapter="true"]');
+        if (activeChEl) {
+          activeChEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      });
+    });
   }
 
   function renderFeed(reset) {
@@ -2748,12 +3052,6 @@
       const _qb = buildQuickChapterBarHTML(getCurrentBook());
       if (_qb) chunks.push(_qb);
     }
-    if (!reset)
-      chunks.push(
-        '<div class="round-divider">🔄 進入第 ' +
-          renderedRounds +
-          " 遍強化複習（無限刷題模式）</div>",
-      );
     posts.forEach(function (p, i) {
       chunks.push(
         createTweetHTML(p, reset && i === 0 && p.id === pinnedPostId),
@@ -2845,11 +3143,13 @@
         (state.libFolderFilter === f.id ? "active" : "") +
         '" data-action="lib-filter-folder" data-fid="' +
         escapeHtml(f.id) +
-        '" type="button">' +
+        '" type="button" style="display:inline-flex; align-items:center; gap:6px;">' +
         escapeHtml(f.icon + " " + f.name) +
         " (" +
         cnt +
-        ")</button>";
+        ")" +
+        '<span data-action="delete-folder" data-fid="' + escapeHtml(f.id) + '" data-fname="' + escapeHtml(f.name) + '" style="font-size:12px; opacity:0.8; padding:0 2px; cursor:pointer;" onclick="event.stopPropagation();" title="刪除資料夾">×</span>' +
+        "</button>";
     });
     fHtml +=
       '<button class="folder-pill" style="color:var(--xblue); border-color:var(--xblue);" data-action="open-new-folder" type="button">+ 新增資料夾</button>';
@@ -2950,7 +3250,7 @@
           ? String(b.contentHash).slice(0, 6)
           : "builtin";
         return [
-          '<div class="book-card ' + (isCurrent ? "active-book" : "") + '">',
+          '<div class="book-card ' + (isCurrent ? "active-book" : "") + '" data-book-id="' + escapeHtml(b.id) + '">',
           '  <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">',
           '    <div style="min-width:0;">',
           '      <div style="font-weight:800; font-size:14.5px; word-break:break-word;">📘 ' +
@@ -2985,19 +3285,13 @@
             '%;"></div></div>',
           "  </div>",
           '  <div style="display:flex; gap:6px; flex-wrap:wrap;">',
-          '    <button class="btn btn-primary" style="min-height:33px; padding:5px 11px; font-size:12px;" data-action="lib-open" data-book-id="' +
-            escapeHtml(b.id) +
-            '" type="button">📖 開始滑</button>',
           '    <button class="btn btn-ghost" style="min-height:33px; padding:5px 10px; font-size:12px;" data-action="open-move-book" data-book-id="' +
             escapeHtml(b.id) +
             '" type="button">📁 移動資料夾</button>',
-          '    <button class="btn btn-ghost" style="min-height:33px; padding:5px 10px; font-size:12px;" data-action="export-single-book" data-book-id="' +
-            escapeHtml(b.id) +
-            '" type="button">📤 單本匯出</button>',
           readyCount < totalCh
             ? '    <button class="btn btn-purple" style="min-height:33px; padding:5px 10px; font-size:12px;" data-action="lib-gen" data-book-id="' +
               escapeHtml(b.id) +
-              '" type="button">⚡ 生成章節</button>'
+              '" type="button">✨ 生成全部待處理</button>'
             : "",
           '    <button class="btn btn-danger" style="min-height:33px; padding:5px 10px; font-size:12px;" data-action="open-delete-book" data-book-id="' +
             escapeHtml(b.id) +
@@ -3009,18 +3303,56 @@
       .join("");
   }
 
+  let aiFolderEmojiCache = [];
+  let aiFolderEmojiIdx = 0;
+  let aiFolderLastPromptName = "";
+
+  let aiBookTitleCache = [];
+  let aiBookTitleIdx = 0;
+  let aiBookLastId = "";
+
   function openNewFolderDialog() {
+    aiFolderEmojiCache = [];
+    aiFolderEmojiIdx = 0;
+    aiFolderLastPromptName = "";
     openCustomDialog(
       [
         '<div style="font-size:16px; font-weight:800;">📁 新增自訂資料夾</div>',
-        '<div class="grid-2">',
-        '  <div><label class="field-label" for="dlg-folder-icon">資料夾圖示</label><input id="dlg-folder-icon" class="input-box" type="text" maxlength="4" value="🦷" /></div>',
-        '  <div><label class="field-label" for="dlg-folder-name">資料夾名稱</label><input id="dlg-folder-name" class="input-box" type="text" placeholder="例如：牙體形態學 / 大三上" /></div>',
+        '<div class="grid-2" style="align-items:end;">',
+        '  <div><label class="field-label" for="new-folder-icon">資料夾圖示</label><input id="new-folder-icon" class="input-box" type="text" maxlength="4" value="📁" /></div>',
+        '  <div><label class="field-label" for="new-folder-name">資料夾名稱</label><input id="new-folder-name" class="input-box" type="text" placeholder="例如：牙體形態學 / 大三上" /></div>',
+        "</div>",
+        '<div style="display:flex; gap:8px; margin:10px 0;">',
+        '  <button class="btn btn-ghost" style="font-size:12px; padding:4px 8px;" data-action="ai-folder-emoji" type="button">✨ AI 選 Emoji</button>',
         "</div>",
         '<div class="grid-2">',
         '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
         '  <button class="btn btn-primary" data-action="confirm-new-folder" type="button">建立資料夾</button>',
         "</div>",
+      ].join(""),
+    );
+  }
+
+  function openRenameBookDialog(bookId) {
+    const book = state.books.find(function(b) { return b.id === bookId; });
+    if (!book) return;
+    aiBookTitleCache = [];
+    aiBookTitleIdx = 0;
+    aiBookLastId = bookId;
+    openCustomDialog(
+      [
+        '<div style="font-size:16px; font-weight:800;">✏️ 重新命名教材</div>',
+        '<div style="margin:10px 0;">',
+        '  <label class="field-label" for="dlg-book-title">教材名稱</label>',
+        '  <input id="dlg-book-title" class="input-box" type="text" value="' + escapeHtml(book.title) + '" />',
+        '</div>',
+        '<div style="display:flex; gap:8px; margin-bottom:12px;">',
+        '  <button class="btn btn-ghost" style="font-size:12px; padding:4px 8px;" data-action="ai-book-title" data-book-id="' + escapeHtml(book.id) + '" type="button">✨ AI 命名</button>',
+        '</div>',
+        '<div class="grid-2">',
+        '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
+        '  <button class="btn btn-primary" data-action="confirm-rename-book" data-book-id="' + escapeHtml(book.id) + '" type="button">確認儲存</button>',
+        '</div>',
       ].join(""),
     );
   }
@@ -3562,6 +3894,7 @@
   async function commitStagedUploads(triggerGen) {
     if (!stagedUploads.length) return;
     showToast("正在存入書庫並持久化...");
+    const createdBooks = [];
     for (let i = 0; i < stagedUploads.length; i++) {
       const item = stagedUploads[i];
       const bookId =
@@ -3603,7 +3936,7 @@
               ? ch.idx
               : j;
         const chPosts = Array.isArray(ch.posts) ? sanitizePosts(ch.posts) : [];
-        const isReady = !triggerGen && chPosts.length > 0;
+        const isReady = chPosts.length > 0;
         const chMeta = {
           index: chIdx,
           title: ch.title,
@@ -3647,14 +3980,31 @@
             : j;
         await persistChapterAndBook(newBook, chIdx);
       }
+      createdBooks.push(newBook);
     }
 
     stagedUploads = [];
     persistIndexOnly();
     renderLibraryView();
     closeModal("upload-modal");
-    showToast("✅ 已成功存入書庫" + (triggerGen ? "，開始背景生成" : ""));
-    if (triggerGen) handleAction("lib-gen-all");
+    showToast("📚 教材已建立！正在自動生成前 2 章...");
+
+    for (let i = 0; i < createdBooks.length; i++) {
+      const b = createdBooks[i];
+      const targetCount = Math.min(2, b.chapters.length);
+      for (let j = 0; j < targetCount; j++) {
+        const ch = b.chapters[j];
+        const chIdx = ch.index !== undefined && ch.index !== null ? ch.index : (ch.idx !== undefined && ch.idx !== null ? ch.idx : j);
+        const cache = chapterCache[chKey(b.id, chIdx)];
+        const postCount = cache && Array.isArray(cache.posts) ? cache.posts.length : (ch.postCount || 0);
+        if (ch.status !== "ready" || postCount === 0) {
+          showToast("🤖 正在自動生成「" + b.title + "」第 " + (chIdx + 1) + " 章...");
+          await generateChapterPosts(b, chIdx, { silent: true });
+          renderLibraryView();
+        }
+      }
+    }
+    showToast("✅ 教材儲存與前 2 章自動生成完畢！");
   }
 
   // --- Global Event Delegation ---
@@ -3784,6 +4134,22 @@
   }
 
   async function handleDriveConnect() {
+    if (isGDriveLoggedIn()) {
+      if (confirm("目前已登入 Google 雲端，確定要登出嗎？")) {
+        gdriveAccessToken = "";
+        gdriveTokenExpiresAt = 0;
+        try {
+          localStorage.removeItem("xstudy_gdrive_token");
+        } catch (e) {}
+        if (DriveSync.cfg) DriveSync.cfg.connected = false;
+        DriveSync.setStatus("local");
+        updateCloudSettingsUI();
+        if (typeof updateHeader === "function") updateHeader();
+        showToast("👋 已登出 Google 雲端");
+      }
+      return;
+    }
+
     const diag = document.getElementById("drive-diag-box");
     const badge = document.getElementById("cloud-status-badge");
     const idIn = document.getElementById("drive-client-id-input");
@@ -3810,7 +4176,7 @@
       diag.style.background = "var(--surface)";
       diag.style.borderColor = "var(--border-strong)";
       diag.style.color = "var(--text)";
-      diag.innerHTML = "⏳ 正在開啟 Google 登入視窗...";
+      diag.innerHTML = "⏳ 正在連接 Google 帳號...";
       diag.classList.remove("hidden");
     }
 
@@ -3818,19 +4184,12 @@
       await requestGDriveToken();
       if (DriveSync.cfg) DriveSync.cfg.connected = true;
       DriveSync.setStatus("synced");
-      if (badge) {
-        badge.textContent = "🟢 Google 已登入";
-        badge.style.color = "var(--emerald)";
-      }
       if (diag) {
-        diag.style.background = "rgba(16, 185, 129, 0.1)";
-        diag.style.borderColor = "rgba(16, 185, 129, 0.35)";
-        diag.style.color = "var(--text)";
-        diag.innerHTML = "🟢 Google 已登入成功！";
-        diag.classList.remove("hidden");
+        diag.classList.add("hidden");
+        diag.innerHTML = "";
       }
-      showToast("🟢 Google 已登入成功！");
       updateCloudSettingsUI();
+      if (typeof updateHeader === "function") updateHeader();
     } catch (err) {
       if (badge) {
         badge.textContent = "❌ 登入失敗";
@@ -3838,14 +4197,12 @@
       }
       const errMsg = err.message || String(err);
       if (diag) {
-        diag.style.background = "var(--rose-soft)";
-        diag.style.borderColor = "rgba(249, 24, 128, 0.35)";
-        diag.style.color = "var(--text)";
-        diag.innerHTML = "❌ 登入失敗：" + escapeHtml(errMsg);
-        diag.classList.remove("hidden");
+        diag.classList.add("hidden");
+        diag.innerHTML = "";
       }
       showToast("❌ 登入失敗：" + errMsg);
       updateCloudSettingsUI();
+      if (typeof updateHeader === "function") updateHeader();
     }
   }
 
@@ -3985,6 +4342,8 @@
     try {
       await DriveSync.call("save_index", { data: buildSettingsIndex() });
       const totalBooks = state.books.length;
+      const folderName = (DriveSync.cfg.folderName || "X-Study_推學教材庫").trim();
+      const folderId = await ensureGDriveFolder(folderName);
       for (let i = 0; i < totalBooks; i++) {
         if (diag) {
           diag.style.background = "var(--surface)";
@@ -3993,8 +4352,20 @@
           diag.innerHTML = `⏳ 正在上載教材 ${i + 1}/${totalBooks}...`;
         }
         const b = state.books[i];
-        const bundle = await buildBookBundle(b);
-        await DriveSync.call("save_book", { bookId: b.id, data: bundle });
+        b.updatedAt = Date.now();
+        state.updatedAt = Date.now();
+        const textBundle = await buildTextBookBundle(b);
+        await DriveSync.call("save_book", { bookId: b.id, data: textBundle });
+        if (!b._imgsSynced) {
+          const imgBundle = await buildImageBookBundle(b);
+          if (imgBundle) {
+            const imgFileId = await findGDriveFile(folderId, `book_${b.id}_imgs.json`);
+            if (!imgFileId) {
+              await writeGDriveFile(folderId, `book_${b.id}_imgs.json`, JSON.stringify(imgBundle), "application/json");
+            }
+          }
+          b._imgsSynced = true;
+        }
       }
       DriveSync.setStatus("synced");
       if (diag) {
@@ -4053,14 +4424,14 @@
       if (full && (full.index || full.books)) {
         await applyRestoredPayload(full.index, full.books, full.legacyChapters);
         DriveSync.setStatus("synced");
-        const bookCount = full.books ? Object.keys(full.books).length : 0;
+        const sum = full.summary || { updated: Object.keys(full.books || {}).length, skipped: 0 };
         if (diag) {
           diag.style.background = "rgba(16, 185, 129, 0.1)";
           diag.style.borderColor = "rgba(16, 185, 129, 0.35)";
           diag.style.color = "var(--text)";
-          diag.innerHTML = `✅ 雲端下載完成！（共取得 ${bookCount} 本教材）`;
+          diag.innerHTML = `✅ 雲端下載完成：更新 ${sum.updated} 本，略過 ${sum.skipped} 本未變更`;
         }
-        showToast("☁️ 已從 Google 雲端硬碟完整下載最新進度！");
+        showToast(`⬇️ 同步完成：更新 ${sum.updated} 本，略過 ${sum.skipped} 本未變更`);
       } else {
         DriveSync.setStatus("synced");
         if (diag) {
@@ -4112,8 +4483,8 @@
     if (badge) badge.textContent = "📄 原文 P." + (p.sourcePage || 1);
     const cap = document.getElementById("lb-caption");
     if (cap)
-      cap.textContent =
-        p.imageCaption || "第 " + p.sourcePage + " 頁高畫質圖表 (1400px)";
+      cap.innerHTML =
+        renderHighlightText(p.imageCaption || ("第 " + p.sourcePage + " 頁高畫質圖表 (1400px)"));
 
     const activeGuide = imgGuide || splitImgGuide(p.text).guide;
     const guidePanel = document.getElementById("lightbox-guide-panel");
@@ -4121,12 +4492,12 @@
     const toggleBtn = document.getElementById("lb-guide-toggle-btn");
     if (guidePanel && guideEl) {
       if (activeGuide) {
-        guideEl.textContent = activeGuide;
+        guideEl.innerHTML = renderHighlightText(activeGuide);
         guideEl.style.display = "block";
         guidePanel.style.display = "block";
         if (toggleBtn) toggleBtn.textContent = "▾ 收合圖說";
       } else {
-        guideEl.textContent = "";
+        guideEl.innerHTML = "";
         guidePanel.style.display = "none";
       }
     }
@@ -4207,18 +4578,20 @@
       .map(function (qz, qi) {
         return [
           '<div class="step-card" style="margin-bottom:12px;">',
-          '  <div style="font-weight:800; font-size:13.5px; margin-bottom:10px;">Q' +
+          '  <div class="quiz-q-text" style="font-weight:800; font-size:13.5px; margin-bottom:10px;">Q' +
             (qi + 1) +
             ". " +
-            (state.maskKeywords
-              ? renderMaskedKeywords(qz.q)
-              : escapeHtml(qz.q)) +
+            renderHighlightText(
+              state.maskKeywords
+                ? renderMaskedKeywords(qz.q)
+                : qz.q
+            ) +
             "</div>",
           '  <div style="display:flex; flex-direction:column; gap:6px;">',
           qz.opts
             .map(function (opt, oi) {
               return (
-                '<button class="btn btn-ghost" style="text-align:left; justify-content:flex-start; padding:9px 12px; font-size:13px; font-weight:600;" data-action="quiz-answer" data-post-id="' +
+                '<button class="btn btn-ghost quiz-opt-btn" style="text-align:left; justify-content:flex-start; padding:9px 12px; font-size:13px; font-weight:600;" data-action="quiz-answer" data-post-id="' +
                 escapeHtml(post.id) +
                 '" data-qi="' +
                 qi +
@@ -4230,7 +4603,7 @@
                 '<span style="font-weight:800; margin-right:6px;">' +
                 String.fromCharCode(65 + oi) +
                 ".</span> " +
-                escapeHtml(opt) +
+                renderHighlightText(opt) +
                 "</button>"
               );
             })
@@ -4240,8 +4613,8 @@
             escapeHtml(post.id) +
             "-" +
             qi +
-            '" class="hidden" style="margin-top:10px; padding:10px; border-radius:10px; background:var(--surface); font-size:12.5px; line-height:1.6; border:1px solid var(--border-strong);">',
-          "    <b>💡 解析：</b>" + escapeHtml(qz.exp || "無特別解析"),
+            '" class="quiz-exp-box hidden" style="margin-top:10px; padding:10px; border-radius:10px; background:var(--surface); font-size:12.5px; line-height:1.6; border:1px solid var(--border-strong);">',
+          "    <b>💡 解析：</b>" + renderHighlightText(qz.exp || "無特別解析"),
           "  </div>",
           "</div>",
         ].join("");
@@ -4399,7 +4772,7 @@
 
     const expEl = card.querySelector(".reels-exp");
     if (expEl) {
-      expEl.innerHTML = "<b>💡 解析：</b>" + escapeHtml(exp);
+      expEl.innerHTML = "<b>💡 解析：</b>" + renderHighlightText(exp);
       expEl.classList.remove("hidden");
     }
     recordQuizAnswer(postId, isCorrect);
@@ -4986,11 +5359,12 @@
           "",
           "輸出要求（繁體中文 JSON）：",
           "1. 嚴禁照抄課本原文或寫成死板講義！請用口語、生活神比喻、反諷吐槽或趣味角色扮演（例如「厭世實驗室學長」「金針菇本菇」「限制酶剪刀手」「跑膠崩潰仔」）帶出核心原理與實驗步驟。",
-          "2. 【英文全附中文鐵律】：內文與圖說中出現的任何英文專有名詞、縮寫或胺基酸／試劑代號（例如 MCS、Fusion protein、Arg、Gly），首次出現時一律必須附上括號中文說明（如 MCS（多選殖位點）、Arg（精胺酸）），嚴禁裸露未解釋的英文。",
+          "2. 【英文教材雙語輸出鐵律】：即使原始教材為全英文或中英夾雜，所有輸出內容（貼文內文、quote 吐槽引文、🖼️ 這張原文怎麼看圖說、以及 quizzes 題幹／選項／解析）一律以流暢白話的繁體中文為主體撰寫，嚴禁整段輸出英文。原文中的核心專有名詞、學術術語、縮寫或化學／胺基酸／物理代號，首次出現時必須保留英文並緊接括號中文，統一採『English（中文）』格式（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）、Mesial（近心側）、Arg（精胺酸）），嚴禁只翻中文而遺漏原文關鍵詞，也嚴禁裸露未附中文說明的英文術語。",
           "3. 【非必要不放圖、有放圖必詳解鐵律】：若原文頁面僅為純文字或該圖非理解核心考點所必需，寧願不附圖（needsImage=false）；一旦決定附圖（needsImage=true），必須在文末單獨分段附上「🖼️ 這張原文怎麼看：」並用白話逐一指認圖中關鍵構造、箭頭方向或數據意義，確保看圖指引能讓人完全看懂該圖。【防幻覺鐵律】：嚴禁憑空腦補畫面中不存在的視覺元素（例如剪刀圖示、顏色、箭頭方向或左右位置）；只能依據實際提供的內容，對照明確的圖名（如圖一、圖四～五）與真實標記（如 a、b、文字標籤）做白話導讀；若無法確認圖片細節，寧願不附圖。",
           "4. 可在 quote 欄位附上一則 20~50 字的同學或教授神吐槽引文（author、avatar、text），增加滑社群的互動笑點。",
           "5. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），題幹帶情境感、選項具誘答力、exp 寫出清楚解析。",
           "6. 強制空行分三段（①一句話大白話結論 → ②因果邏輯與生活比喻，不可用梗蓋過原理 → ③若有附圖必單獨分段「🖼️ 這張原文怎麼看：」，逐一指認圖中關鍵構造與箭頭方向）。",
+          "7. 【公式排版規則】：遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，請使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；並提醒輸出在 JSON 字串中反斜線必須正確雙重跳脫（例如 \\\\frac、\\\\Delta、\\\\theta），一般純文字與單位維持普通字元即可。",
           (function () {
             try {
               var fbList = typeof getPostFeedbacks === "function" ? getPostFeedbacks() : [];
@@ -5198,8 +5572,17 @@
       return x.id === bookId;
     });
     if (!b || !Array.isArray(b.chapters)) return;
-    const oldHtml = btn ? btn.innerHTML : "";
-    if (btn) btn.disabled = true;
+
+    window._genState = window._genState || {};
+    if (window._genState[bookId] && window._genState[bookId].running) {
+      window._genState[bookId].stop = true;
+      if (btn) btn.innerHTML = "⏳ 停止中...";
+      return;
+    }
+
+    const oldHtml = btn ? btn.innerHTML : "✨ 生成全部待處理";
+    const st = { running: true, stop: false };
+    window._genState[bookId] = st;
     let done = 0;
     window._batchApiErrShown = false;
     try {
@@ -5237,11 +5620,19 @@
           targets.push(cIdx);
       });
       for (let i = 0; i < targets.length; i++) {
+        if (st.stop) {
+          showToast("⏹ 已停止生成");
+          break;
+        }
         if (btn)
-          btn.innerHTML = "⏳ 生成中 (" + (i + 1) + "/" + targets.length + ")…";
+          btn.innerHTML = "⏹ 停止 (" + (i + 1) + "/" + targets.length + ")";
         const ok = await generateChapterPosts(b, targets[i], { silent: true });
         if (ok) done++;
         renderLibraryView();
+        if (st.stop) {
+          showToast("⏹ 已停止生成");
+          break;
+        }
         await new Promise(function (r) {
           setTimeout(r, 250);
         });
@@ -5250,21 +5641,43 @@
         showToast(
           "✅ 已完成「" + b.title + "」共 " + done + " 個章節的推文生成！",
         );
-      else
+      else if (!st.stop)
         showToast(
           "⚠️ 沒有可生成的新章節（請確認教材含有文字或已填入 Gemini API Key）",
         );
     } finally {
+      delete window._genState[bookId];
       if (btn && btn.isConnected) {
-        btn.disabled = false;
         btn.innerHTML = oldHtml;
       }
       renderLibraryView();
     }
   }
   async function generateAllPendingChapters(btn) {
-    for (let i = 0; i < state.books.length; i++) {
-      await generatePendingChaptersForBook(state.books[i].id, btn);
+    window._genAllState = window._genAllState || { running: false, stop: false };
+    if (window._genAllState.running) {
+      window._genAllState.stop = true;
+      if (btn) btn.innerHTML = "⏳ 停止中...";
+      return;
+    }
+    const oldHtml = btn ? btn.innerHTML : "✨ 生成全部待處理";
+    window._genAllState.running = true;
+    window._genAllState.stop = false;
+    try {
+      for (let i = 0; i < state.books.length; i++) {
+        if (window._genAllState.stop) {
+          showToast("⏹ 已停止生成");
+          break;
+        }
+        if (btn) btn.innerHTML = "⏹ 停止 (" + (i + 1) + "/" + state.books.length + ")";
+        await generatePendingChaptersForBook(state.books[i].id, btn);
+      }
+    } finally {
+      window._genAllState.running = false;
+      window._genAllState.stop = false;
+      if (btn && btn.isConnected) {
+        btn.innerHTML = oldHtml;
+      }
     }
   }
 
@@ -5339,12 +5752,14 @@
       syncTabActiveUI();
       renderFeed(true);
       if (ds.tab === "chapters") {
-        setTimeout(function () {
-          const el = document.querySelector(".book-card.active-book");
-          if (el) {
-            el.scrollIntoView({ behavior: "smooth", block: "center" });
-          }
-        }, 80);
+        requestAnimationFrame(function () {
+          requestAnimationFrame(function () {
+            const el = document.querySelector('[data-active-chapter="true"]');
+            if (el) {
+              el.scrollIntoView({ behavior: "smooth", block: "center" });
+            }
+          });
+        });
       }
     } else if (action === "select-ch") {
       state.selectedChapterIdx = parseInt(ds.ch, 10);
@@ -5655,7 +6070,7 @@
             "請以繁體中文輸出 JSON 物件：",
             "- author: 精準的專家/解析視角稱號（例如「機轉深度剖析」、「考試陷阱防雷」、「類似考點對照」）",
             "- avatar: 1個合適的單一 Emoji（例如 🔬、💡、⚖️、⚠️、🧠）",
-            "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。",
+            "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。【雙語輸出鐵律】：所有解析內容一律以流暢繁體中文為主體，凡核心專有名詞、學術術語、英文縮寫或化學／生物／物理代號首次出現時，一律保留原文並採『English（中文）』格式表示（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）），嚴禁整段英文或裸露未解釋的英文。【公式排版規則】：遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，請使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中反斜線必須正確雙重跳脫（例如 \\\\frac、\\\\Delta、\\\\theta）。",
           ]
             .filter(Boolean)
             .join("\n\n");
@@ -5764,6 +6179,42 @@
       renderChapterBar();
       renderFeed(true);
       updateHeader();
+    } else if (action === "gen-first-and-swipe") {
+      if (window._genRunning) {
+        showToast("⏳ 正在生成中，請稍候...");
+        return;
+      }
+      const b = (state.books || []).find(function (x) {
+        return x.id === ds.bookId;
+      });
+      if (!b || !Array.isArray(b.chapters) || !b.chapters.length) {
+        showToast("⚠️ 此教材尚無章節資料");
+        return;
+      }
+      state.currentBookId = b.id;
+      state.selectedChapterIdx = -1;
+      state.view = "home";
+      state.activeTab = "recommend";
+      syncTabActiveUI();
+      closeModal("library-modal");
+      updateHeader();
+      renderChapterBar();
+      renderFeed(true);
+
+      const firstCh = b.chapters[0];
+      const chIdx =
+        firstCh.index !== undefined && firstCh.index !== null
+          ? firstCh.index
+          : firstCh.idx !== undefined && firstCh.idx !== null
+            ? firstCh.idx
+            : 0;
+
+      window._genRunning = true;
+      try {
+        await generateChapterPosts(b, chIdx, { btn: btn });
+      } finally {
+        window._genRunning = false;
+      }
     } else if (action === "open-ch") {
       const rawCh =
         ds.ch !== undefined
@@ -5810,24 +6261,56 @@
       });
     } else if (action === "lib-gen") {
       await generatePendingChaptersForBook(ds.bookId, btn);
-    } else if (action === "lib-gen-all") {
-      await generateAllPendingChapters(btn);
-    } else if (action === "export-single-book") {
+    } else if (action === "reset-ch-rounds") {
+      const bookId = ds.bookId;
+      const chIdx = parseInt(ds.ch, 10);
       const b = state.books.find(function (x) {
-        return x.id === ds.bookId;
+        return x.id === bookId;
       });
       if (b) {
-        const bundle = await buildBookBundle(b);
-        const blob = new Blob([JSON.stringify(bundle, null, 2)], {
-          type: "application/json",
-        });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = (b.title || "book") + ".json";
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
+        if (confirm("確定要將此章節的複習輪數歸零嗎？")) {
+          const k = chKey(bookId, chIdx);
+          if (state.chapterStats && state.chapterStats[k]) {
+            state.chapterStats[k].rounds = 0;
+            state.chapterStats[k].answered = 0;
+            state.chapterStats[k].correct = 0;
+          }
+          b.updatedAt = Date.now();
+          persistIndexOnly();
+          if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
+            setTimeout(function () { handleDrivePush(); }, 500);
+          }
+          renderChaptersTab();
+          renderChapterBar();
+          updateHeader();
+          showToast("✅ 複習輪數已歸零");
+        }
       }
+    } else if (action === "delete-folder") {
+      const fid = ds.fid;
+      const fname = ds.fname || "自訂資料夾";
+      if (confirm("確定要刪除資料夾「" + fname + "」嗎？資料夾內的教材會自動移回「未分類」，不會被刪除。")) {
+        state.folders = (state.folders || []).filter(function (f) {
+          return f.id !== fid;
+        });
+        state.books.forEach(function (b) {
+          if (b.folderId === fid) {
+            b.folderId = "uncategorized";
+            b.updatedAt = Date.now();
+          }
+        });
+        if (state.libFolderFilter === fid) {
+          state.libFolderFilter = "all";
+        }
+        persistIndexOnly();
+        renderLibraryView();
+        showToast("✅ 資料夾已刪除，內含教材已移回未分類");
+        if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
+          setTimeout(function () { handleDrivePush(); }, 500);
+        }
+      }
+    } else if (action === "lib-gen-all") {
+      await generateAllPendingChapters(btn);
     } else if (action === "rm-staged") {
       stagedUploads.splice(parseInt(ds.sidx, 10), 1);
       renderStagedUploads();
@@ -5840,8 +6323,9 @@
         chs.splice(c, 1);
         renderStagedUploads();
       }
-    } else if (action === "upload-commit-save") commitStagedUploads(false);
-    else if (action === "upload-commit-gen") commitStagedUploads(true);
+    } else if (action === "upload-commit-save" || action === "upload-commit-gen") {
+      commitStagedUploads();
+    }
     else if (action === "pick-upload-files") {
       const input = document.createElement("input");
       input.type = "file";
@@ -5853,12 +6337,173 @@
       input.click();
     } else if (action === "open-new-folder") openNewFolderDialog();
     else if (action === "confirm-new-folder") {
-      const name = document.getElementById("new-folder-name").value;
+      const nameIn = document.getElementById("new-folder-name");
+      const iconIn = document.getElementById("new-folder-icon");
+      const name = nameIn ? nameIn.value.trim() : "";
+      const icon = (iconIn ? iconIn.value.trim() : "") || "📁";
       if (name) {
-        state.folders.push({ id: "f_" + Date.now(), name: name, icon: "📂" });
+        state.folders.push({ id: "f_" + Date.now(), name: name, icon: icon });
         persistIndexOnly();
         renderLibraryView();
         closeCustomDialog();
+        showToast("✅ 資料夾建立成功");
+        if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
+          setTimeout(function() { handleDrivePush(); }, 500);
+        }
+      } else {
+        showToast("⚠️ 請輸入資料夾名稱");
+      }
+    } else if (action === "ai-folder-emoji") {
+      const nameIn = document.getElementById("new-folder-name");
+      const name = nameIn ? nameIn.value.trim() : "";
+      if (!name) {
+        showToast("⚠️ 請先輸入資料夾名稱");
+        return;
+      }
+      const iconIn = document.getElementById("new-folder-icon");
+      if (aiFolderEmojiCache.length > 0 && aiFolderLastPromptName === name) {
+        aiFolderEmojiIdx = (aiFolderEmojiIdx + 1) % aiFolderEmojiCache.length;
+        if (iconIn && aiFolderEmojiCache.length) {
+          iconIn.value = aiFolderEmojiCache[aiFolderEmojiIdx];
+          showToast("✨ 已套用 Emoji：" + aiFolderEmojiCache[aiFolderEmojiIdx]);
+        }
+        if (btn) {
+          btn.textContent = "✨ 換下一個 (" + (aiFolderEmojiIdx + 1) + "/" + aiFolderEmojiCache.length + ")";
+        }
+        return;
+      }
+      const oldBtnText = btn ? btn.textContent : "✨ AI 選 Emoji";
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ 生成中...";
+      }
+      try {
+        aiFolderLastPromptName = name;
+        showToast("🤖 AI 正在選取適合的 Emoji...");
+        const schema = {
+          type: "OBJECT",
+          properties: {
+            emojis: {
+              type: "ARRAY",
+              items: { type: "STRING" },
+              description: "5個最適合該資料夾名稱的單一 Emoji 符號"
+            }
+          },
+          required: ["emojis"]
+        };
+        const prompt = `請為教材資料夾名稱「${name}」提供 5 個最適合且具有代表性的單一 Emoji 符號（例如 🦷, 📚, 🧬 等），只回傳 JSON 格式。`;
+        const res = await callGeminiJSON(prompt, schema);
+        if (res && Array.isArray(res.emojis) && res.emojis.length > 0) {
+          aiFolderEmojiCache = res.emojis.map(function(e) { return String(e).trim(); }).filter(Boolean);
+        }
+        if (!aiFolderEmojiCache.length) {
+          aiFolderEmojiCache = ["📁", "📚", "⭐", "💡", "🎯"];
+        }
+        aiFolderEmojiIdx = 0;
+        if (iconIn && aiFolderEmojiCache.length) {
+          iconIn.value = aiFolderEmojiCache[aiFolderEmojiIdx];
+          showToast("✨ 已套用 Emoji：" + aiFolderEmojiCache[aiFolderEmojiIdx]);
+        }
+      } catch (err) {
+        console.warn("AI Emoji failed:", err);
+        showToast("⚠️ AI 生成失敗，已使用預設 Emoji");
+        if (!aiFolderEmojiCache.length) {
+          aiFolderEmojiCache = ["📁", "📚", "⭐", "💡", "🎯"];
+        }
+        aiFolderEmojiIdx = 0;
+        if (iconIn) {
+          iconIn.value = aiFolderEmojiCache[0];
+        }
+      } finally {
+        if (btn && btn.isConnected) {
+          btn.disabled = false;
+          btn.textContent = aiFolderEmojiCache.length > 0 ? "✨ 換下一個 (1/" + aiFolderEmojiCache.length + ")" : oldBtnText;
+        }
+      }
+    } else if (action === "ai-book-title") {
+      const bookId = ds.bookId;
+      const book = state.books.find(function(b) { return b.id === bookId; });
+      const titleIn = document.getElementById("dlg-book-title");
+      if (!book) return;
+      if (aiBookTitleCache.length > 0 && aiBookLastId === bookId) {
+        aiBookTitleIdx = (aiBookTitleIdx + 1) % aiBookTitleCache.length;
+        if (titleIn) {
+          titleIn.value = aiBookTitleCache[aiBookTitleIdx];
+          showToast("✨ 已套用書名：" + aiBookTitleCache[aiBookTitleIdx]);
+        }
+        if (btn) {
+          btn.textContent = "✨ 換下一個 (" + (aiBookTitleIdx + 1) + "/" + aiBookTitleCache.length + ")";
+        }
+        return;
+      }
+      const oldBtnText = btn ? btn.textContent : "✨ AI 命名";
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ 生成中...";
+      }
+      try {
+        aiBookLastId = bookId;
+        showToast("🤖 AI 正在發想書名候選...");
+        const chaptersSample = (book.chapters || []).slice(0, 4).map(function(c, i) {
+          return "第" + (i+1) + "章: " + (c.title || "");
+        }).join("; ");
+        const schema = {
+          type: "OBJECT",
+          properties: {
+            titles: {
+              type: "ARRAY",
+              items: { type: "STRING" },
+              description: "5個精簡專業的中文教材書名候選"
+            }
+          },
+          required: ["titles"]
+        };
+        const prompt = `這是一本教材，原標題為「${book.title}」，部分章節內容摘要：${chaptersSample}。請為這本教材提供 5 個精簡、專業且吸睛的中文書名候選，只回傳 JSON 格式。`;
+        const res = await callGeminiJSON(prompt, schema);
+        if (res && Array.isArray(res.titles) && res.titles.length > 0) {
+          aiBookTitleCache = res.titles.map(function(t) { return String(t).trim(); }).filter(Boolean);
+        }
+        if (!aiBookTitleCache.length) {
+          aiBookTitleCache = [book.title, book.title + "精選", "AI 智慧教材: " + book.title, "核心概念: " + book.title, "速學精華: " + book.title];
+        }
+        aiBookTitleIdx = 0;
+        if (titleIn && aiBookTitleCache.length) {
+          titleIn.value = aiBookTitleCache[aiBookTitleIdx];
+          showToast("✨ 已套用書名：" + aiBookTitleCache[aiBookTitleIdx]);
+        }
+      } catch (err) {
+        console.warn("AI Naming failed:", err);
+        showToast("⚠️ AI 發想失敗，已使用預設書名");
+        if (!aiBookTitleCache.length) {
+          aiBookTitleCache = [book.title, book.title + "精選", "AI 智慧教材: " + book.title, "核心概念: " + book.title, "速學精華: " + book.title];
+        }
+        aiBookTitleIdx = 0;
+        if (titleIn) {
+          titleIn.value = aiBookTitleCache[0];
+        }
+      } finally {
+        if (btn && btn.isConnected) {
+          btn.disabled = false;
+          btn.textContent = aiBookTitleCache.length > 0 ? "✨ 換下一個 (1/" + aiBookTitleCache.length + ")" : oldBtnText;
+        }
+      }
+    } else if (action === "confirm-rename-book") {
+      const bookId = ds.bookId;
+      const book = state.books.find(function(b) { return b.id === bookId; });
+      const titleIn = document.getElementById("dlg-book-title");
+      const newTitle = titleIn ? titleIn.value.trim() : "";
+      if (book && newTitle) {
+        book.title = newTitle;
+        book.updatedAt = Date.now();
+        persistIndexOnly();
+        renderLibraryView();
+        closeCustomDialog();
+        showToast("✅ 教材名稱已更新");
+        if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
+          setTimeout(function() { handleDrivePush(); }, 500);
+        }
+      } else {
+        showToast("⚠️ 請輸入有效的教材名稱");
       }
     } else if (action === "open-rename-folder") openRenameFolderDialog();
     else if (action === "confirm-rename-folder") {
@@ -5899,6 +6544,11 @@
       await deleteBookCompletely(ds.bookId);
       renderLibraryView();
       closeCustomDialog();
+    } else if (action === "set-font-size") {
+      const size = ds.size || "sm";
+      applyFontSize(size);
+      const labelMap = { sm: "小", md: "中", lg: "大" };
+      showToast("🔤 字體已切換為：" + (labelMap[size] || "小"));
     } else if (typeof window[action] === "function") {
       window[action](ds);
     }
@@ -5976,7 +6626,7 @@
               "請以繁體中文輸出 JSON 物件：",
               "- author: 精準的專家/解析視角稱號（例如「機轉深度剖析」、「考試陷阱防雷」、「類似考點對照」）",
               "- avatar: 1個合適的單一 Emoji（例如 🔬、💡、⚖️、⚠️、🧠）",
-              "- text: 120~250字的高含金量深入解析。以 <strong>粗體</strong> 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。",
+              "- text: 120~250字的高含金量深入解析。以 <strong>粗體</strong> 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。【雙語輸出鐵律】：所有解析內容一律以流暢繁體中文為主體，凡核心專有名詞、學術術語、英文縮寫或化學／生物／物理代號首次出現時，一律保留原文並採『English（中文）』格式表示（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）），嚴禁整段英文或裸露未解釋的英文。【公式排版規則】：遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，請使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中反斜線必須正確雙重跳脫（例如 \\\\frac、\\\\Delta、\\\\theta）。",
             ]
               .filter(Boolean)
               .join("\n\n");
@@ -6018,7 +6668,111 @@
   }
 
   window.addEventListener("DOMContentLoaded", async function () {
+    let bookPressTimer = null;
+    let pressStartX = 0;
+    let pressStartY = 0;
+    let isLongPressTriggered = false;
+
+    document.addEventListener("mousedown", function(e) {
+      const card = e.target.closest(".book-card[data-book-id]");
+      if (!card) return;
+      if (e.target.closest("button")) return;
+      const bookId = card.dataset.bookId;
+      pressStartX = e.clientX;
+      pressStartY = e.clientY;
+      isLongPressTriggered = false;
+      clearTimeout(bookPressTimer);
+      bookPressTimer = setTimeout(function() {
+        isLongPressTriggered = true;
+        openRenameBookDialog(bookId);
+      }, 500);
+    });
+
+    document.addEventListener("mousemove", function(e) {
+      if (!bookPressTimer) return;
+      if (Math.abs(e.clientX - pressStartX) > 10 || Math.abs(e.clientY - pressStartY) > 10) {
+        clearTimeout(bookPressTimer);
+        bookPressTimer = null;
+      }
+    });
+
+    document.addEventListener("mouseup", function(e) {
+      clearTimeout(bookPressTimer);
+      bookPressTimer = null;
+    });
+
+    document.addEventListener("touchstart", function(e) {
+      const card = e.target.closest(".book-card[data-book-id]");
+      if (!card) return;
+      if (e.target.closest("button")) return;
+      const bookId = card.dataset.bookId;
+      const touch = e.touches[0];
+      pressStartX = touch.clientX;
+      pressStartY = touch.clientY;
+      isLongPressTriggered = false;
+      clearTimeout(bookPressTimer);
+      bookPressTimer = setTimeout(function() {
+        isLongPressTriggered = true;
+        openRenameBookDialog(bookId);
+      }, 500);
+    }, { passive: true });
+
+    document.addEventListener("touchmove", function(e) {
+      if (!bookPressTimer) return;
+      const touch = e.touches[0];
+      if (Math.abs(touch.clientX - pressStartX) > 10 || Math.abs(touch.clientY - pressStartY) > 10) {
+        clearTimeout(bookPressTimer);
+        bookPressTimer = null;
+      }
+    }, { passive: true });
+
+    document.addEventListener("touchend", function(e) {
+      clearTimeout(bookPressTimer);
+      bookPressTimer = null;
+    }, { passive: true });
+
+    document.addEventListener("contextmenu", function(e) {
+      const card = e.target.closest(".book-card[data-book-id]");
+      if (!card) return;
+      if (e.target.closest("button")) return;
+      e.preventDefault();
+      openRenameBookDialog(card.dataset.bookId);
+    });
+
+    document.addEventListener("click", async function(e) {
+      if (isLongPressTriggered) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        isLongPressTriggered = false;
+        return;
+      }
+      const card = e.target.closest(".book-card[data-book-id]");
+      if (!card) return;
+      if (e.target.closest("button")) return;
+      const bookId = card.dataset.bookId;
+      if (!bookId) return;
+
+      state.currentBookId = bookId;
+      state.selectedChapterIdx = -1;
+      state.activeTab = "recommend";
+      if (typeof syncTabActiveUI === "function") syncTabActiveUI();
+      const b = getCurrentBook();
+      if (b) {
+        await loadBookChapters(b);
+      }
+      closeModal("library-modal");
+      renderChapterBar();
+      renderFeed(true);
+      updateHeader();
+    }, true);
+
     applyTheme();
+    try {
+      const savedFontSize = localStorage.getItem("xstudy_font_size") || "sm";
+      applyFontSize(savedFontSize);
+    } catch (e) {
+      applyFontSize("sm");
+    }
     const _mt = document.getElementById("set-mute-toast-toggle");
     if (_mt) _mt.checked = localStorage.getItem("xstudy_mute_toasts") !== "0";
     const _pd = document.getElementById("toggle-pregen-deep");
@@ -6278,7 +7032,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v32";
+    var APP_VER = "v48";
     if (typeof window.syncApiKeyPersistence !== "function") {
       var _mk = "";
       try {
@@ -6606,48 +7360,9 @@
         h.parentElement.appendChild(btnFbCopy);
       }
     }
-    function injectRewriteBtns() {
-      var m = document.getElementById("library-modal");
-      if (!m) return;
-      window._libRewriteState = window._libRewriteState || {};
-      m.querySelectorAll('[data-action="lib-gen"]').forEach(function (genBtn) {
-        genBtn.style.display = "none";
-      });
-      m.querySelectorAll('[data-action="open-delete-book"]').forEach(
-        function (del) {
-          var p = del.parentElement;
-          if (!p || p.querySelector('[data-action="lib-rewrite"]')) return;
-          var bid = del.getAttribute("data-book-id") || "";
-          var rb = document.createElement("button");
-          rb.type = "button";
-          rb.className = "btn btn-purple";
-          rb.style.cssText = "min-height:32px;padding:5px 10px;font-size:12px;";
-          rb.setAttribute("data-action", "lib-rewrite");
-          rb.setAttribute(
-            "data-book-id",
-            bid,
-          );
-          var st = window._libRewriteState[bid];
-          if (st && st.running) {
-            rb.textContent = st.label || "⏳ 執行中...";
-          } else {
-            rb.textContent = "✨ 批次生成(5章)";
-          }
-          p.insertBefore(rb, del);
-        },
-      );
-    }
     syncVerBadge();
     injectVerToggle();
-    injectRewriteBtns();
-    var lm = document.getElementById("library-modal");
-    if (lm && typeof MutationObserver !== "undefined") {
-      new MutationObserver(injectRewriteBtns).observe(lm, {
-        childList: true,
-        subtree: true,
-      });
-    }
-    document.addEventListener("click", async function (ev) {
+    document.addEventListener("click", function (ev) {
       if (
         ev.target &&
         ev.target.closest('[data-action="open-settings"],[data-stab]')
@@ -6656,183 +7371,6 @@
           injectVerToggle();
           if (window.syncApiKeyPersistence) window.syncApiKeyPersistence();
         }, 40);
-      }
-      var rb = ev.target && ev.target.closest('[data-action="lib-rewrite"]');
-      if (!rb || rb.disabled) return;
-      var bid = rb.getAttribute("data-book-id");
-      if (!bid) return;
-      window._libRewriteState = window._libRewriteState || {};
-      var curSt = window._libRewriteState[bid];
-      if (curSt && curSt.running) {
-        curSt.stop = true;
-        curSt.label = "⏳ 停止中...";
-        var curBtn = document.querySelector(
-          '#library-modal [data-action="lib-rewrite"][data-book-id="' + bid + '"]',
-        );
-        if (curBtn) curBtn.textContent = curSt.label;
-        return;
-      }
-      var b = (state.books || []).find(function (x) {
-        return x.id === bid;
-      });
-      if (!b || !Array.isArray(b.chapters)) return;
-      var key = (
-        state.customApiKey ||
-        localStorage.getItem("xstudy_gemini_api_key") ||
-        ""
-      ).trim();
-      if (!key) {
-        showToast("⚠️ 請先到「設定」填入 Gemini API Key 再執行 AI 重寫");
-        return;
-      }
-      var storageKey = "xstudy_ai_rewritten_" + b.id;
-      var rewrittenList = [];
-      try {
-        var rawStored = localStorage.getItem(storageKey);
-        if (rawStored) {
-          rewrittenList = JSON.parse(rawStored);
-          if (!Array.isArray(rewrittenList)) rewrittenList = [];
-        }
-      } catch (e) {
-        rewrittenList = [];
-      }
-      var rewrittenSet = new Set(
-        rewrittenList.map(function (x) {
-          return Number(x);
-        }),
-      );
-
-      var old = "✨ 批次生成(5章)";
-      var st = {
-        running: true,
-        stop: false,
-        label: "⏳ 檢查中...",
-      };
-      window._libRewriteState[bid] = st;
-      var startBtn = document.querySelector(
-        '#library-modal [data-action="lib-rewrite"][data-book-id="' + bid + '"]',
-      );
-      if (startBtn) startBtn.textContent = st.label;
-      window._batchApiErrShown = false;
-      window._lastApiErr = "";
-      var done = 0;
-      try {
-        var unGenerated = [];
-        for (var i = 0; i < b.chapters.length; i++) {
-          if (st.stop) break;
-          var ch = b.chapters[i];
-          var cIdx =
-            ch.index !== undefined && ch.index !== null
-              ? ch.index
-              : ch.idx !== undefined && ch.idx !== null
-                ? ch.idx
-                : i;
-          await ensureChapter(b.id, cIdx);
-          var cd = chapterCache[chKey(b.id, cIdx)];
-          if (
-            typeof isTocChapter === "function" &&
-            isTocChapter(ch.title, cd && cd.rawText)
-          )
-            continue;
-          var hasPosts = cd && cd.posts && cd.posts.length > 0;
-          if (!hasPosts) {
-            unGenerated.push(cIdx);
-          }
-        }
-
-        if (st.stop) return;
-
-        var toRun = [];
-        if (unGenerated.length > 0) {
-          toRun = unGenerated.slice(0, 5);
-        } else {
-          if (!confirm("本書各章皆已生成，要強制重寫下一批 5 章嗎？")) {
-            return;
-          }
-          var unrewritten = [];
-          for (var i = 0; i < b.chapters.length; i++) {
-            if (st.stop) break;
-            var ch = b.chapters[i];
-            var cIdx =
-              ch.index !== undefined && ch.index !== null
-                ? ch.index
-                : ch.idx !== undefined && ch.idx !== null
-                  ? ch.idx
-                  : i;
-            var numIdx = Number(cIdx);
-            if (rewrittenSet.has(numIdx)) continue;
-            var cd = chapterCache[chKey(b.id, cIdx)];
-            if (
-              typeof isTocChapter === "function" &&
-              isTocChapter(ch.title, cd && cd.rawText)
-            )
-              continue;
-            unrewritten.push(cIdx);
-          }
-          if (st.stop) return;
-          if (unrewritten.length === 0) {
-            showToast("✅ 「" + (b.title || "此書") + "」所有章節皆已重寫完成！");
-            return;
-          }
-          toRun = unrewritten.slice(0, 5);
-        }
-
-        for (var j = 0; j < toRun.length; j++) {
-          if (st.stop) break;
-          var curLabel = "⏹ 停止 (" + (j + 1) + "/" + toRun.length + ")";
-          st.label = curLabel;
-          var loopBtn = document.querySelector(
-            '#library-modal [data-action="lib-rewrite"][data-book-id="' + bid + '"]',
-          );
-          if (loopBtn) loopBtn.textContent = curLabel;
-          window._lastApiErr = "";
-          var curIdx = toRun[j];
-          var ok = await generateChapterPosts(b, curIdx, { silent: true });
-          if (ok) {
-            done++;
-            var curNum = Number(curIdx);
-            if (!rewrittenSet.has(curNum)) {
-              rewrittenSet.add(curNum);
-              rewrittenList.push(curIdx);
-            }
-            try {
-              localStorage.setItem(storageKey, JSON.stringify(rewrittenList));
-            } catch (e) {}
-            if (typeof saveState === "function") {
-              try {
-                saveState();
-              } catch (e) {}
-            }
-          } else if (window._lastApiErr) {
-            showToast("⚠️ AI 重寫中斷：" + window._lastApiErr);
-            break;
-          }
-          if (st.stop) break;
-          await new Promise(function (r) {
-            setTimeout(r, 250);
-          });
-        }
-        if (done > 0) {
-          showToast(
-            "✅ 已處理「" + b.title + "」共 " + done + " 章！",
-          );
-        } else if (!st.stop && !window._lastApiErr) {
-          showToast("⚠️ AI 重寫未能成功生成內容，請確認章節內容或 API 設定");
-        }
-      } catch (err) {
-        showToast("⚠️ AI 重寫錯誤：" + (err?.message || err));
-      } finally {
-        if (window._libRewriteState) {
-          delete window._libRewriteState[bid];
-        }
-        var endBtn = document.querySelector(
-          '#library-modal [data-action="lib-rewrite"][data-book-id="' + bid + '"]',
-        );
-        if (endBtn) {
-          endBtn.textContent = old;
-        }
-        renderLibraryView();
-        injectRewriteBtns();
       }
     });
   })();

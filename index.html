@@ -5,12 +5,114 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>X-Study 推學 v6.0 — 全A旗艦即時同步與高畫質圖表版</title>
   <link rel="stylesheet" href="styles.css?v=10">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#1d9bf0">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="apple-touch-icon" href="./icon-192.png">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <style>
+    .katex-display { overflow-x: auto; overflow-y: hidden; max-width: 100%; padding: 4px 0; margin: 0.5em 0; -webkit-overflow-scrolling: touch; }
+    .katex { font-size: 1.05em; }
+
+    /* 字體大小切換按鈕群組 */
+    .font-size-btn {
+      padding: 4px 10px;
+      font-size: 12.5px;
+      font-weight: 700;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .font-size-btn:hover {
+      color: var(--text);
+    }
+    .font-size-btn.active {
+      background: var(--xblue);
+      color: #ffffff;
+      box-shadow: 0 1px 3px rgba(29, 155, 240, 0.35);
+    }
+
+    /* 測驗選項換行支援 */
+    .quiz-opt-btn,
+    .reels-opt {
+      white-space: normal;
+      word-break: break-word;
+    }
+
+    /* 3 級距字體規則（sm 維持現行 100% 預設，md 與 lg 放大） */
+    body[data-font-size="md"] .tweet-text {
+      font-size: 17px !important;
+      line-height: 1.75 !important;
+    }
+    body[data-font-size="md"] .thread-child,
+    body[data-font-size="md"] .thread-child > div:last-child,
+    body[data-font-size="md"] .quote-text {
+      font-size: 15.5px !important;
+      line-height: 1.75 !important;
+    }
+    body[data-font-size="md"] #lightbox-img-guide,
+    body[data-font-size="md"] #lb-caption,
+    body[data-font-size="md"] .media-caption {
+      font-size: 15.5px !important;
+      line-height: 1.7 !important;
+    }
+    body[data-font-size="md"] .quiz-q-text,
+    body[data-font-size="md"] .reels-q {
+      font-size: 16px !important;
+      line-height: 1.65 !important;
+    }
+    body[data-font-size="md"] .quiz-opt-btn,
+    body[data-font-size="md"] .reels-opt {
+      font-size: 15.5px !important;
+      line-height: 1.6 !important;
+      white-space: normal !important;
+      word-break: break-word !important;
+    }
+    body[data-font-size="md"] .quiz-exp-box,
+    body[data-font-size="md"] .reels-exp {
+      font-size: 15px !important;
+      line-height: 1.7 !important;
+    }
+
+    body[data-font-size="lg"] .tweet-text {
+      font-size: 19.5px !important;
+      line-height: 1.8 !important;
+    }
+    body[data-font-size="lg"] .thread-child,
+    body[data-font-size="lg"] .thread-child > div:last-child,
+    body[data-font-size="lg"] .quote-text {
+      font-size: 18px !important;
+      line-height: 1.8 !important;
+    }
+    body[data-font-size="lg"] #lightbox-img-guide,
+    body[data-font-size="lg"] #lb-caption,
+    body[data-font-size="lg"] .media-caption {
+      font-size: 18px !important;
+      line-height: 1.75 !important;
+    }
+    body[data-font-size="lg"] .quiz-q-text,
+    body[data-font-size="lg"] .reels-q {
+      font-size: 18.5px !important;
+      line-height: 1.7 !important;
+    }
+    body[data-font-size="lg"] .quiz-opt-btn,
+    body[data-font-size="lg"] .reels-opt {
+      font-size: 18px !important;
+      line-height: 1.65 !important;
+      white-space: normal !important;
+      word-break: break-word !important;
+    }
+    body[data-font-size="lg"] .quiz-exp-box,
+    body[data-font-size="lg"] .reels-exp {
+      font-size: 17.5px !important;
+      line-height: 1.75 !important;
+    }
+  </style>
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -183,7 +285,7 @@
             <button class="pill pill-sync" data-action="lib-status-filter" data-status="ready" type="button">已生成可滑</button>
             <button class="pill pill-sync" data-action="lib-status-filter" data-status="pending" type="button">待生成</button>
           </div>
-          <button class="btn btn-purple" style="min-height:30px; padding:4px 10px; font-size:12px;" data-action="lib-gen-all" type="button">⚡ 生成全部待處理</button>
+          <button class="btn btn-purple" style="min-height:30px; padding:4px 10px; font-size:12px;" data-action="lib-gen-all" type="button">✨ 生成全部待處理</button>
         </div>
 
         <div id="library-list" style="display:flex; flex-direction:column; gap:10px;"></div>
@@ -225,9 +327,8 @@
 
         <div id="upload-staged-area" class="hidden" style="display:flex; flex-direction:column; gap:10px;"></div>
 
-        <div id="upload-action-btns" class="grid-2 hidden">
-          <button class="btn btn-ghost" data-action="upload-commit-save" type="button">📄 先存入書庫（秒存）</button>
-          <button class="btn btn-primary" data-action="upload-commit-gen" type="button">🚀 存入並背景生成</button>
+        <div id="upload-action-btns" class="hidden">
+          <button class="btn btn-primary btn-full" data-action="upload-commit-save" type="button">📚 確認建立教材並存入書庫</button>
         </div>
       </div>
     </div>
@@ -302,6 +403,17 @@
           <!-- 1. 外觀與閱讀偏好 -->
           <div class="step-card">
             <div style="font-weight:800; font-size:14px; margin-bottom:4px;">🎨 外觀與閱讀體驗</div>
+            <div class="settings-row">
+              <div>
+                <div style="font-weight:800; font-size:13.5px;">🔤 貼文與圖說字體大小</div>
+                <div style="font-size:12px; color:var(--text-muted);">切換閱讀字級（目前預設為『小』）</div>
+              </div>
+              <div style="display:inline-flex; gap:4px; background:var(--surface-2); padding:3px; border-radius:10px; border:1px solid var(--border-strong); flex-shrink:0;">
+                <button type="button" class="font-size-btn active" data-action="set-font-size" data-size="sm" aria-pressed="true">小</button>
+                <button type="button" class="font-size-btn" data-action="set-font-size" data-size="md" aria-pressed="false">中</button>
+                <button type="button" class="font-size-btn" data-action="set-font-size" data-size="lg" aria-pressed="false">大</button>
+              </div>
+            </div>
             <div class="settings-row"><div><div style="font-weight:800; font-size:13.5px;">🔕 閱讀靜音模式（隱藏進度彈窗）</div><div style="font-size:12px; color:var(--text-muted);">開啟後不再彈出提示擋住閱讀，僅顯示錯誤警告</div></div><input id="set-mute-toast-toggle" class="switch-input" data-action="toggle-mute-toast" type="checkbox"></div>
             <div class="settings-row">
               <div><div style="font-weight:800; font-size:13.5px;">⚡ 背景預生下一章『詳細資訊』</div><div style="font-size:12px; color:var(--text-muted);">切換章節時自動在背景預生下一章的詳細資訊（預設關閉，開啟會額外消耗少量 Token）</div></div>
@@ -323,8 +435,8 @@
               <div style="font-weight:800; font-size:13.5px;">🔑 自訂 Gemini API Key（選填）</div>
               <div style="font-size:11.5px; color:var(--text-muted);">在 Gemini Canvas 內留空即可自動使用內建金鑰；獨立離線打開 HTML 時可填入你自己的 Key</div>
               <div style="display:flex; gap:6px; align-items:center;">
-                <input id="set-api-key" class="input-box" type="password" placeholder="留空即使用環境預設金鑰..." style="flex:1; min-width:0;" />
-                <button type="button" class="btn btn-ghost" title="顯示/隱藏金鑰" style="padding:6px 10px; font-size:14px; flex-shrink:0;" onclick="const el = document.getElementById('set-api-key'); el.type = el.type === 'password' ? 'text' : 'password';">👁️</button>
+                <input id="set-api-key" class="input-box masked-secret" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" placeholder="留空即使用環境預設金鑰..." style="flex:1; min-width:0;" />
+                <button type="button" class="btn btn-ghost" title="顯示/隱藏金鑰" style="padding:6px 10px; font-size:14px; flex-shrink:0;" onclick="const el = document.getElementById('set-api-key'); el.classList.toggle('masked-secret');">👁️</button>
                 <button type="button" class="btn btn-ghost" title="清除金鑰" style="padding:6px 10px; font-size:14px; flex-shrink:0;" onclick="const el = document.getElementById('set-api-key'); el.value = ''; localStorage.removeItem('xstudy_gemini_api_key'); el.dispatchEvent(new Event('change', { bubbles: true }));">🗑️</button>
               </div>
             </div><div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);"><label for="setting-gemini-model" style="display:block; font-size:12.5px; font-weight:800; margin-bottom:6px;">🤖 AI 出題與深讀模型（省費控管）</label><select id="setting-gemini-model" style="width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--border-strong); background:var(--bg); color:var(--text); font-size:13.5px; font-weight:600;"><option value="gemini-3.8-flash">gemini-3.8-flash（推薦・醫科考點最穩）</option><option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（最省錢・適合批次生成）</option><option value="gemini-4-hydrogen">gemini-4-hydrogen（進階快速）</option><option value="gemini-3-flash-preview">gemini-3-flash-preview（舊版預覽）</option><option value="__custom__">✏️ 手動輸入其他模型名稱...</option></select><input id="setting-gemini-model-custom" type="text" placeholder="輸入模型 ID（例如 gemini-3.8-flash）" style="display:none; width:100%; margin-top:8px; padding:10px 12px; border-radius:10px; border:1px solid var(--border-strong); background:var(--bg); color:var(--text); font-size:13.5px;" /><div id="setting-gemini-model-hint" style="margin-top:6px; font-size:11.5px; color:var(--text-muted);">目前套用模型：<b>gemini-3.8-flash</b>（切換後自動儲存）</div></div>
@@ -682,6 +794,7 @@
       });
     }
   </script>
-  <script src="app.js?v=32"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script src="app.js?v=48"></script>
 </body>
 </html>
