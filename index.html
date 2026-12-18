@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>X-Study 推學 v6.0 — 全A旗艦即時同步與高畫質圖表版</title>
   <link rel="stylesheet" href="styles.css?v=10">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -22,20 +23,20 @@
         </button>
 
         <div class="header-right-group">
-          <button id="header-reels-pill" class="pill pill-purple" data-action="open-reels" type="button" title="切換 Reels 推題模式">⚡ Reels推題</button>
-          <button class="icon-btn" data-action="slot-refresh" type="button" title="拉霸重整洗牌">🎰</button>
+          <button id="header-reels-pill" class="pill pill-purple" data-action="open-reels" type="button" title="切換 Reels 推題模式" style="display:none">⚡ Reels推題</button>
+          <button class="icon-btn" data-action="slot-refresh" type="button" title="拉霸重整洗牌" style="display:none">🎰</button>
         </div>
       </div>
 
       <div class="timeline-tabs" id="timeline-tabs">
-        <button class="tab-btn active" data-action="switch-tab" data-tab="recommend" type="button">推薦</button>
-        <button class="tab-btn" data-action="switch-tab" data-tab="chapters" type="button">按章節</button>
+        <button class="tab-btn active" data-action="switch-tab" data-tab="recommend" type="button">首頁</button>
+        <button class="tab-btn" data-action="switch-tab" data-tab="chapters" type="button">章節</button>
         <button class="tab-btn" data-action="switch-tab" data-tab="mastered" type="button">背過的</button>
         <button class="tab-btn" data-action="switch-tab" data-tab="bookmarks" type="button">書籤</button>
       </div>
     </header>
 
-    <div id="pull-indicator" class="pull-indicator">🎰 放開立即啟動考點拉霸機！</div>
+    <div id="pull-indicator" class="pull-indicator" style="display:none">🎰 放開立即啟動考點拉霸機！</div>
 
     <div id="queue-bar" class="queue-bar hidden">
       <div style="flex:1; min-width:0;">
@@ -47,7 +48,7 @@
 
     <div id="chapter-bar" class="chapter-bar hidden"></div>
 
-    <div id="slot-banner" class="slot-banner hidden">
+    <div id="slot-banner" class="slot-banner hidden" style="display:none">
       <div style="font-size:12px; font-weight:800; color:#fbbf24;">🎰 考點拉霸機洗牌中...</div>
       <div class="slot-reels">
         <div class="slot-reel spinning" id="reel-1">⚡</div>
@@ -277,7 +278,7 @@
         <div class="sub-tabs" id="settings-sub-tabs">
           <button class="sub-tab active" data-action="switch-stab" data-stab="general" type="button">⚙️ 一般與推題</button>
           <button class="sub-tab" data-action="switch-stab" data-stab="cloud" type="button">☁️ 雲端同步</button>
-          <button class="sub-tab" data-action="switch-stab" data-stab="backup" type="button">💾 備份與轉移</button>
+          <button class="sub-tab" data-action="switch-stab" data-stab="backup" type="button" style="display:none">💾 備份與轉移</button>
           <button class="sub-tab" data-action="switch-stab" data-stab="faq" type="button">❓ 常見問題 FAQ</button>
         </div>
       </div>
@@ -367,6 +368,9 @@
 
         <!-- (b)「☁️ 雲端同步」（連線狀態、一鍵連線包、可收合的 4 步驟精靈） -->
         <div id="stab-cloud" class="stab-panel hidden" style="display:flex; flex-direction:column; gap:12px;">
+          <div class="step-card" style="background:var(--xblue-soft); border-color:var(--xblue); font-size:13.5px; line-height:1.6; font-weight:700; color:var(--text);">
+            ☁️ 怎麼用？登入 Google 帳號綁定 Google Drive 後，你的教材、生成好的貼文、收藏與回饋都會自動備份到自己的雲端硬碟；換裝置或清快取也不會弄丟資料，平常只需按一次『立即同步』即可。
+          </div>
           <!-- 最上方：連線狀態與快速配置 -->
           <div class="step-card" style="border-color:var(--xblue);">
             <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
@@ -374,12 +378,15 @@
               <div id="cloud-status-badge" style="font-size:13px; font-weight:800; color:var(--text-muted);">⚪ 尚未連線</div>
             </div>
 
-            <div class="info-callout" style="font-size:12px; line-height:1.6; margin-bottom:12px; background:var(--xblue-soft); border-color:var(--xblue);">
-              💡 <b>免重做提醒：</b>換網頁、換瀏覽器或換裝置（手機／平板／電腦）時，<b>直接貼上舊網址與密鑰（或下方的一鍵連線包）按連線</b>，即可秒級還原所有教材與進度，完全無須重新建立下方 Apps Script 專案！
+            <div class="info-callout" style="font-size:12.5px; line-height:1.6; margin-bottom:12px; background:var(--surface); border-color:var(--border-strong);">
+              📌 <b>3 步白話防呆同步指引：</b><br>
+              1. 點擊「🔑 一鍵登入 Google 同步」<br>
+              2. 選擇你的 Google 帳號並點選允許存取雲端硬碟<br>
+              3. 連線成功後即可自動背景同步，換裝置登入同帳號就能還原資料
             </div>
 
             <div class="grid-2">
-              <div>
+              <div style="display:none;">
                 <label class="field-label" for="drive-secret-input">自訂連線密鑰 (SECRET_KEY)</label>
                 <input id="drive-secret-input" class="input-box" type="text" value="xstudy-2026-secret" />
               </div>
@@ -389,9 +396,14 @@
               </div>
             </div>
 
-            <div style="margin-top:8px;">
+            <div style="margin-top:8px; display:none;">
               <label class="field-label" for="drive-url-input">Google Apps Script Web App 網址（結尾須為 /exec）</label>
               <input id="drive-url-input" class="input-box" type="url" placeholder="貼上 https://script.google.com/macros/s/.../exec" />
+            </div>
+
+            <div style="margin-top:8px;">
+              <label class="field-label" for="drive-client-id-input">Google Drive Client ID (預設內建)</label>
+              <input id="drive-client-id-input" class="input-box" type="text" value="395004221140-5fck0gp3tt99jh14doc1a7i1mbf182ks.apps.googleusercontent.com" />
             </div>
 
             <div style="display:flex; align-items:center; justify-content:space-between; font-size:12.5px; font-weight:700; margin-top:8px; margin-bottom:8px;">
@@ -399,23 +411,23 @@
               <input id="drive-autosync-toggle" class="switch-input" type="checkbox" checked />
             </div>
 
-            <button class="btn btn-emerald btn-full" data-action="drive-connect" type="button" style="margin-bottom:8px;">🔗 測試並儲存連線</button>
+            <button class="btn btn-emerald btn-full" data-action="drive-connect" type="button" style="margin-bottom:8px;">🔑 一鍵登入 Google 同步</button>
 
-            <div class="grid-2" style="margin-bottom:8px;">
+            <div class="grid-2" style="margin-bottom:8px; display:none;">
               <button class="btn btn-primary" data-action="copy-sync-package" type="button">📋 一鍵複製連線包</button>
               <button class="btn btn-ghost" data-action="paste-sync-package" type="button">📥 貼上連線包還原</button>
             </div>
 
             <div class="grid-2">
-              <button class="btn btn-ghost" data-action="drive-push" type="button">⬆️ 立即全量上傳</button>
-              <button class="btn btn-ghost" data-action="drive-pull" type="button">⬇️ 立即從雲端拉取</button>
+              <button class="btn btn-ghost" data-action="drive-push" type="button">⬆️ 立即上載</button>
+              <button class="btn btn-ghost" data-action="drive-pull" type="button">⬇️ 立即下載</button>
             </div>
 
             <div id="drive-diag-box" class="diag-box hidden" style="margin-top:8px;"></div>
           </div>
 
           <!-- 可折疊的 4 步驟 Google Apps Script 部署精靈 -->
-          <details id="gas-wizard-details" class="step-card" open style="padding:14px;">
+          <details id="gas-wizard-details" class="step-card" open style="display:none; padding:14px;">
             <summary style="font-weight:800; font-size:13.5px; cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; user-select:none;">
               <span>🛠️ 超防呆 4 步驟 Google Apps Script 部署精靈（首次設定看這裡）</span>
               <span style="font-size:12px; color:var(--xblue); font-weight:700;">▼ 展開 / 收合</span>
@@ -465,7 +477,7 @@
         </div>
 
         <!-- (c)「💾 備份與轉移」（匯出／匯入設定與版本封存） -->
-        <div id="stab-backup" class="stab-panel hidden" style="display:flex; flex-direction:column; gap:12px;">
+        <div id="stab-backup" class="stab-panel hidden" style="display:none; flex-direction:column; gap:12px;">
           <div class="step-card">
             <div style="font-weight:800; font-size:14px;">📦 保留本版獨立 HTML（v6.0 全A旗艦版）</div>
             <div style="font-size:12.5px; color:var(--text-2); line-height:1.6; margin-bottom:8px;">Canvas 改版時不會保留舊版。你可以下載本版獨立 HTML 留存，或封存到 Google 雲端硬碟 <code>Versions</code> 資料夾（同版本號自動覆寫不重複）。</div>
@@ -646,6 +658,6 @@
 
   <div id="toast-wrap" class="toast-wrap"></div>
 
-  <script src="app.js?v=10"></script>
+  <script src="app.js?v=15"></script>
 </body>
 </html>

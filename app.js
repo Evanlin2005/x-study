@@ -57,6 +57,50 @@
   const APP_VERSION = "v6.0";
   const SAMPLE_BOOK_ID = "norse_myth_sample";
   const DENT_SAMPLE_ID = "dent_morph_sample";
+  const DEFAULT_GDRIVE_CLIENT_ID = "395004221140-5fck0gp3tt99jh14doc1a7i1mbf182ks.apps.googleusercontent.com";
+
+  function getDriveClientId() {
+    const idIn = document.getElementById("drive-client-id-input");
+    return (idIn && idIn.value.trim()) ||
+           localStorage.getItem("gasClientId") ||
+           (DriveSync.cfg && DriveSync.cfg.clientId) ||
+           DEFAULT_GDRIVE_CLIENT_ID;
+  }
+
+  let gdriveAccessToken = "";
+  let gdriveTokenExpiresAt = 0;
+
+  function isGDriveLoggedIn() {
+    return !!(gdriveAccessToken && Date.now() < gdriveTokenExpiresAt - 60000);
+  }
+
+  function requestGDriveToken() {
+    return new Promise((resolve, reject) => {
+      try {
+        if (!window.google || !google.accounts || !google.accounts.oauth2) {
+          reject(new Error("Google Identity Services SDK 未載入"));
+          return;
+        }
+        const client = google.accounts.oauth2.initTokenClient({
+          client_id: getDriveClientId(),
+          scope: "https://www.googleapis.com/auth/drive.file",
+          callback: (response) => {
+            if (response.error) {
+              reject(new Error(response.error));
+              return;
+            }
+            gdriveAccessToken = response.access_token;
+            const expiresIn = parseInt(response.expires_in, 10) || 3600;
+            gdriveTokenExpiresAt = Date.now() + expiresIn * 1000;
+            resolve(gdriveAccessToken);
+          },
+        });
+        client.requestAccessToken();
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
 
   const YGGDRASIL_SVG =
     "data:image/svg+xml;charset=utf-8," +
@@ -425,6 +469,43 @@
       .replace(/【([^】]+)】/g, '<span class="kw">$1</span>');
   }
 
+  function splitImgGuide(text) {
+    if (!text) return { body: "", guide: "" };
+    const raw = String(text);
+    const parts = raw.split(/\r?\n\s*\r?\n/);
+    let bodyParts = [];
+    let guideParts = [];
+    let found = false;
+
+    parts.forEach(function (p) {
+      if (!found && p.trim().indexOf("🖼️") === 0) {
+        found = true;
+        guideParts.push(p);
+      } else if (found) {
+        guideParts.push(p);
+      } else {
+        bodyParts.push(p);
+      }
+    });
+
+    if (found && guideParts.length > 0) {
+      return {
+        body: bodyParts.join("\n\n").trim(),
+        guide: guideParts.join("\n\n").trim(),
+      };
+    }
+
+    const idx = raw.indexOf("🖼️");
+    if (idx !== -1) {
+      return {
+        body: raw.slice(0, idx).trim(),
+        guide: raw.slice(idx).trim(),
+      };
+    }
+
+    return { body: raw, guide: "" };
+  }
+
   function copyText(text) {
     const ta = document.createElement("textarea");
     ta.value = text;
@@ -712,9 +793,159 @@
     return { ok: true };
   }
 
+  let cachedFolderId = null;
+  let cachedFolderName = "";
+  let gdriveFolderPromise = null;
+  let gdriveFolderPromiseName = "";
+
+  async function ensureGDriveFolder(folderName) {
+    const name = (folderName || "X-Study_推學教材庫").trim();
+    if (cachedFolderId && cachedFolderName === name) {
+      try {
+        const checkRes = await fetch(`https://www.googleapis.com/drive/v3/files/${cachedFolderId}?fields=id,trashed`, {
+          headers: { Authorization: `Bearer ${gdriveAccessToken}` }
+        });
+        if (checkRes.ok) {
+          const checkData = await checkRes.json();
+          if (checkData && checkData.trashed !== true) {
+            return cachedFolderId;
+          }
+        }
+      } catch (e) {}
+      cachedFolderId = null;
+      cachedFolderName = "";
+    }
+    if (gdriveFolderPromise && gdriveFolderPromiseName === name) {
+      return gdriveFolderPromise;
+    }
+    gdriveFolderPromiseName = name;
+    gdriveFolderPromise = (async () => {
+      try {
+        const q = encodeURIComponent(`name = '${name}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`);
+        const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime&fields=files(id,name,createdTime)`, {
+          headers: { Authorization: `Bearer ${gdriveAccessToken}` }
+        });
+        if (!res.ok) throw new Error("查詢雲端資料夾失敗");
+        const data = await res.json();
+        if (data.files && data.files.length > 0) {
+          cachedFolderId = data.files[0].id;
+          cachedFolderName = name;
+          return cachedFolderId;
+        }
+        const createRes = await fetch("https://www.googleapis.com/drive/v3/files", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${gdriveAccessToken}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            name: name,
+            mimeType: "application/vnd.google-apps.folder"
+          })
+        });
+        if (!createRes.ok) throw new Error("建立雲端資料夾失敗");
+        const folderData = await createRes.json();
+        cachedFolderId = folderData.id;
+        cachedFolderName = name;
+        return cachedFolderId;
+      } finally {
+        gdriveFolderPromise = null;
+        gdriveFolderPromiseName = "";
+      }
+    })();
+    return gdriveFolderPromise;
+  }
+
+  async function findGDriveFile(folderId, fileName) {
+    const q = encodeURIComponent(`'${folderId}' in parents and name = '${fileName}' and trashed = false`);
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}`, {
+      headers: { Authorization: `Bearer ${gdriveAccessToken}` }
+    });
+    if (!res.ok) throw new Error("查詢雲端檔案失敗");
+    const data = await res.json();
+    if (data.files && data.files.length > 0) {
+      return data.files[0].id;
+    }
+    return null;
+  }
+
+  async function readGDriveJson(folderId, fileName) {
+    const fileId = await findGDriveFile(folderId, fileName);
+    if (!fileId) return null;
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, {
+      headers: { Authorization: `Bearer ${gdriveAccessToken}` }
+    });
+    if (!res.ok) return null;
+    try {
+      const text = await res.text();
+      return JSON.parse(text);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function writeGDriveFile(folderId, fileName, contentStr, mimeType) {
+    const fileId = await findGDriveFile(folderId, fileName);
+    const mType = mimeType || "application/json";
+    const boundary = "foo_bar_baz_boundary_" + Date.now();
+    const delimiter = "\r\n--" + boundary + "\r\n";
+    const closeDelimiter = "\r\n--" + boundary + "--";
+
+    const metadata = {
+      name: fileName,
+      mimeType: mType
+    };
+    if (!fileId) {
+      metadata.parents = [folderId];
+    }
+
+    const baseMetadataStr = JSON.stringify(metadata);
+    const multipartBody =
+      delimiter +
+      "Content-Type: application/json; charset=UTF-8\r\n\r\n" +
+      baseMetadataStr +
+      delimiter +
+      "Content-Type: " + mType + "\r\n\r\n" +
+      contentStr +
+      closeDelimiter;
+
+    const method = fileId ? "PATCH" : "POST";
+    const url = fileId
+      ? `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=multipart`
+      : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart`;
+
+    const res = await fetch(url, {
+      method: method,
+      headers: {
+        Authorization: `Bearer ${gdriveAccessToken}`,
+        "Content-Type": `multipart/related; boundary=${boundary}`
+      },
+      body: multipartBody
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error("寫入雲端檔案失敗: " + errText);
+    }
+    return await res.json();
+  }
+
+  async function deleteGDriveFile(folderId, fileName) {
+    const fileId = await findGDriveFile(folderId, fileName);
+    if (!fileId) return { ok: true };
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${gdriveAccessToken}` }
+    });
+    if (!res.ok && res.status !== 404) {
+      throw new Error("刪除雲端檔案失敗");
+    }
+    return { ok: true };
+  }
+
   const DriveSync = {
     cfg: {
       url: "",
+      clientId: "",
       secret: "xstudy-2026-secret",
       folderName: "X-Study_推學教材庫",
       autoSync: true,
@@ -733,40 +964,137 @@
     },
 
     async call(action, payload) {
-      const check = validateGasUrl(this.cfg.url);
-      if (!check.ok) throw new Error(check.reason);
-      const fullPayload = Object.assign(
-        {
-          action: action,
-          secret: this.cfg.secret.trim(),
-          folderName: this.cfg.folderName.trim() || "X-Study_推學教材庫",
-        },
-        payload || {},
-      );
-      const res = await fetch(
-        this.cfg.url.trim(),
-        buildGasFetchOptions(fullPayload),
-      );
-      const rawText = await res.text();
-      if (rawText.trim().startsWith("<")) {
-        throw new Error(
-          "Google 回傳了登入頁面而非資料，代表「誰可以存取」未設為「所有人」。",
-        );
+      if (!gdriveAccessToken || Date.now() >= gdriveTokenExpiresAt - 60000) {
+        throw new Error("請先點擊「🔑 一鍵登入 Google 同步」登入 Google 帳號");
       }
-      let data;
-      try {
-        data = JSON.parse(rawText);
-      } catch (e) {
-        throw new Error("無法解析雲端回應：" + rawText.slice(0, 80));
+      const folderName = (this.cfg.folderName || "X-Study_推學教材庫").trim();
+      const folderId = await ensureGDriveFolder(folderName);
+
+      if (action === "ping") {
+        return { ok: true };
       }
-      if (!data.ok) throw new Error(data.error || "雲端硬碟回應錯誤");
-      this.cfg.connected = true;
-      await PersistentDB.setKV("drive_config", this.cfg);
-      return data;
+      if (action === "save_index") {
+        await writeGDriveFile(folderId, "index.json", JSON.stringify(payload && payload.data !== undefined ? payload.data : payload), "application/json");
+        this.cfg.connected = true;
+        await PersistentDB.setKV("drive_config", this.cfg);
+        return { ok: true };
+      }
+      if (action === "load_index") {
+        const data = await readGDriveJson(folderId, "index.json") ||
+                     await readGDriveJson(folderId, "settings_index.json") ||
+                     await readGDriveJson(folderId, "library_index.json") ||
+                     await readGDriveJson(folderId, "xstudy_manifest.json");
+        this.cfg.connected = true;
+        await PersistentDB.setKV("drive_config", this.cfg);
+        return { ok: true, data: data };
+      }
+      if (action === "save_book") {
+        const bookId = payload && payload.bookId;
+        if (!bookId) throw new Error("缺少 bookId");
+        await writeGDriveFile(folderId, `book_${bookId}.json`, JSON.stringify(payload.data), "application/json");
+        this.cfg.connected = true;
+        await PersistentDB.setKV("drive_config", this.cfg);
+        return { ok: true };
+      }
+      if (action === "load_book") {
+        const bookId = payload && payload.bookId;
+        if (!bookId) throw new Error("缺少 bookId");
+        const data = await readGDriveJson(folderId, `book_${bookId}.json`);
+        this.cfg.connected = true;
+        await PersistentDB.setKV("drive_config", this.cfg);
+        return { ok: true, data: data };
+      }
+      if (action === "delete_book") {
+        const bookId = payload && payload.bookId;
+        if (!bookId) throw new Error("缺少 bookId");
+        await deleteGDriveFile(folderId, `book_${bookId}.json`);
+        this.cfg.connected = true;
+        await PersistentDB.setKV("drive_config", this.cfg);
+        return { ok: true };
+      }
+      if (action === "load_all") {
+        const idxData = await readGDriveJson(folderId, "index.json") ||
+                        await readGDriveJson(folderId, "settings_index.json") ||
+                        await readGDriveJson(folderId, "library_index.json") ||
+                        await readGDriveJson(folderId, "xstudy_manifest.json");
+        let booksData = {};
+        const qStr = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
+        const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${qStr}&pageSize=1000&fields=files(id,name)`, {
+          headers: { Authorization: `Bearer ${gdriveAccessToken}` }
+        });
+        if (!listRes.ok) {
+          const errText = await listRes.text();
+          throw new Error(`讀取雲端檔案清單失敗 (HTTP ${listRes.status}): ${errText.slice(0, 200)}`);
+        }
+        const listData = await listRes.json();
+        const files = listData.files || [];
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i];
+          const fName = file.name;
+          if (fName && fName.indexOf("book_") === 0 && fName.slice(-5) === ".json") {
+            const bookId = fName.slice(5, -5);
+            try {
+              const fRes = await fetch(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, {
+                headers: { Authorization: `Bearer ${gdriveAccessToken}` }
+              });
+              if (!fRes.ok) {
+                const fErrText = await fRes.text();
+                console.warn(`讀取教材檔案 ${fName} 失敗 (HTTP ${fRes.status}): ${fErrText.slice(0, 200)}`);
+                continue;
+              }
+              const bText = await fRes.text();
+              booksData[bookId] = JSON.parse(bText);
+            } catch (e) {
+              console.warn(`解析教材檔案 ${fName} 發生錯誤:`, e);
+            }
+          }
+        }
+        this.cfg.connected = true;
+        await PersistentDB.setKV("drive_config", this.cfg);
+        return { ok: true, index: idxData, books: booksData, legacyChapters: null };
+      }
+      if (action === "archive_html") {
+        const fileName = (payload && payload.fileName) || "X-Study_v6.0.html";
+        const htmlContent = (payload && payload.htmlContent) || "";
+        const vFolderRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`'${folderId}' in parents and name = 'Versions' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`)}`, {
+          headers: { Authorization: `Bearer ${gdriveAccessToken}` }
+        });
+        let vFolderId = null;
+        if (vFolderRes.ok) {
+          const vData = await vFolderRes.json();
+          if (vData.files && vData.files.length > 0) {
+            vFolderId = vData.files[0].id;
+          }
+        }
+        if (!vFolderId) {
+          const cRes = await fetch("https://www.googleapis.com/drive/v3/files", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${gdriveAccessToken}`,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              name: "Versions",
+              mimeType: "application/vnd.google-apps.folder",
+              parents: [folderId]
+            })
+          });
+          if (cRes.ok) {
+            const cData = await cRes.json();
+            vFolderId = cData.id;
+          }
+        }
+        const targetFolderId = vFolderId || folderId;
+        await writeGDriveFile(targetFolderId, fileName, htmlContent, "text/html");
+        this.cfg.connected = true;
+        await PersistentDB.setKV("drive_config", this.cfg);
+        return { ok: true };
+      }
+      throw new Error("未知動作: " + action);
     },
 
     enqueueIndex() {
-      if (!this.cfg.connected || !this.cfg.autoSync || !this.cfg.url) return;
+      if (!this.cfg.connected || !this.cfg.autoSync || !isGDriveLoggedIn()) return;
       this.dirtyIndex = true;
       this.setStatus("syncing");
       clearTimeout(this.debounceTimer);
@@ -777,7 +1105,7 @@
     },
 
     enqueueBook(bookId) {
-      if (!this.cfg.connected || !this.cfg.autoSync || !this.cfg.url) return;
+      if (!this.cfg.connected || !this.cfg.autoSync || !isGDriveLoggedIn()) return;
       this.dirtyBooks[bookId] = true;
       delete this.deletedBooks[bookId];
       this.dirtyIndex = true;
@@ -790,7 +1118,7 @@
     },
 
     enqueueDeleteBook(bookId) {
-      if (!this.cfg.connected || !this.cfg.autoSync || !this.cfg.url) return;
+      if (!this.cfg.connected || !this.cfg.autoSync || !isGDriveLoggedIn()) return;
       this.deletedBooks[bookId] = true;
       delete this.dirtyBooks[bookId];
       this.dirtyIndex = true;
@@ -803,7 +1131,7 @@
     },
 
     async flush() {
-      if (!this.cfg.connected || !this.cfg.url || this.inFlight) return;
+      if (!this.cfg.connected || !isGDriveLoggedIn() || this.inFlight) return;
       if (
         !this.dirtyIndex &&
         !Object.keys(this.dirtyBooks).length &&
@@ -853,7 +1181,7 @@
     },
 
     async autoCheckRemoteOnBoot() {
-      if (!this.cfg.connected || !this.cfg.autoSync || !this.cfg.url) return;
+      if (!this.cfg.connected || !this.cfg.autoSync || !isGDriveLoggedIn()) return;
       try {
         this.setStatus("syncing");
         const res = await this.call("load_index");
@@ -1020,7 +1348,7 @@
       chapterCache[k] = local;
       return local;
     }
-    if (DriveSync.cfg.connected && DriveSync.cfg.url) {
+    if (DriveSync.cfg.connected && isGDriveLoggedIn()) {
       try {
         const dr = await DriveSync.call("load_book", { bookId: bookId });
         if (dr.data && dr.data.chaptersData && dr.data.chaptersData[chIdx]) {
@@ -1321,6 +1649,7 @@
     const uIn = document.getElementById("drive-url-input");
     const sIn = document.getElementById("drive-secret-input");
     const fIn = document.getElementById("drive-folder-input");
+    const idIn = document.getElementById("drive-client-id-input");
     const tIn = document.getElementById("drive-autosync-toggle");
     const bEl = document.getElementById("cloud-status-badge");
     const wiz = document.getElementById("gas-wizard-details");
@@ -1328,12 +1657,13 @@
     if (uIn && DriveSync.cfg.url) uIn.value = DriveSync.cfg.url;
     if (sIn && DriveSync.cfg.secret) sIn.value = DriveSync.cfg.secret;
     if (fIn && DriveSync.cfg.folderName) fIn.value = DriveSync.cfg.folderName;
+    if (idIn) idIn.value = DriveSync.cfg.clientId || localStorage.getItem("gasClientId") || DEFAULT_GDRIVE_CLIENT_ID;
     if (tIn) tIn.checked = DriveSync.cfg.autoSync !== false;
 
-    const isConn = !!(DriveSync.cfg.connected && DriveSync.cfg.url);
+    const isConn = !!(DriveSync.cfg.connected && isGDriveLoggedIn());
     if (bEl) {
       if (isConn) {
-        bEl.textContent = "🟢 已自動連線至 Google 雲端硬碟";
+        bEl.textContent = "🟢 Google 已登入";
         bEl.style.color = "var(--emerald)";
       } else {
         bEl.textContent = "⚪ 尚未連線至 Google 雲端硬碟";
@@ -1365,16 +1695,22 @@
       localStorage.getItem("gasFolder") ||
       (cfg && cfg.folderName) ||
       "X-Study_推學教材庫";
+    const gasClientId =
+      localStorage.getItem("gasClientId") ||
+      (cfg && cfg.clientId) ||
+      DEFAULT_GDRIVE_CLIENT_ID;
 
     if (gasUrl) {
       DriveSync.cfg.url = gasUrl;
       DriveSync.cfg.secret = gasSecret;
       DriveSync.cfg.folderName = gasFolder;
+      DriveSync.cfg.clientId = gasClientId;
       DriveSync.cfg.connected = true;
       DriveSync.setStatus("synced");
       updateCloudSettingsUI();
       DriveSync.autoCheckRemoteOnBoot();
     } else {
+      DriveSync.cfg.clientId = gasClientId;
       DriveSync.setStatus("local");
       updateCloudSettingsUI();
     }
@@ -1875,40 +2211,7 @@
   function renderChapterBar() {
     const bar = document.getElementById("chapter-bar");
     if (!bar) return;
-    const book = getCurrentBook();
-    if (!book || !book.chapters || book.chapters.length <= 1) {
-      bar.classList.add("hidden");
-      return;
-    }
-    bar.classList.remove("hidden");
-    let html =
-      '<button class="ch-pill ' +
-      (state.selectedChapterIdx === -1 ? "active" : "") +
-      '" data-action="select-ch" data-ch="-1" type="button">全部章節</button>';
-    book.chapters.forEach(function (ch, _chIdx) {
-      const chIndex =
-        ch.index !== undefined && ch.index !== null
-          ? ch.index
-          : ch.idx !== undefined && ch.idx !== null
-            ? ch.idx
-            : _chIdx;
-      const badge =
-        ch.status === "ready"
-          ? ch.imageCount
-            ? " 🖼️" + ch.imageCount
-            : ""
-          : " (待生成)";
-      html +=
-        '<button class="ch-pill ' +
-        (state.selectedChapterIdx === chIndex ? "active" : "") +
-        '" data-action="select-ch" data-ch="' +
-        chIndex +
-        '" type="button">' +
-        escapeHtml(ch.title) +
-        badge +
-        "</button>";
-    });
-    bar.innerHTML = html;
+    bar.classList.add("hidden");
   }
 
   function createTweetHTML(post, isPinned) {
@@ -1918,6 +2221,14 @@
     const qRes = state.quizResults[post.id];
     const passed = qRes && qRes.passed;
     const qCount = (post.quizzes || []).length;
+    const fbList = getPostFeedbacks();
+    const existingFb = fbList.find(function (f) {
+      return f && f.postId === post.id;
+    });
+    const hasFb =
+      !!existingFb &&
+      ((existingFb.tags && existingFb.tags.length > 0) ||
+        (existingFb.note && existingFb.note.trim().length > 0));
     const cannedSnippet =
       "此題常考鑑別診斷與陷阱題型，請特別留意關鍵詞與例外情況";
     const rawThreads = Array.isArray(post.threads) ? post.threads : [];
@@ -1928,6 +2239,7 @@
       post.threads = threads;
     }
     const imgUrl = getPostImage(post);
+    const { body, guide } = splitImgGuide(post.text);
 
     return [
       '<article class="tweet-card ' +
@@ -1959,14 +2271,16 @@
         : "",
       "    </div>",
       '    <div class="tweet-text">' +
-        renderHighlightText(post.text) +
+        renderHighlightText(body) +
         "</div>",
       imgUrl
         ? [
             '    <div class="media-card">',
             '      <button class="media-img-wrap" data-action="open-lightbox" data-id="' +
               escapeHtml(post.id) +
-              '" type="button">',
+              '"' +
+              (guide ? ' data-img-guide="' + escapeHtml(guide) + '"' : "") +
+              ' type="button">',
             '        <img class="media-img" src="' +
               imgUrl +
               '" alt="原文圖表 P.' +
@@ -1986,8 +2300,13 @@
               "</span>",
             '        <button class="pill pill-blue" data-action="open-lightbox" data-id="' +
               escapeHtml(post.id) +
-              '" type="button">🔍 放大看小字</button>',
+              '"' +
+              (guide ? ' data-img-guide="' + escapeHtml(guide) + '"' : "") +
+              ' type="button">🔍 放大看小字</button>',
             "      </div>",
+            guide
+              ? '      <div style="font-size:11.5px; color:var(--xblue); font-weight:700; padding:4px 12px 8px 12px; display:flex; align-items:center; gap:4px;">🔍 點擊圖片查看看圖指引</div>'
+              : "",
             "    </div>",
           ].join("")
         : "",
@@ -2020,38 +2339,29 @@
         (passed ? "✅ 已通關" : "💬 測驗 " + qCount) +
         "</button>",
       '      <button class="act-btn ' +
-        (rted ? "retweeted" : "") +
-        '" data-action="rt" data-id="' +
-        escapeHtml(post.id) +
-        '" type="button">🔁 ' +
-        (rted ? "已複習" : "複習") +
-        "</button>",
-      '      <button class="act-btn ' +
-        (liked ? "liked" : "") +
-        '" data-action="like" data-id="' +
-        escapeHtml(post.id) +
-        '" type="button">' +
-        (liked ? "❤️" : "🤍") +
-        "</button>",
-      '      <button class="act-btn ' +
         (bmed ? "bookmarked" : "") +
-        '" data-action="bm" data-id="' +
+        '" data-action="bookmark" data-id="' +
         escapeHtml(post.id) +
         '" type="button">' +
-        (bmed ? "🔖 已存" : "📑 書籤") +
+        (bmed ? "🔖 已收藏複習" : "🔖 收藏複習") +
+        "</button>",
+      '      <button class="act-btn" data-action="toggle-fb" data-id="' +
+        escapeHtml(post.id) +
+        '" type="button" style="' +
+        (hasFb
+          ? "color:var(--amber, #f59e0b); background:var(--amber-soft, rgba(245,158,11,0.14));"
+          : "") +
+        '">' +
+        (hasFb ? "🚩 已回饋" : "🚩 回饋") +
         "</button>",
       "    </div>",
+      getFeedbackPanelHTML(post),
       '    <div class="deep-dive-row">',
       '      <button class="deep-btn" data-action="deep" data-id="' +
         escapeHtml(post.id) +
-        '" type="button">✨ 讀更細 / 類似考點</button>',
-      threads.length
-        ? '      <button class="act-btn" data-action="toggle-thread" data-id="' +
-          escapeHtml(post.id) +
-          '" type="button">🧵 收合/展開延伸 (' +
-          threads.length +
-          ")</button>"
-        : "",
+        '" type="button">' +
+        (threads.length ? "📖 展開讀更細" : "✨ 讀更細") +
+        "</button>",
       "    </div>",
       threads.length
         ? '    <div class="thread-children hidden" id="threads-' +
@@ -2234,10 +2544,10 @@
       '<div style="font-weight:800; font-size:14px; margin-bottom:8px;">🎉 本章已滑完（累計第 ' +
       r +
       " 輪）</div>" +
-      '<div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">' +
+      '<div style="margin-bottom:8px;">' +
       nextBtn +
-      '<button class="btn" style="min-height:38px; border:1px solid var(--border);" data-action="replay-chapter">🔄 再滑一輪</button></div>' +
-      '<label style="display:inline-flex; align-items:center; gap:6px; margin-top:10px; font-size:12.5px; color:var(--text-muted); cursor:pointer;">' +
+      "</div>" +
+      '<label style="display:inline-flex; align-items:center; gap:6px; margin-top:4px; font-size:12.5px; color:var(--text-muted); cursor:pointer;">' +
       '<input type="checkbox" data-action="toggle-auto-next-ch"' +
       (autoOn ? " checked" : "") +
       "> ⚡ 滑到底自動切換下一章（免手動切頁）</label>" +
@@ -2291,6 +2601,7 @@
               ? cache.posts.length
               : ch.postCount || 0;
           const isReady = ch.status === "ready" && postCount > 0;
+          const isCurrent = state.selectedChapterIdx === chIdx;
           const range = ch.startPage
             ? " · P." + ch.startPage + "-" + ch.endPage
             : "";
@@ -2299,17 +2610,28 @@
             : "";
           imgTxt += getChapterStatsText(book, ch, _chMapIdx);
           return (
-            '<div class="book-card"><div style="display:flex; justify-content:space-between; align-items:center; gap:8px;"><div><div style="font-weight:800; font-size:14.5px;">' +
+            '<div class="book-card' +
+            (isCurrent ? " active-book" : "") +
+            '"><div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">' +
+            (isReady
+              ? '<div data-action="open-ch" data-ch="' +
+                chIdx +
+                '" style="cursor:pointer; flex:1; min-width:0;">'
+              : '<div style="flex:1; min-width:0;">') +
+            '<div style="font-weight:800; font-size:14.5px; display:flex; align-items:center; gap:6px;">' +
             escapeHtml(ch.title) +
+            (isCurrent
+              ? '<span class="chapter-tag" style="background:var(--xblue-soft); color:var(--xblue);">📍 目前閱讀</span>'
+              : "") +
             '</div><div style="font-size:12px; color:var(--text-muted);">' +
             (isReady
               ? "✅ " + postCount + " 則推文" + range + imgTxt
               : "⏳ 待生成" + range + imgTxt) +
             "</div></div><div>" +
             (isReady
-              ? '<button class="btn btn-primary" style="min-height:34px; padding:6px 12px; font-size:12px;" data-action="open-ch" data-ch="' +
+              ? '<button class="btn btn-purple" style="min-height:34px; padding:6px 12px; font-size:12px;" data-action="gen-ch" data-ch="' +
                 chIdx +
-                '" type="button">只滑本章</button>'
+                '" type="button">🔄 重寫</button>'
               : '<button class="btn btn-purple" style="min-height:34px; padding:6px 12px; font-size:12px;" data-action="gen-ch" data-ch="' +
                 chIdx +
                 '" type="button">⚡ 生成本章</button>') +
@@ -3312,6 +3634,19 @@
         );
         renderStagedUploads();
       }
+    } else if (el.classList.contains("fb-note-input")) {
+      const pid = el.getAttribute("data-id");
+      const panel = document.getElementById("fb-panel-" + pid);
+      if (panel) {
+        const activeTagBtns = panel.querySelectorAll('[data-action="toggle-fb-tag"].active');
+        const tags = [];
+        activeTagBtns.forEach(function(b) {
+          tags.push(b.getAttribute("data-tag"));
+        });
+        const note = el.value.trim();
+        const meta = findPostMeta(pid);
+        savePostFeedback(pid, tags, note, meta);
+      }
     }
   });
 
@@ -3376,59 +3711,67 @@
   }
 
   async function handleDriveConnect() {
-    const uIn = document.getElementById("drive-url-input");
-    const sIn = document.getElementById("drive-secret-input");
-    const fIn = document.getElementById("drive-folder-input");
-    const tIn = document.getElementById("drive-autosync-toggle");
     const diag = document.getElementById("drive-diag-box");
+    const badge = document.getElementById("cloud-status-badge");
+    const idIn = document.getElementById("drive-client-id-input");
+    const folderIn = document.getElementById("drive-folder-input");
+    const toggleIn = document.getElementById("drive-autosync-toggle");
+    const clientId = (idIn && idIn.value.trim()) || DEFAULT_GDRIVE_CLIENT_ID;
+    const folderName = (folderIn && folderIn.value.trim()) || "X-Study_推學教材庫";
+    const autoSync = toggleIn ? toggleIn.checked : true;
 
-    const url = (uIn && uIn.value.trim()) || "";
-    const secret = (sIn && sIn.value.trim()) || "xstudy-2026-secret";
-    const folder = (fIn && fIn.value.trim()) || "X-Study_推學教材庫";
-    const autoSync = tIn ? tIn.checked : true;
-
-    const check = validateGasUrl(url);
-    if (!check.ok) {
-      if (diag) {
-        diag.innerHTML = "⚠️ " + check.reason;
-        diag.classList.remove("hidden");
-      }
-      showToast("⚠️ " + check.reason.replace(/<[^>]+>/g, ""));
-      return;
+    if (clientId) {
+      localStorage.setItem("gasClientId", clientId);
+      if (DriveSync.cfg) DriveSync.cfg.clientId = clientId;
     }
 
+    if (DriveSync.cfg) {
+      DriveSync.cfg.folderName = folderName;
+      DriveSync.cfg.autoSync = autoSync;
+    }
+    localStorage.setItem("gasFolder", folderName);
+    localStorage.setItem("gasAutoSync", autoSync ? "true" : "false");
+    await PersistentDB.setKV("drive_config", DriveSync.cfg);
+
     if (diag) {
-      diag.innerHTML = "⏳ 正在測試 Google Apps Script 連線與權限...";
+      diag.style.background = "var(--surface)";
+      diag.style.borderColor = "var(--border-strong)";
+      diag.style.color = "var(--text)";
+      diag.innerHTML = "⏳ 正在開啟 Google 登入視窗...";
       diag.classList.remove("hidden");
     }
 
-    DriveSync.cfg.url = url;
-    DriveSync.cfg.secret = secret;
-    DriveSync.cfg.folderName = folder;
-    DriveSync.cfg.autoSync = autoSync;
-
     try {
-      await DriveSync.call("ping");
-      DriveSync.cfg.connected = true;
-      localStorage.setItem("gasUrl", url);
-      localStorage.setItem("gasSecret", secret);
-      localStorage.setItem("gasFolder", folder);
-      await PersistentDB.setKV("drive_config", DriveSync.cfg);
-
+      await requestGDriveToken();
+      if (DriveSync.cfg) DriveSync.cfg.connected = true;
+      DriveSync.setStatus("synced");
+      if (badge) {
+        badge.textContent = "🟢 Google 已登入";
+        badge.style.color = "var(--emerald)";
+      }
       if (diag) {
-        diag.innerHTML =
-          "🟢 連線測試成功！已建立通訊並啟用輕重分離即時自動同步。";
+        diag.style.background = "rgba(16, 185, 129, 0.1)";
+        diag.style.borderColor = "rgba(16, 185, 129, 0.35)";
+        diag.style.color = "var(--text)";
+        diag.innerHTML = "🟢 Google 已登入成功！";
         diag.classList.remove("hidden");
       }
-      showToast("🟢 已成功連線至 Google 雲端硬碟！");
+      showToast("🟢 Google 已登入成功！");
       updateCloudSettingsUI();
     } catch (err) {
-      DriveSync.cfg.connected = false;
+      if (badge) {
+        badge.textContent = "❌ 登入失敗";
+        badge.style.color = "var(--danger)";
+      }
+      const errMsg = err.message || String(err);
       if (diag) {
-        diag.innerHTML = "❌ 連線失敗：" + escapeHtml(err.message);
+        diag.style.background = "var(--rose-soft)";
+        diag.style.borderColor = "rgba(249, 24, 128, 0.35)";
+        diag.style.color = "var(--text)";
+        diag.innerHTML = "❌ 登入失敗：" + escapeHtml(errMsg);
         diag.classList.remove("hidden");
       }
-      showToast("❌ 連線失敗：" + err.message);
+      showToast("❌ 登入失敗：" + errMsg);
       updateCloudSettingsUI();
     }
   }
@@ -3534,52 +3877,143 @@
     }
   }
 
+  let drivePushInFlight = false;
+  let drivePullInFlight = false;
+
   async function handleDrivePush() {
-    if (!DriveSync.cfg.connected || !DriveSync.cfg.url) {
-      showToast("⚠️ 請先測試並連線 Google 雲端硬碟");
+    if (drivePushInFlight) {
+      showToast("⏳ 正在上載中，請稍候...");
       return;
     }
-    showToast("⏳ 正在全量上傳所有教材與進度至雲端...");
+    drivePushInFlight = true;
+    const diag = document.getElementById("drive-diag-box");
+    if (diag) {
+      diag.classList.remove("hidden");
+    }
+    if (!isGDriveLoggedIn()) {
+      drivePushInFlight = false;
+      if (diag) {
+        diag.style.background = "var(--rose-soft)";
+        diag.style.borderColor = "rgba(249, 24, 128, 0.35)";
+        diag.style.color = "var(--text)";
+        diag.innerHTML = "⚠️ 未偵測到有效 Google 登入憑證";
+      }
+      showToast("⚠️ 請先點擊「🔑 一鍵登入 Google 同步」");
+      return;
+    }
+    if (diag) {
+      diag.style.background = "var(--surface)";
+      diag.style.borderColor = "var(--border-strong)";
+      diag.style.color = "var(--text)";
+      diag.innerHTML = "⏳ 正在上載索引...";
+    }
+    showToast("⏳ 正在全量上載所有教材與進度至雲端...");
     DriveSync.setStatus("syncing");
     try {
       await DriveSync.call("save_index", { data: buildSettingsIndex() });
-      for (let i = 0; i < state.books.length; i++) {
+      const totalBooks = state.books.length;
+      for (let i = 0; i < totalBooks; i++) {
+        if (diag) {
+          diag.style.background = "var(--surface)";
+          diag.style.borderColor = "var(--border-strong)";
+          diag.style.color = "var(--text)";
+          diag.innerHTML = `⏳ 正在上載教材 ${i + 1}/${totalBooks}...`;
+        }
         const b = state.books[i];
         const bundle = await buildBookBundle(b);
         await DriveSync.call("save_book", { bookId: b.id, data: bundle });
       }
       DriveSync.setStatus("synced");
-      showToast("☁️ 已成功全量上傳至 Google 雲端硬碟！");
+      if (diag) {
+        diag.style.background = "rgba(16, 185, 129, 0.1)";
+        diag.style.borderColor = "rgba(16, 185, 129, 0.35)";
+        diag.style.color = "var(--text)";
+        diag.innerHTML = `✅ 全量上載完成（共 ${totalBooks} 本）`;
+      }
+      showToast("☁️ 已成功全量上載至 Google 雲端硬碟！");
     } catch (err) {
       DriveSync.setStatus("local");
-      showToast("❌ 上傳失敗：" + err.message);
+      const errMsg = (err && err.message) || String(err);
+      if (diag) {
+        diag.style.background = "var(--rose-soft)";
+        diag.style.borderColor = "rgba(249, 24, 128, 0.35)";
+        diag.style.color = "var(--text)";
+        diag.innerHTML = "❌ 上載失敗：" + escapeHtml(errMsg);
+      }
+      showToast("❌ 上載失敗：" + errMsg);
+    } finally {
+      drivePushInFlight = false;
     }
   }
 
   async function handleDrivePull() {
-    if (!DriveSync.cfg.connected || !DriveSync.cfg.url) {
-      showToast("⚠️ 請先測試並連線 Google 雲端硬碟");
+    if (drivePullInFlight) {
+      showToast("⏳ 正在下載中，請稍候...");
       return;
     }
-    showToast("⏳ 正在從雲端拉取最新教材與進度...");
+    drivePullInFlight = true;
+    const diag = document.getElementById("drive-diag-box");
+    if (diag) {
+      diag.classList.remove("hidden");
+    }
+    if (!isGDriveLoggedIn()) {
+      drivePullInFlight = false;
+      if (diag) {
+        diag.style.background = "var(--rose-soft)";
+        diag.style.borderColor = "rgba(249, 24, 128, 0.35)";
+        diag.style.color = "var(--text)";
+        diag.innerHTML = "⚠️ 未偵測到有效 Google 登入憑證";
+      }
+      showToast("⚠️ 請先點擊「🔑 一鍵登入 Google 同步」");
+      return;
+    }
+    if (diag) {
+      diag.style.background = "var(--surface)";
+      diag.style.borderColor = "var(--border-strong)";
+      diag.style.color = "var(--text)";
+      diag.innerHTML = "⏳ 正在從雲端下載索引與教材清單...";
+    }
+    showToast("⏳ 正在從雲端下載最新教材與進度...");
     DriveSync.setStatus("syncing");
     try {
       const full = await DriveSync.call("load_all");
       if (full && (full.index || full.books)) {
         await applyRestoredPayload(full.index, full.books, full.legacyChapters);
         DriveSync.setStatus("synced");
-        showToast("☁️ 已從 Google 雲端硬碟完整拉取最新進度！");
+        const bookCount = full.books ? Object.keys(full.books).length : 0;
+        if (diag) {
+          diag.style.background = "rgba(16, 185, 129, 0.1)";
+          diag.style.borderColor = "rgba(16, 185, 129, 0.35)";
+          diag.style.color = "var(--text)";
+          diag.innerHTML = `✅ 雲端下載完成！（共取得 ${bookCount} 本教材）`;
+        }
+        showToast("☁️ 已從 Google 雲端硬碟完整下載最新進度！");
       } else {
         DriveSync.setStatus("synced");
+        if (diag) {
+          diag.style.background = "rgba(16, 185, 129, 0.1)";
+          diag.style.borderColor = "rgba(16, 185, 129, 0.35)";
+          diag.style.color = "var(--text)";
+          diag.innerHTML = "✅ 雲端下載完成！（雲端尚無儲存的教材記錄）";
+        }
         showToast("⚠️ 雲端尚無儲存的教材記錄");
       }
     } catch (err) {
       DriveSync.setStatus("local");
-      showToast("❌ 拉取失敗：" + err.message);
+      const errMsg = (err && err.message) || String(err);
+      if (diag) {
+        diag.style.background = "var(--rose-soft)";
+        diag.style.borderColor = "rgba(249, 24, 128, 0.35)";
+        diag.style.color = "var(--text)";
+        diag.innerHTML = "❌ 下載失敗：" + escapeHtml(errMsg);
+      }
+      showToast("❌ 下載失敗：" + errMsg);
+    } finally {
+      drivePullInFlight = false;
     }
   }
 
-  function openLightbox(postId) {
+  function openLightbox(postId, imgGuide) {
     const posts = getPostsForCurrentBook();
     const p = posts.find(function (x) {
       return x.id === postId;
@@ -3599,6 +4033,34 @@
     if (cap)
       cap.textContent =
         p.imageCaption || "第 " + p.sourcePage + " 頁高畫質圖表 (1400px)";
+
+    const activeGuide = imgGuide || splitImgGuide(p.text).guide;
+    let guideEl = document.getElementById("lightbox-img-guide");
+    if (!guideEl) {
+      const modal = document.getElementById("lightbox-modal");
+      if (modal) {
+        guideEl = document.createElement("div");
+        guideEl.id = "lightbox-img-guide";
+        guideEl.style.cssText =
+          "background:rgba(15,23,42,0.95); color:#fff; padding:10px 14px; font-size:13px; line-height:1.5; white-space:pre-wrap; max-height:160px; overflow-y:auto; border-top:1px solid rgba(255,255,255,0.15); flex-shrink:0;";
+        const bottom = modal.querySelector(".lightbox-bottom");
+        if (bottom) {
+          modal.insertBefore(guideEl, bottom);
+        } else {
+          modal.appendChild(guideEl);
+        }
+      }
+    }
+    if (guideEl) {
+      if (activeGuide) {
+        guideEl.textContent = activeGuide;
+        guideEl.style.display = "block";
+      } else {
+        guideEl.textContent = "";
+        guideEl.style.display = "none";
+      }
+    }
+
     setLightboxZoom(100);
     openModal("lightbox-modal");
   }
@@ -4075,8 +4537,8 @@
   }
 
   async function archiveHtmlToDrive() {
-    if (!DriveSync.cfg.connected || !DriveSync.cfg.url) {
-      showToast("⚠️ 請先連線 Google 雲端硬碟後再進行版本封存");
+    if (!isGDriveLoggedIn()) {
+      showToast("⚠️ 請先點擊「🔑 一鍵登入 Google 同步」");
       return;
     }
     showToast("⏳ 正在將當前版本 HTML 封存至雲端 Versions 資料夾...");
@@ -4435,9 +4897,37 @@
           "",
           "輸出要求（繁體中文 JSON）：",
           "1. 嚴禁照抄課本原文或寫成死板講義！請用口語、生活神比喻、反諷吐槽或趣味角色扮演（例如「厭世實驗室學長」「金針菇本菇」「限制酶剪刀手」「跑膠崩潰仔」）帶出核心原理與實驗步驟。",
-          "2. 幽默但考點 100% 精準：text 約 90~180 字，笑點歸笑點，專有名詞、試劑條件、反應機制與易錯陷阱一定要用 **粗體** 標清楚。",
+          "2. 每篇限講 1 個核心考點（可依章節內容拆成 4～6 篇），字數約 160～240 字，首次出現的英文專有名詞一律括號附白話中文。",
           "3. 可在 quote 欄位附上一則 20~50 字的同學或教授神吐槽引文（author、avatar、text），增加滑社群的互動笑點。",
           "4. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），題幹帶情境感、選項具誘答力、exp 寫出清楚解析。",
+          "5. 強制空行分三段（①一句話大白話結論 → ②因果邏輯與生活比喻，不可用梗蓋過原理 → ③若有附圖必單獨分段「🖼️ 這張原文怎麼看」，明確指出要看圖上哪個編號／段落／箭頭與對應重點）。",
+          (function () {
+            try {
+              var fbList = typeof getPostFeedbacks === "function" ? getPostFeedbacks() : [];
+              var tagCountMap = {};
+              fbList.forEach(function (fb) {
+                if (fb && Array.isArray(fb.tags)) {
+                  fb.tags.forEach(function (t) {
+                    var cleanT = String(t || "").replace(/^[^\w\u4e00-\u9fa5]+/, "").trim() || t;
+                    tagCountMap[cleanT] = (tagCountMap[cleanT] || 0) + 1;
+                  });
+                }
+              });
+              var topTags = Object.keys(tagCountMap).sort(function (a, b) {
+                return tagCountMap[b] - tagCountMap[a];
+              }).slice(0, 3);
+              if (topTags.length > 0) {
+                var tagMap = {
+                  "篇數太多": "合併次要細碎考點、精簡每章篇數"
+                };
+                var mapped = topTags.map(function (t) {
+                  return tagMap[t] || t;
+                });
+                return "回饋禁令（" + mapped.join("；") + "）";
+              }
+            } catch (e) {}
+            return "";
+          })(),
         ]
           .filter(Boolean)
           .join("\n\n");
@@ -4733,6 +5223,14 @@
       state.activeTab = ds.tab;
       syncTabActiveUI();
       renderFeed(true);
+      if (ds.tab === "chapters") {
+        setTimeout(function () {
+          const el = document.querySelector(".book-card.active-book");
+          if (el) {
+            el.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        }, 80);
+      }
     } else if (action === "select-ch") {
       state.selectedChapterIdx = parseInt(ds.ch, 10);
       renderChapterBar();
@@ -4810,12 +5308,27 @@
       showToast(
         state.retweets[pid] ? "🔁 已加入複習精熟清單" : "已取消複習標記",
       );
-    } else if (action === "bm") {
-      const pid = ds.id;
-      state.bookmarks[pid] = !state.bookmarks[pid];
-      persistIndexOnly();
-      renderFeed(false);
-      showToast(state.bookmarks[pid] ? "🔖 已加入個人書籤" : "已移除書籤");
+    } else if (action === "bookmark" || action === "bm") {
+      const pid = ds && ds.id;
+      if (!pid) return;
+      if (!state.bookmarks || typeof state.bookmarks !== "object") state.bookmarks = {};
+      if (!state.retweets || typeof state.retweets !== "object") state.retweets = {};
+      if (!state.likes || typeof state.likes !== "object") state.likes = {};
+      const newVal = !state.bookmarks[pid];
+      state.bookmarks[pid] = newVal;
+      state.retweets[pid] = newVal;
+      state.likes[pid] = newVal;
+
+      if (btn) {
+        btn.textContent = newVal ? "🔖 已收藏複習" : "🔖 收藏複習";
+        btn.classList.toggle("bookmarked", newVal);
+      }
+
+      if (typeof persistIndexOnly === "function") persistIndexOnly();
+      if (typeof renderFeed === "function") renderFeed(false);
+      if (typeof showToast === "function") {
+        showToast(newVal ? "🔖 已收藏複習" : "已取消收藏複習");
+      }
     } else if (action === "quiz") {
       openQuizModal(ds.id);
     } else if (action === "quiz-answer") {
@@ -4828,15 +5341,61 @@
     } else if (action === "reels-answer") {
       handleReelsAnswer(btn);
     } else if (action === "open-lightbox") {
-      openLightbox(ds.id);
+      openLightbox(ds.id, ds.imgGuide);
     } else if (action === "lb-zoom") {
       setLightboxZoom(parseInt(ds.zoom, 10));
     } else if (action === "lb-go-quiz") {
       closeModal("lightbox-modal");
       if (currentLightboxPostId) openQuizModal(currentLightboxPostId);
-    } else if (action === "toggle-thread") {
-      const th = document.getElementById("threads-" + ds.id);
-      if (th) th.classList.toggle("hidden");
+    } else if (action === "toggle-fb") {
+      const pid = ds && ds.id;
+      if (!pid) return;
+      const panel = document.getElementById("fb-panel-" + pid);
+      if (panel) {
+        panel.classList.toggle("hidden");
+      }
+    } else if (action === "toggle-fb-tag") {
+      const pid = ds.id;
+      const tag = ds.tag;
+      const panel = document.getElementById("fb-panel-" + pid);
+      if (panel) {
+        btn.classList.toggle("active");
+        const isAct = btn.classList.contains("active");
+        if (isAct) {
+          btn.style.borderColor = "var(--xblue)";
+          btn.style.background = "var(--xblue-soft)";
+          btn.style.color = "var(--xblue)";
+        } else {
+          btn.style.borderColor = "var(--border-strong)";
+          btn.style.background = "transparent";
+          btn.style.color = "var(--text-muted)";
+        }
+        const activeTagBtns = panel.querySelectorAll('[data-action="toggle-fb-tag"].active');
+        const tags = [];
+        activeTagBtns.forEach(function(b) {
+          tags.push(b.getAttribute("data-tag"));
+        });
+        const noteInput = panel.querySelector(".fb-note-input");
+        const note = noteInput ? noteInput.value.trim() : "";
+        const meta = findPostMeta(pid);
+        savePostFeedback(pid, tags, note, meta);
+        showToast("✅ 回饋標籤已更新");
+      }
+    } else if (action === "save-fb") {
+      const pid = ds.id;
+      const panel = document.getElementById("fb-panel-" + pid);
+      if (panel) {
+        const activeTagBtns = panel.querySelectorAll('[data-action="toggle-fb-tag"].active');
+        const tags = [];
+        activeTagBtns.forEach(function(b) {
+          tags.push(b.getAttribute("data-tag"));
+        });
+        const noteInput = panel.querySelector(".fb-note-input");
+        const note = noteInput ? noteInput.value.trim() : "";
+        const meta = findPostMeta(pid);
+        savePostFeedback(pid, tags, note, meta);
+        showToast("💾 備註與回饋已成功儲存！");
+      }
     } else if (action === "toggle-mute-toast") {
       const on = btn
         ? !!btn.checked
@@ -4877,8 +5436,8 @@
           if (el.type === "checkbox") el.checked = on;
         });
     } else if (action === "deep") {
+      if (btn && (btn.disabled || btn.dataset.loading === "1")) return;
       const pid = ds.id;
-      if (btn && btn.disabled) return;
       const posts = getPostsForCurrentBook();
       const p = posts.find(function (x) {
         return x.id === pid;
@@ -4887,10 +5446,23 @@
         showToast("⚠️ 找不到對應貼文資料，請重新整理後再試");
         return;
       }
+      if (p.threads && p.threads.length > 0) {
+        const th = document.getElementById("threads-" + pid);
+        if (th) {
+          th.classList.toggle("hidden");
+          const isHidden = th.classList.contains("hidden");
+          if (btn) {
+            btn.textContent = isHidden ? "📖 展開讀更細" : "🔼 收合讀更細";
+          }
+          return;
+        }
+      }
       const oldHtml = btn ? btn.innerHTML : "";
+      let success = false;
       if (btn) {
         btn.disabled = true;
-        btn.innerHTML = "⏳ 生成中…";
+        btn.dataset.loading = "1";
+        btn.innerHTML = "⏳ 生成中...";
       }
       try {
         await ensureChapter(p._bookId, p._chIdx);
@@ -5004,19 +5576,42 @@
         if (card) {
           card.outerHTML = createTweetHTML(p, p.id === pinnedPostId);
           const th = document.getElementById("threads-" + pid);
-          if (th) th.classList.remove("hidden");
+          if (th) {
+            th.classList.remove("hidden");
+            const newCard = document.querySelector('.tweet-card[data-post-id="' + pid + '"]');
+            if (newCard) {
+              const deepBtn = newCard.querySelector('[data-action="deep"]');
+              if (deepBtn) deepBtn.textContent = "🔼 收合讀更細";
+            }
+          }
         } else {
           const _sy = window.scrollY;
           renderFeed(true);
           const th = document.getElementById("threads-" + pid);
-          if (th) th.classList.remove("hidden");
+          if (th) {
+            th.classList.remove("hidden");
+            const newCard = document.querySelector('.tweet-card[data-post-id="' + pid + '"]');
+            if (newCard) {
+              const deepBtn = newCard.querySelector('[data-action="deep"]');
+              if (deepBtn) deepBtn.textContent = "🔼 收合讀更細";
+            }
+          }
           window.scrollTo(0, _sy);
         }
         showToast("✨ 已展開深度解析與類似考點！");
+        success = true;
+      } catch (err) {
+        console.error("Deep dive error:", err);
+        success = false;
       } finally {
         if (btn && btn.isConnected) {
           btn.disabled = false;
-          btn.innerHTML = oldHtml;
+          btn.dataset.loading = "";
+          if (success) {
+            btn.textContent = "🔼 收合讀更細";
+          } else {
+            btn.innerHTML = oldHtml;
+          }
         }
       }
     } else if (action === "lib-filter-folder") {
@@ -5055,7 +5650,20 @@
           : ds.chIdx !== undefined
             ? ds.chIdx
             : ds.index;
-      await generateChapterPosts(getCurrentBook(), parseInt(rawCh, 10), {
+      const book = getCurrentBook();
+      const chIdx = parseInt(rawCh, 10);
+      const ch = book && book.chapters ? book.chapters.find(function (c, idx) {
+        const cIdx = c.index !== undefined && c.index !== null ? c.index : (c.idx !== undefined && c.idx !== null ? c.idx : idx);
+        return cIdx === chIdx;
+      }) : null;
+      const cache = book ? chapterCache[chKey(book.id, chIdx)] : null;
+      const postCount = cache && Array.isArray(cache.posts) ? cache.posts.length : (ch ? (ch.postCount || 0) : 0);
+      if (postCount > 0) {
+        if (!confirm("本章已有貼文，確定要重新生成覆蓋嗎？")) {
+          return;
+        }
+      }
+      await generateChapterPosts(book, chIdx, {
         btn: btn,
       });
     } else if (action === "lib-gen") {
@@ -5510,7 +6118,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v10";
+    var APP_VER = "v15";
     if (typeof window.syncApiKeyPersistence !== "function") {
       var _mk = "";
       try {
@@ -5686,6 +6294,85 @@
       }
       document.body.removeChild(ta);
     }
+    window.copyFeedbackReport = function () {
+      try {
+        var list = typeof getPostFeedbacks === "function" ? getPostFeedbacks() : [];
+        var tagCounts = {};
+        var notesList = [];
+        list.forEach(function (item) {
+          if (item && Array.isArray(item.tags)) {
+            item.tags.forEach(function (tag) {
+              tagCounts[tag] = (tagCounts[tag] || 0) + 1;
+            });
+          }
+          if (item && (item.note || (item.tags && item.tags.length > 0))) {
+            notesList.push(item);
+          }
+        });
+        var sortedTags = Object.keys(tagCounts).sort(function (a, b) {
+          return tagCounts[b] - tagCounts[a];
+        });
+
+        var lines = [];
+        lines.push("=== X-STUDY POST FEEDBACKS REPORT ===");
+        lines.push("Time: " + new Date().toISOString());
+        lines.push("Total Feedbacks: " + list.length);
+        lines.push("--- Tag Statistics ---");
+        if (sortedTags.length > 0) {
+          sortedTags.forEach(function (tag) {
+            lines.push("- " + tag + ": " + tagCounts[tag] + " times");
+          });
+        } else {
+          lines.push("No tags recorded.");
+        }
+        lines.push("--- Recent Feedbacks & Notes ---");
+        notesList.sort(function (a, b) {
+          return (b.time || 0) - (a.time || 0);
+        });
+        var recent = notesList.slice(0, 20);
+        if (recent.length > 0) {
+          recent.forEach(function (r, idx) {
+            var timeStr = r.time ? new Date(r.time).toLocaleString() : "";
+            var tagsStr = r.tags && r.tags.length ? r.tags.join(", ") : "none";
+            var snippetStr = r.snippet ? r.snippet.trim() : "(no snippet)";
+            var noteStr = r.note ? r.note.trim() : "";
+            lines.push("[" + (idx + 1) + "] " + timeStr + " | Tags: [" + tagsStr + "]");
+            lines.push("    Snippet: " + snippetStr);
+            if (noteStr) {
+              lines.push("    Note: " + noteStr);
+            }
+          });
+        } else {
+          lines.push("No recent notes or tagged feedbacks.");
+        }
+
+        var reportText = lines.join("\n");
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(reportText).then(function () {
+            if (typeof showToast === "function") showToast("📊 已複製回饋統計");
+          }).catch(function () {
+            _fallbackCopyFeedbackReport(reportText);
+          });
+        } else {
+          _fallbackCopyFeedbackReport(reportText);
+        }
+      } catch (e) {
+        if (typeof showToast === "function") showToast("❌ 複製回饋統計失敗");
+      }
+    };
+    function _fallbackCopyFeedbackReport(text) {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        if (typeof showToast === "function") showToast("📊 已複製回饋統計");
+      } catch (e) {
+        if (typeof showToast === "function") showToast("❌ 複製回饋統計失敗");
+      }
+      document.body.removeChild(ta);
+    }
     function syncVerBadge() {
       var show = localStorage.getItem("xstudy_show_version") !== "0";
       var b = document.getElementById("xstudy-ver-badge");
@@ -5744,11 +6431,28 @@
         });
         h.parentElement.appendChild(btnCopy);
       }
+      if (!document.getElementById("btn-copy-fb-report")) {
+        var btnFbCopy = document.createElement("button");
+        btnFbCopy.id = "btn-copy-fb-report";
+        btnFbCopy.type = "button";
+        btnFbCopy.className = "btn btn-secondary";
+        btnFbCopy.style.cssText = "width:100%;margin-top:8px;padding:8px;font-size:12.5px;font-weight:700;cursor:pointer;";
+        btnFbCopy.textContent = "📊 複製回饋統計";
+        btnFbCopy.addEventListener("click", function () {
+          if (typeof window.copyFeedbackReport === "function") {
+            window.copyFeedbackReport();
+          }
+        });
+        h.parentElement.appendChild(btnFbCopy);
+      }
     }
     function injectRewriteBtns() {
       var m = document.getElementById("library-modal");
       if (!m) return;
       window._libRewriteState = window._libRewriteState || {};
+      m.querySelectorAll('[data-action="lib-gen"]').forEach(function (genBtn) {
+        genBtn.style.display = "none";
+      });
       m.querySelectorAll('[data-action="open-delete-book"]').forEach(
         function (del) {
           var p = del.parentElement;
@@ -5767,7 +6471,7 @@
           if (st && st.running) {
             rb.textContent = st.label || "⏳ 執行中...";
           } else {
-            rb.textContent = "🔄 AI重寫";
+            rb.textContent = "✨ 批次生成(5章)";
           }
           p.insertBefore(rb, del);
         },
@@ -5838,7 +6542,7 @@
         }),
       );
 
-      var old = "🔄 AI重寫";
+      var old = "✨ 批次生成(5章)";
       var st = {
         running: true,
         stop: false,
@@ -5853,8 +6557,7 @@
       window._lastApiErr = "";
       var done = 0;
       try {
-        var idxs = [];
-        var unrewritten = [];
+        var unGenerated = [];
         for (var i = 0; i < b.chapters.length; i++) {
           if (st.stop) break;
           var ch = b.chapters[i];
@@ -5864,11 +6567,6 @@
               : ch.idx !== undefined && ch.idx !== null
                 ? ch.idx
                 : i;
-          var numIdx = Number(cIdx);
-          if (rewrittenSet.has(numIdx)) {
-            idxs.push(cIdx);
-            continue;
-          }
           await ensureChapter(b.id, cIdx);
           var cd = chapterCache[chKey(b.id, cIdx)];
           if (
@@ -5876,18 +6574,49 @@
             isTocChapter(ch.title, cd && cd.rawText)
           )
             continue;
-          idxs.push(cIdx);
-          unrewritten.push(cIdx);
+          var hasPosts = cd && cd.posts && cd.posts.length > 0;
+          if (!hasPosts) {
+            unGenerated.push(cIdx);
+          }
         }
 
         if (st.stop) return;
 
-        if (unrewritten.length === 0) {
-          showToast("✅ 「" + (b.title || "此書") + "」所有章節皆已重寫完成！");
-          return;
+        var toRun = [];
+        if (unGenerated.length > 0) {
+          toRun = unGenerated.slice(0, 5);
+        } else {
+          if (!confirm("本書各章皆已生成，要強制重寫下一批 5 章嗎？")) {
+            return;
+          }
+          var unrewritten = [];
+          for (var i = 0; i < b.chapters.length; i++) {
+            if (st.stop) break;
+            var ch = b.chapters[i];
+            var cIdx =
+              ch.index !== undefined && ch.index !== null
+                ? ch.index
+                : ch.idx !== undefined && ch.idx !== null
+                  ? ch.idx
+                  : i;
+            var numIdx = Number(cIdx);
+            if (rewrittenSet.has(numIdx)) continue;
+            var cd = chapterCache[chKey(b.id, cIdx)];
+            if (
+              typeof isTocChapter === "function" &&
+              isTocChapter(ch.title, cd && cd.rawText)
+            )
+              continue;
+            unrewritten.push(cIdx);
+          }
+          if (st.stop) return;
+          if (unrewritten.length === 0) {
+            showToast("✅ 「" + (b.title || "此書") + "」所有章節皆已重寫完成！");
+            return;
+          }
+          toRun = unrewritten.slice(0, 5);
         }
 
-        var toRun = unrewritten.slice(0, 5);
         for (var j = 0; j < toRun.length; j++) {
           if (st.stop) break;
           var curLabel = "⏹ 停止 (" + (j + 1) + "/" + toRun.length + ")";
@@ -5925,7 +6654,7 @@
         }
         if (done > 0) {
           showToast(
-            "✅ 已用幽默推文風格重寫「" + b.title + "」共 " + done + " 章！",
+            "✅ 已處理「" + b.title + "」共 " + done + " 章！",
           );
         } else if (!st.stop && !window._lastApiErr) {
           showToast("⚠️ AI 重寫未能成功生成內容，請確認章節內容或 API 設定");
@@ -5947,4 +6676,162 @@
       }
     });
   })();
+
+  function getPostFeedbacks() {
+    try {
+      return JSON.parse(localStorage.getItem("xstudy_post_feedbacks") || "[]");
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function findPostMeta(postId) {
+    const posts = getPostsForCurrentBook();
+    let p = posts.find(function (x) {
+      return x.id === postId;
+    });
+    if (p) return p;
+    if (state && Array.isArray(state.books)) {
+      for (let i = 0; i < state.books.length; i++) {
+        const b = state.books[i];
+        if (!b || !b.chapters) continue;
+        for (let j = 0; j < b.chapters.length; j++) {
+          const chIdx =
+            b.chapters[j].index !== undefined ? b.chapters[j].index : j;
+          const data = chapterCache[chKey(b.id, chIdx)];
+          if (data && Array.isArray(data.posts)) {
+            let found = data.posts.find(function (x) {
+              return x.id === postId;
+            });
+            if (found) {
+              return Object.assign({}, found, { _bookId: b.id, _chIdx: chIdx });
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function savePostFeedback(postId, tags, note, postMeta) {
+    let list = getPostFeedbacks();
+    let idx = list.findIndex(function (item) {
+      return item && item.postId === postId;
+    });
+    let existing = idx >= 0 ? list[idx] : null;
+
+    let bookId =
+      (postMeta && postMeta._bookId) ||
+      (existing && existing.bookId) ||
+      "";
+    let ch =
+      (postMeta && (postMeta.chapter || postMeta.ch)) ||
+      (existing && existing.ch) ||
+      "";
+    let snippet =
+      (postMeta && postMeta.text)
+        ? postMeta.text.slice(0, 100)
+        : (existing && existing.snippet) || "";
+
+    let record = {
+      postId: postId,
+      bookId: bookId,
+      ch: ch,
+      tags: tags || [],
+      note: note !== undefined ? note : existing ? existing.note : "",
+      snippet: snippet,
+      time: Date.now(),
+    };
+
+    if (idx >= 0) {
+      list[idx] = record;
+    } else {
+      list.push(record);
+    }
+    try {
+      localStorage.setItem("xstudy_post_feedbacks", JSON.stringify(list));
+    } catch (e) {}
+
+    const card =
+      document.querySelector('.tweet-card[data-post-id="' + postId + '"]') ||
+      (document.querySelector('[data-id="' + postId + '"]')
+        ? document.querySelector('[data-id="' + postId + '"]').closest(".tweet-card")
+        : null);
+    if (card) {
+      const fbBtn = card.querySelector('[data-action="toggle-fb"]');
+      if (fbBtn) {
+        const hasTags = record.tags.length > 0 || (record.note && record.note.trim().length > 0);
+        if (hasTags) {
+          fbBtn.textContent = "🚩 已回饋";
+          fbBtn.style.color = "var(--amber, #f59e0b)";
+          fbBtn.style.background = "var(--amber-soft, rgba(245,158,11,0.14))";
+        } else {
+          fbBtn.textContent = "🚩 回饋";
+          fbBtn.style.color = "";
+          fbBtn.style.background = "";
+        }
+      }
+    }
+  }
+
+  function getFeedbackPanelHTML(post) {
+    let feedbacks = getPostFeedbacks();
+    let existing = feedbacks.find(function (f) {
+      return f && f.postId === post.id;
+    });
+    let fbTags = existing && Array.isArray(existing.tags) ? existing.tags : [];
+    let fbNote = existing && existing.note ? existing.note : "";
+    const allTags = [
+      "😵 看不懂",
+      "♻️ 冗餘重複",
+      "🔍 切太細",
+      "🧱 切太粗",
+      "🖼️ 缺看圖指引",
+      "📚 篇數太多",
+    ];
+
+    return [
+      '    <div class="fb-panel hidden" id="fb-panel-' +
+        escapeHtml(post.id) +
+        '" style="margin-top:8px; padding:10px 12px; background:var(--surface-2); border-radius:10px; font-size:12.5px; border:1px solid var(--border);">',
+      '      <div style="font-weight:700; margin-bottom:6px; color:var(--text); display:flex; align-items:center; justify-content:space-between;">',
+      '        <span>🚩 貼文品質回饋（可複選）</span>',
+      "      </div>",
+      '      <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px;">',
+      allTags
+        .map(function (t) {
+          const isSelected = fbTags.indexOf(t) !== -1;
+          return (
+            '<button type="button" class="fb-tag-btn ' +
+            (isSelected ? "active" : "") +
+            '" data-action="toggle-fb-tag" data-id="' +
+            escapeHtml(post.id) +
+            '" data-tag="' +
+            escapeHtml(t) +
+            '" style="padding:5px 9px; border-radius:6px; border:1px solid ' +
+            (isSelected ? "var(--xblue)" : "var(--border-strong)") +
+            "; background:" +
+            (isSelected ? "var(--xblue-soft)" : "transparent") +
+            "; color:" +
+            (isSelected ? "var(--xblue)" : "var(--text-muted)") +
+            '; font-weight:700; cursor:pointer; font-size:12px;">' +
+            escapeHtml(t) +
+            "</button>"
+          );
+        })
+        .join(""),
+      "      </div>",
+      '      <div style="display:flex; gap:6px; align-items:center;">',
+      '        <input type="text" class="fb-note-input" data-id="' +
+        escapeHtml(post.id) +
+        '" placeholder="選填補充備註（如：哪裡看不懂或建議怎麼改）..." value="' +
+        escapeHtml(fbNote) +
+        '" style="flex:1; padding:6px 10px; border-radius:6px; border:1px solid var(--border-strong); background:var(--surface); color:var(--text); font-size:12px;" />',
+      '        <button type="button" class="act-btn" data-action="save-fb" data-id="' +
+        escapeHtml(post.id) +
+        '" style="background:var(--xblue); color:#fff; padding:6px 12px; font-weight:700; border-radius:6px; cursor:pointer; white-space:nowrap;">💾 存備註</button>',
+      "      </div>",
+      "    </div>",
+    ].join("");
+  }
 })();
