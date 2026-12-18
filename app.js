@@ -4093,7 +4093,15 @@
     const img = document.getElementById("lb-img");
     if (img) {
       img.src = imgUrl;
-      img.style.transform = "scale(1)";
+      img.style.width = "100%";
+      img.style.transform = "";
+    }
+    const stage = document.querySelector(".lightbox-stage");
+    if (stage) {
+      stage.scrollTop = 0;
+      stage.scrollLeft = 0;
+      stage.style.alignItems = "center";
+      stage.style.justifyContent = "center";
     }
     const badge = document.getElementById("lb-page-badge");
     if (badge) badge.textContent = "📄 原文 P." + (p.sourcePage || 1);
@@ -4104,20 +4112,14 @@
 
     const activeGuide = imgGuide || splitImgGuide(p.text).guide;
     let guideEl = document.getElementById("lightbox-img-guide");
-    if (!guideEl) {
-      const modal = document.getElementById("lightbox-modal");
-      if (modal) {
-        guideEl = document.createElement("div");
-        guideEl.id = "lightbox-img-guide";
-        guideEl.style.cssText =
-          "background:rgba(15,23,42,0.95); color:#fff; padding:10px 14px; font-size:13px; line-height:1.5; white-space:pre-wrap; max-height:160px; overflow-y:auto; border-top:1px solid rgba(255,255,255,0.15); flex-shrink:0;";
-        const bottom = modal.querySelector(".lightbox-bottom");
-        if (bottom) {
-          modal.insertBefore(guideEl, bottom);
-        } else {
-          modal.appendChild(guideEl);
-        }
-      }
+    if (!guideEl && stage) {
+      guideEl = document.createElement("div");
+      guideEl.id = "lightbox-img-guide";
+      guideEl.style.cssText =
+        "background:rgba(15,23,42,0.95); color:#fff; padding:12px 14px; font-size:13px; line-height:1.5; white-space:pre-wrap; width:100%; box-sizing:border-box; margin-top:16px; border-radius:8px; border:1px solid rgba(255,255,255,0.15); flex-shrink:0;";
+      stage.appendChild(guideEl);
+    } else if (guideEl && stage && guideEl.parentNode !== stage) {
+      stage.appendChild(guideEl);
     }
     if (guideEl) {
       if (activeGuide) {
@@ -4135,10 +4137,22 @@
 
   function setLightboxZoom(zoom) {
     const img = document.getElementById("lb-img");
-    if (!img) return;
-    const factor = zoom / 100;
-    img.style.transform = "scale(" + factor + ")";
-    img.style.transformOrigin = "center center";
+    const stage = document.querySelector(".lightbox-stage");
+    if (stage) {
+      stage.scrollTop = 0;
+      stage.scrollLeft = 0;
+      if (zoom > 100) {
+        stage.style.alignItems = "flex-start";
+        stage.style.justifyContent = "flex-start";
+      } else {
+        stage.style.alignItems = "center";
+        stage.style.justifyContent = "center";
+      }
+    }
+    if (img) {
+      img.style.width = zoom + "%";
+      img.style.transform = "";
+    }
     document.querySelectorAll("[data-action='lb-zoom']").forEach(function (b) {
       const match = b.dataset.zoom === String(zoom);
       b.style.borderColor = match ? "var(--xblue)" : "rgba(255,255,255,0.2)";
@@ -6233,7 +6247,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v28";
+    var APP_VER = "v30";
     if (typeof window.syncApiKeyPersistence !== "function") {
       var _mk = "";
       try {
