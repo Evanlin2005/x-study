@@ -1174,17 +1174,22 @@
       background: #0f1419;
       color: #ffffff;
       padding: 10px 16px;
-      border-radius: 999px;
+      border-radius: 14px;
       font-size: 13px;
       font-weight: 700;
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-      text-align: center;
+      text-align: left;
+      max-width: min(90vw, 380px);
+      max-height: 160px;
+      overflow-y: auto;
+      word-break: break-word;
+      line-height: 1.45;
     }
     html.dark .toast-item { background: #eff3f4; color: #0f1419; }
   
 /*__UI_PATCH_1__*/
 .toast-wrap{top:10px!important;bottom:auto!important;width:auto!important;max-width:min(90vw,340px)!important;pointer-events:none!important;}
-.toast-item{font-size:12px!important;padding:6px 12px!important;border-radius:999px!important;opacity:.92!important;}
+.toast-item{font-size:12px!important;padding:6px 12px!important;border-radius:14px!important;opacity:.92!important;}
 #library-modal .modal-box{display:flex!important;flex-direction:column!important;max-height:90vh!important;overflow:hidden!important;}
 #library-modal .modal-header{flex-shrink:0!important;}
 #library-modal .modal-body{display:block!important;flex:1 1 auto!important;overflow-y:auto!important;min-height:0!important;padding:14px 16px 24px!important;}
