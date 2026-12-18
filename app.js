@@ -4111,28 +4111,34 @@
         p.imageCaption || "第 " + p.sourcePage + " 頁高畫質圖表 (1400px)";
 
     const activeGuide = imgGuide || splitImgGuide(p.text).guide;
-    let guideEl = document.getElementById("lightbox-img-guide");
-    if (!guideEl && stage) {
-      guideEl = document.createElement("div");
-      guideEl.id = "lightbox-img-guide";
-      guideEl.style.cssText =
-        "background:rgba(15,23,42,0.95); color:#fff; padding:12px 14px; font-size:13px; line-height:1.5; white-space:pre-wrap; width:100%; box-sizing:border-box; margin-top:16px; border-radius:8px; border:1px solid rgba(255,255,255,0.15); flex-shrink:0;";
-      stage.appendChild(guideEl);
-    } else if (guideEl && stage && guideEl.parentNode !== stage) {
-      stage.appendChild(guideEl);
-    }
-    if (guideEl) {
+    const guidePanel = document.getElementById("lightbox-guide-panel");
+    const guideEl = document.getElementById("lightbox-img-guide");
+    const toggleBtn = document.getElementById("lb-guide-toggle-btn");
+    if (guidePanel && guideEl) {
       if (activeGuide) {
         guideEl.textContent = activeGuide;
         guideEl.style.display = "block";
+        guidePanel.style.display = "block";
+        if (toggleBtn) toggleBtn.textContent = "▾ 收合圖說";
       } else {
         guideEl.textContent = "";
-        guideEl.style.display = "none";
+        guidePanel.style.display = "none";
       }
     }
 
     setLightboxZoom(100);
     openModal("lightbox-modal");
+  }
+
+  function toggleLightboxGuide() {
+    const guideEl = document.getElementById("lightbox-img-guide");
+    const toggleBtn = document.getElementById("lb-guide-toggle-btn");
+    if (!guideEl) return;
+    const isHidden = guideEl.style.display === "none";
+    guideEl.style.display = isHidden ? "block" : "none";
+    if (toggleBtn) {
+      toggleBtn.textContent = isHidden ? "▾ 收合圖說" : "▴ 展開圖說";
+    }
   }
 
   function setLightboxZoom(zoom) {
@@ -5434,6 +5440,8 @@
       openLightbox(ds.id, ds.imgGuide);
     } else if (action === "lb-zoom") {
       setLightboxZoom(parseInt(ds.zoom, 10));
+    } else if (action === "toggle-lightbox-guide") {
+      toggleLightboxGuide();
     } else if (action === "lb-go-quiz") {
       closeModal("lightbox-modal");
       if (currentLightboxPostId) openQuizModal(currentLightboxPostId);
@@ -6247,7 +6255,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v30";
+    var APP_VER = "v31";
     if (typeof window.syncApiKeyPersistence !== "function") {
       var _mk = "";
       try {

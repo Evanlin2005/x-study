@@ -140,6 +140,13 @@
     <div class="lightbox-stage">
       <img id="lb-img" class="lightbox-img" alt="原文高畫質圖表預覽" />
     </div>
+    <div id="lightbox-guide-panel" class="lightbox-guide-panel" style="display:none;">
+      <div style="display:flex; align-items:center; justify-content:space-between; padding:8px 14px; background:rgba(255,255,255,0.06); border-bottom:1px solid rgba(255,255,255,0.08); font-size:12px; font-weight:700;">
+        <span>🖼️ 這張原文怎麼看</span>
+        <button class="btn btn-ghost" style="padding:2px 6px; font-size:11px; min-height:auto; color:var(--xblue); background:transparent; border:none;" data-action="toggle-lightbox-guide" type="button" id="lb-guide-toggle-btn">▾ 收合圖說</button>
+      </div>
+      <div id="lightbox-img-guide" style="padding:10px 14px; font-size:13px; line-height:1.5; white-space:pre-wrap;"></div>
+    </div>
     <div class="lightbox-bottom">
       <div style="display:flex; gap:6px;">
         <button class="btn btn-ghost" style="min-height:34px; padding:5px 10px; font-size:12px; background:rgba(255,255,255,0.12); color:#fff; border-color:rgba(255,255,255,0.2);" data-action="lb-zoom" data-zoom="100" type="button">100%</button>
@@ -676,6 +683,6 @@
       });
     }
   </script>
-  <script src="app.js?v=30"></script>
+  <script src="app.js?v=31"></script>
 </body>
 </html>
