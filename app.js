@@ -4892,7 +4892,7 @@
         stage._clickBound = true;
       }
 
-      if (!stage._gestureBound && img) {
+      if (!stage._v117Bound && img) {
         let lastTapTime = 0;
         let lastTapX = 0;
         let lastTapY = 0;
@@ -8711,7 +8711,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v116";
+    var APP_VER = "v117";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
