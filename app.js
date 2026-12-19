@@ -4870,118 +4870,246 @@
     }
 
     const img = document.getElementById("lb-img");
+    const stage = document.querySelector(".lightbox-stage");
+
+    if (stage) {
+      stage._lb = { scale: 1, tx: 0, ty: 0 };
+    }
+
     if (img) {
       img.src = imgUrl;
       img.style.width = "100%";
-      img.style.transform = "";
+      img.style.transition = "none";
+      img.style.transform = "translate3d(0px, 0px, 0) scale(1)";
       img.style.opacity = "1";
-      img.style.transition = "";
     }
-    const stage = document.querySelector(".lightbox-stage");
+
     if (stage) {
       stage.scrollTop = 0;
       stage.scrollLeft = 0;
       stage.style.alignItems = "center";
       stage.style.justifyContent = "center";
-      if (!stage._clickBound) {
-        stage.addEventListener("click", function (e) {
-          if (e.target === stage) {
-            closeModal("lightbox-modal");
-          }
-        });
-        stage._clickBound = true;
-      }
 
-      if (!stage._v117Bound && img) {
+      if (!stage._v118Bound && img) {
         let lastTapTime = 0;
         let lastTapX = 0;
         let lastTapY = 0;
         let downX = 0;
         let downY = 0;
-
-        img.addEventListener("pointerdown", function (e) {
-          downX = e.clientX;
-          downY = e.clientY;
-        });
-
-        img.addEventListener("pointerup", function (e) {
-          if (Math.abs(e.clientX - downX) < 12 && Math.abs(e.clientY - downY) < 12) {
-            const now = Date.now();
-            const dt = now - lastTapTime;
-            const dist = Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY);
-            if (dt >= 40 && dt <= 320 && dist < 36) {
-              e.preventDefault();
-              lastTapTime = 0;
-              closeModal("lightbox-modal");
-              return;
-            }
-            lastTapTime = now;
-            lastTapX = e.clientX;
-            lastTapY = e.clientY;
-          }
-        });
-
+        let downTime = 0;
         let startX = 0;
         let startY = 0;
-        let startTime = 0;
-        let isTracking = false;
+        let startTx = 0;
+        let startTy = 0;
+        let startDist = 0;
+        let startScale = 1;
+        let startMidX = 0;
+        let startMidY = 0;
+        let moved = false;
+        let isSwipingClose = false;
+        let lastDx = 0;
+        let lastTouchEndTime = 0;
+        let mode = "none";
+
+        function clampPan() {
+          const maxX = Math.max(0, (img.offsetWidth * stage._lb.scale - stage.clientWidth) / 2);
+          const maxY = Math.max(0, (img.offsetHeight * stage._lb.scale - stage.clientHeight) / 2);
+          stage._lb.tx = Math.max(-maxX, Math.min(maxX, stage._lb.tx));
+          stage._lb.ty = Math.max(-maxY, Math.min(maxY, stage._lb.ty));
+        }
+
+        function applyImgTransform(animate) {
+          img.style.transition = animate ? "transform 0.2s ease, opacity 0.2s ease" : "none";
+          img.style.transform = "translate3d(" + stage._lb.tx + "px, " + stage._lb.ty + "px, 0) scale(" + stage._lb.scale + ")";
+        }
 
         stage.addEventListener("touchstart", function (e) {
-          if (e.touches.length > 1) {
-            isTracking = false;
-            return;
+          if (e.touches.length >= 2) {
+            mode = "pinch";
+            const t1 = e.touches[0];
+            const t2 = e.touches[1];
+            startDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
+            startScale = stage._lb.scale;
+            startTx = stage._lb.tx;
+            startTy = stage._lb.ty;
+            startMidX = (t1.clientX + t2.clientX) / 2;
+            startMidY = (t1.clientY + t2.clientY) / 2;
+            lastTapTime = 0;
+            isSwipingClose = false;
+          } else if (e.touches.length === 1) {
+            const t = e.touches[0];
+            downX = t.clientX;
+            downY = t.clientY;
+            downTime = Date.now();
+            startTx = stage._lb.tx;
+            startTy = stage._lb.ty;
+            moved = false;
+            isSwipingClose = false;
+            lastDx = 0;
+            mode = stage._lb.scale > 1.02 ? "pan" : "swipe";
           }
-          const t = e.touches[0];
-          startX = t.clientX;
-          startY = t.clientY;
-          startTime = Date.now();
-          const isUnzoomed = (!window.visualViewport || window.visualViewport.scale <= 1.05) && (stage.scrollWidth <= stage.clientWidth + 6);
-          isTracking = isUnzoomed;
-        }, { passive: true });
+        }, { passive: false });
 
         stage.addEventListener("touchmove", function (e) {
-          if (!isTracking || e.touches.length > 1) return;
-          const t = e.touches[0];
-          const dx = t.clientX - startX;
-          const dy = t.clientY - startY;
-          if (Math.abs(dx) > Math.abs(dy) * 1.35 && Math.abs(dx) > 18) {
-            img.style.transition = "none";
-            img.style.transform = "translateX(" + dx + "px)";
-            const absDx = Math.abs(dx);
-            const op = Math.max(0.3, 1 - (absDx / (window.innerWidth || 400)) * 0.7);
-            img.style.opacity = op;
+          e.preventDefault();
+          if (e.touches.length >= 2) {
+            if (mode !== "pinch") {
+              mode = "pinch";
+              const t1 = e.touches[0];
+              const t2 = e.touches[1];
+              startDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
+              startScale = stage._lb.scale;
+              startTx = stage._lb.tx;
+              startTy = stage._lb.ty;
+              startMidX = (t1.clientX + t2.clientX) / 2;
+              startMidY = (t1.clientY + t2.clientY) / 2;
+            } else {
+              const t1 = e.touches[0];
+              const t2 = e.touches[1];
+              const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+              const midX = (t1.clientX + t2.clientX) / 2;
+              const midY = (t1.clientY + t2.clientY) / 2;
+              stage._lb.scale = Math.max(1, Math.min(4.5, startScale * (dist / startDist)));
+              if (stage._lb.scale <= 1.02) {
+                stage._lb.scale = 1;
+                stage._lb.tx = 0;
+                stage._lb.ty = 0;
+              } else {
+                stage._lb.tx = startTx + (midX - startMidX);
+                stage._lb.ty = startTy + (midY - startMidY);
+                clampPan();
+              }
+              applyImgTransform(false);
+            }
+          } else if (e.touches.length === 1 && mode !== "pinch") {
+            const t = e.touches[0];
+            const dx = t.clientX - downX;
+            const dy = t.clientY - downY;
+            lastDx = dx;
+            if (Math.hypot(dx, dy) > 10) {
+              moved = true;
+            }
+            if (mode === "pan") {
+              stage._lb.tx = startTx + dx;
+              stage._lb.ty = startTy + dy;
+              clampPan();
+              applyImgTransform(false);
+            } else if (mode === "swipe") {
+              if (Math.abs(dx) > Math.abs(dy) * 1.25 && Math.abs(dx) > 14) {
+                isSwipingClose = true;
+              }
+              if (isSwipingClose) {
+                img.style.transition = "none";
+                img.style.transform = "translate3d(" + dx + "px, 0px, 0) scale(1)";
+                const absDx = Math.abs(dx);
+                const op = Math.max(0.3, 1 - (absDx / (stage.clientWidth || 400)) * 0.7);
+                img.style.opacity = op;
+              }
+            }
           }
-        }, { passive: true });
+        }, { passive: false });
 
         stage.addEventListener("touchend", function (e) {
-          if (!isTracking) return;
-          isTracking = false;
-          const t = e.changedTouches[0];
-          const dx = t.clientX - startX;
-          const dy = t.clientY - startY;
-          const dt = Date.now() - startTime;
-          const absDx = Math.abs(dx);
-
-          if (absDx > Math.abs(dy) * 1.35 && (absDx >= 115 || (absDx >= 65 && absDx / Math.max(dt, 1) >= 0.55))) {
-            const dir = dx > 0 ? 1 : -1;
-            img.style.transition = "transform 0.18s ease, opacity 0.18s ease";
-            img.style.transform = "translateX(" + (dir * (window.innerWidth || 400)) + "px)";
-            img.style.opacity = "0";
-            setTimeout(function () {
-              closeModal("lightbox-modal");
-              img.style.transform = "";
-              img.style.opacity = "1";
-              img.style.transition = "";
-            }, 180);
-          } else {
-            img.style.transition = "transform 0.2s ease, opacity 0.2s ease";
-            img.style.transform = "";
-            img.style.opacity = "1";
+          lastTouchEndTime = Date.now();
+          if (e.touches.length > 0) {
+            mode = "none";
+            return;
           }
-        }, { passive: true });
+          if (mode === "pinch") {
+            if (stage._lb.scale < 1.06) {
+              stage._lb.scale = 1;
+              stage._lb.tx = 0;
+              stage._lb.ty = 0;
+              applyImgTransform(true);
+            }
+          } else if (isSwipingClose) {
+            const dt = Math.max(Date.now() - downTime, 1);
+            if (Math.abs(lastDx) >= 110 || (Math.abs(lastDx) >= 58 && Math.abs(lastDx) / dt >= 0.48)) {
+              const dir = lastDx > 0 ? 1 : -1;
+              img.style.transition = "transform 0.18s ease, opacity 0.18s ease";
+              img.style.transform = "translate3d(" + (dir * (stage.clientWidth || 400)) + "px, 0px, 0) scale(1)";
+              img.style.opacity = "0";
+              setTimeout(function () {
+                closeModal("lightbox-modal");
+                stage._lb = { scale: 1, tx: 0, ty: 0 };
+                img.style.transform = "";
+                img.style.opacity = "1";
+                img.style.transition = "";
+              }, 180);
+            } else {
+              applyImgTransform(true);
+              img.style.opacity = "1";
+            }
+          } else if (!moved && mode !== "none") {
+            if (e.target === stage) {
+              closeModal("lightbox-modal");
+            } else {
+              const t = e.changedTouches[0] || e.touches[0];
+              const cx = t ? t.clientX : downX;
+              const cy = t ? t.clientY : downY;
+              const now = Date.now();
+              const dt = now - lastTapTime;
+              const dist = Math.hypot(cx - lastTapX, cy - lastTapY);
+              if (dt >= 40 && dt <= 380 && dist < 48) {
+                e.preventDefault();
+                lastTapTime = 0;
+                closeModal("lightbox-modal");
+              } else {
+                lastTapTime = now;
+                lastTapX = cx;
+                lastTapY = cy;
+              }
+            }
+          }
+          mode = "none";
+        }, { passive: false });
 
-        stage._gestureBound = true;
+        stage.addEventListener("touchcancel", function (e) {
+          lastTouchEndTime = Date.now();
+          mode = "none";
+          applyImgTransform(true);
+          img.style.opacity = "1";
+        }, { passive: false });
+
+        stage.addEventListener("wheel", function (e) {
+          e.preventDefault();
+          const factor = e.ctrlKey ? (1 - e.deltaY * 0.01) : (e.deltaY < 0 ? 1.15 : 0.88);
+          const oldScale = stage._lb.scale;
+          let newScale = Math.max(1, Math.min(4.5, oldScale * factor));
+          if (newScale <= 1.02) {
+            newScale = 1;
+            stage._lb.tx = 0;
+            stage._lb.ty = 0;
+          } else {
+            stage._lb.scale = newScale;
+            clampPan();
+          }
+          stage._lb.scale = newScale;
+          applyImgTransform(false);
+        }, { passive: false });
+
+        img.addEventListener("dblclick", function (e) {
+          e.preventDefault();
+          closeModal("lightbox-modal");
+        });
+
+        stage.addEventListener("click", function (e) {
+          if (Date.now() - lastTouchEndTime < 450) return;
+          if (e.target === stage) {
+            closeModal("lightbox-modal");
+          }
+        });
+
+        stage._v118Bound = true;
       }
+    }
+
+    const guideHandle = document.getElementById("lb-guide-handle");
+    const guidePanel = document.getElementById("lightbox-guide-panel");
+    const guideEl = document.getElementById("lightbox-img-guide");
+
+    if (guidePanel) {
+      guidePanel.classList.remove("collapsed");
     }
 
     let captionText = (p && p.imageCaption) || "";
@@ -5007,16 +5135,61 @@
 
     const activeGuide = imgGuide || (p ? splitImgGuide(p.text).guide : "");
     const cleanGuide = String(activeGuide || "").replace(/^\s*(?:🖼️\s*)?(?:這張原文怎麼看\s*[:：]?\s*)/, "").trim();
-    const guidePanel = document.getElementById("lightbox-guide-panel");
-    const guideEl = document.getElementById("lightbox-img-guide");
     if (guidePanel && guideEl) {
       if (cleanGuide) {
         guideEl.innerHTML = renderHighlightText(cleanGuide);
-        guidePanel.style.display = "block";
+        guidePanel.style.display = "flex";
       } else {
         guideEl.innerHTML = "";
         guidePanel.style.display = "none";
       }
+    }
+
+    if (guideHandle && guidePanel && !guideHandle._v118Bound) {
+      let startY = 0;
+      let startX = 0;
+      let pDown = false;
+      let pMoved = false;
+
+      guideHandle.addEventListener("pointerdown", function (e) {
+        e.stopPropagation();
+        startY = e.clientY;
+        startX = e.clientX;
+        pDown = true;
+        pMoved = false;
+        try { guideHandle.setPointerCapture(e.pointerId); } catch (err) {}
+      });
+
+      guideHandle.addEventListener("pointermove", function (e) {
+        if (!pDown) return;
+        e.stopPropagation();
+        const dy = e.clientY - startY;
+        const dx = e.clientX - startX;
+        if (Math.hypot(dx, dy) > 8) {
+          pMoved = true;
+        }
+      });
+
+      const handlePointerEnd = function (e) {
+        if (!pDown) return;
+        e.stopPropagation();
+        pDown = false;
+        const dy = e.clientY - startY;
+        const dx = e.clientX - startX;
+        try { guideHandle.releasePointerCapture(e.pointerId); } catch (err) {}
+
+        if (!pMoved || Math.hypot(dx, dy) <= 8) {
+          guidePanel.classList.toggle("collapsed");
+        } else if (dy > 20) {
+          guidePanel.classList.add("collapsed");
+        } else if (dy < -20) {
+          guidePanel.classList.remove("collapsed");
+        }
+      };
+
+      guideHandle.addEventListener("pointerup", handlePointerEnd);
+      guideHandle.addEventListener("pointercancel", handlePointerEnd);
+      guideHandle._v118Bound = true;
     }
 
     openModal("lightbox-modal");
@@ -8711,7 +8884,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v117";
+    var APP_VER = "v118";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
