@@ -4896,19 +4896,26 @@
         let lastTapTime = 0;
         let lastTapX = 0;
         let lastTapY = 0;
+        let downX = 0;
+        let downY = 0;
+
+        img.addEventListener("pointerdown", function (e) {
+          downX = e.clientX;
+          downY = e.clientY;
+        });
 
         img.addEventListener("pointerup", function (e) {
-          const dt = Date.now() - lastTapTime;
-          const dx = Math.abs(e.clientX - lastTapX);
-          const dy = Math.abs(e.clientY - lastTapY);
-          if (dx < 12 && dy < 12) {
-            if (dt >= 40 && dt <= 320 && (dx + dy) < 32) {
+          if (Math.abs(e.clientX - downX) < 12 && Math.abs(e.clientY - downY) < 12) {
+            const now = Date.now();
+            const dt = now - lastTapTime;
+            const dist = Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY);
+            if (dt >= 40 && dt <= 320 && dist < 36) {
               e.preventDefault();
-              closeModal("lightbox-modal");
               lastTapTime = 0;
+              closeModal("lightbox-modal");
               return;
             }
-            lastTapTime = Date.now();
+            lastTapTime = now;
             lastTapX = e.clientX;
             lastTapY = e.clientY;
           }
