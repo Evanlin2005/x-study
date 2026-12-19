@@ -4837,20 +4837,45 @@
     }
   });
 
-  function openLightbox(postId, imgGuide) {
+  function openLightbox(postId, imgGuide, fallbackSrc, triggerBtn) {
+    let p = null;
     const posts = getPostsForCurrentBook();
-    const p = posts.find(function (x) {
-      return x.id === postId;
-    });
-    if (!p) return;
-    currentLightboxPostId = p.id;
-    const imgUrl = getPostImage(p);
+    if (posts && posts.length > 0) {
+      p = posts.find(function (x) {
+        return x.id === postId;
+      });
+    }
+    if (!p && typeof chapterCache === "object" && chapterCache !== null) {
+      const chKeys = Object.keys(chapterCache);
+      for (let i = 0; i < chKeys.length; i++) {
+        const cachedCh = chapterCache[chKeys[i]];
+        if (cachedCh && Array.isArray(cachedCh.posts)) {
+          const found = cachedCh.posts.find(function (x) {
+            return x.id === postId;
+          });
+          if (found) {
+            p = found;
+            break;
+          }
+        }
+      }
+    }
+    const imgUrl = (p && getPostImage(p)) || fallbackSrc || "";
     if (!imgUrl) return;
+
+    if (p) {
+      currentLightboxPostId = p.id;
+    } else {
+      currentLightboxPostId = postId || "";
+    }
+
     const img = document.getElementById("lb-img");
     if (img) {
       img.src = imgUrl;
       img.style.width = "100%";
       img.style.transform = "";
+      img.style.opacity = "1";
+      img.style.transition = "";
     }
     const stage = document.querySelector(".lightbox-stage");
     if (stage) {
@@ -4866,32 +4891,127 @@
         });
         stage._clickBound = true;
       }
-    }
-    const badge = document.getElementById("lb-page-badge");
-    if (badge) badge.textContent = "原文 P." + (p.sourcePage || 1);
-    const cap = document.getElementById("lb-caption");
-    if (cap)
-      cap.innerHTML =
-        renderHighlightText(p.imageCaption || ("第 " + (p.sourcePage || 1) + " 頁圖表"));
 
-    const activeGuide = imgGuide || splitImgGuide(p.text).guide;
+      if (!stage._gestureBound && img) {
+        let lastTapTime = 0;
+        let lastTapX = 0;
+        let lastTapY = 0;
+
+        img.addEventListener("pointerup", function (e) {
+          const dt = Date.now() - lastTapTime;
+          const dx = Math.abs(e.clientX - lastTapX);
+          const dy = Math.abs(e.clientY - lastTapY);
+          if (dx < 12 && dy < 12) {
+            if (dt >= 40 && dt <= 320 && (dx + dy) < 32) {
+              e.preventDefault();
+              closeModal("lightbox-modal");
+              lastTapTime = 0;
+              return;
+            }
+            lastTapTime = Date.now();
+            lastTapX = e.clientX;
+            lastTapY = e.clientY;
+          }
+        });
+
+        let startX = 0;
+        let startY = 0;
+        let startTime = 0;
+        let isTracking = false;
+
+        stage.addEventListener("touchstart", function (e) {
+          if (e.touches.length > 1) {
+            isTracking = false;
+            return;
+          }
+          const t = e.touches[0];
+          startX = t.clientX;
+          startY = t.clientY;
+          startTime = Date.now();
+          const isUnzoomed = (!window.visualViewport || window.visualViewport.scale <= 1.05) && (stage.scrollWidth <= stage.clientWidth + 6);
+          isTracking = isUnzoomed;
+        }, { passive: true });
+
+        stage.addEventListener("touchmove", function (e) {
+          if (!isTracking || e.touches.length > 1) return;
+          const t = e.touches[0];
+          const dx = t.clientX - startX;
+          const dy = t.clientY - startY;
+          if (Math.abs(dx) > Math.abs(dy) * 1.35 && Math.abs(dx) > 18) {
+            img.style.transition = "none";
+            img.style.transform = "translateX(" + dx + "px)";
+            const absDx = Math.abs(dx);
+            const op = Math.max(0.3, 1 - (absDx / (window.innerWidth || 400)) * 0.7);
+            img.style.opacity = op;
+          }
+        }, { passive: true });
+
+        stage.addEventListener("touchend", function (e) {
+          if (!isTracking) return;
+          isTracking = false;
+          const t = e.changedTouches[0];
+          const dx = t.clientX - startX;
+          const dy = t.clientY - startY;
+          const dt = Date.now() - startTime;
+          const absDx = Math.abs(dx);
+
+          if (absDx > Math.abs(dy) * 1.35 && (absDx >= 115 || (absDx >= 65 && absDx / Math.max(dt, 1) >= 0.55))) {
+            const dir = dx > 0 ? 1 : -1;
+            img.style.transition = "transform 0.18s ease, opacity 0.18s ease";
+            img.style.transform = "translateX(" + (dir * (window.innerWidth || 400)) + "px)";
+            img.style.opacity = "0";
+            setTimeout(function () {
+              closeModal("lightbox-modal");
+              img.style.transform = "";
+              img.style.opacity = "1";
+              img.style.transition = "";
+            }, 180);
+          } else {
+            img.style.transition = "transform 0.2s ease, opacity 0.2s ease";
+            img.style.transform = "";
+            img.style.opacity = "1";
+          }
+        }, { passive: true });
+
+        stage._gestureBound = true;
+      }
+    }
+
+    let captionText = (p && p.imageCaption) || "";
+    if (!captionText && triggerBtn) {
+      const mediaCard = triggerBtn.closest(".media-card");
+      const mediaCapEl = mediaCard && mediaCard.querySelector(".media-caption");
+      if (mediaCapEl) captionText = mediaCapEl.textContent.trim();
+    }
+    if (!captionText && p) {
+      captionText = "第 " + (p.sourcePage || 1) + " 頁圖表";
+    }
+
+    const topBar = document.querySelector(".lightbox-top");
+    if (topBar) {
+      if (captionText) {
+        topBar.style.display = "flex";
+        const cap = document.getElementById("lb-caption");
+        if (cap) cap.innerHTML = renderHighlightText(captionText);
+      } else {
+        topBar.style.display = "none";
+      }
+    }
+
+    const activeGuide = imgGuide || (p ? splitImgGuide(p.text).guide : "");
     const cleanGuide = String(activeGuide || "").replace(/^\s*(?:🖼️\s*)?(?:這張原文怎麼看\s*[:：]?\s*)/, "").trim();
     const guidePanel = document.getElementById("lightbox-guide-panel");
     const guideEl = document.getElementById("lightbox-img-guide");
-    const toggleBtn = document.getElementById("lb-guide-toggle-btn");
     if (guidePanel && guideEl) {
       if (cleanGuide) {
         guideEl.innerHTML = renderHighlightText(cleanGuide);
-        guideEl.style.display = "block";
         guidePanel.style.display = "block";
-        if (toggleBtn) toggleBtn.textContent = "▾ 收合圖說";
       } else {
         guideEl.innerHTML = "";
         guidePanel.style.display = "none";
       }
     }
 
-    setLightboxZoom(100);
     openModal("lightbox-modal");
   }
 
@@ -7083,7 +7203,9 @@
     } else if (action === "reels-answer") {
       handleReelsAnswer(btn);
     } else if (action === "open-lightbox") {
-      openLightbox(ds.id, ds.imgGuide);
+      const imgEl = btn && btn.querySelector("img");
+      const fallbackSrc = imgEl ? (imgEl.currentSrc || imgEl.getAttribute("src") || "") : "";
+      openLightbox(ds.id, ds.imgGuide, fallbackSrc, btn);
     } else if (action === "toggle-lightbox-guide") {
       toggleLightboxGuide();
     } else if (action === "lb-go-quiz") {
@@ -8582,7 +8704,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v115";
+    var APP_VER = "v116";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 

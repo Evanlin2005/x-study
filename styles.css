@@ -877,49 +877,20 @@
       transition: width 0.2s ease;
     }
     .lightbox-guide-panel {
-      margin: 0 12px 10px;
-      width: auto;
-      box-sizing: border-box;
-      flex-shrink: 0;
-      max-height: 26vh;
-      overflow-y: auto;
-      -webkit-overflow-scrolling: touch;
+      margin: 0 12px max(14px, env(safe-area-inset-bottom));
+      padding: 0;
       border-radius: 14px;
-      background: rgba(24, 28, 36, 0.78);
+      background: rgba(24, 28, 36, 0.76);
       backdrop-filter: blur(16px);
       -webkit-backdrop-filter: blur(16px);
       border: 1px solid rgba(255,255,255,0.12);
-      color: #fff;
-    }
-    .lightbox-bottom {
-      padding: 10px 14px max(12px, env(safe-area-inset-bottom));
-      background: rgba(18, 22, 28, 0.84);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border-top: 1px solid rgba(255,255,255,0.1);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: nowrap;
+      max-height: 28vh;
+      width: auto;
+      box-sizing: border-box;
       flex-shrink: 0;
-    }
-    .lb-close-btn {
-      width: 36px;
-      height: 36px;
-      border-radius: 999px;
-      border: 1px solid rgba(255,255,255,0.18);
-      background: rgba(255,255,255,0.12);
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
       color: #fff;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      cursor: pointer;
-      transition: transform 0.12s ease;
-    }
-    .lb-close-btn:active {
-      transform: scale(0.92);
     }
 
     .gate-backdrop {
