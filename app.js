@@ -1440,6 +1440,8 @@
   // 6. 全域狀態 (Schema v6，含自訂資料夾 folders 與雙範例教材)
   // =========================================================================
   const chapterCache = {};
+  let suppressHeaderUntil = 0;
+  const expandedPostIds = new Set();
   const chKey = function (bookId, chIdx) {
     return bookId + "__" + chIdx;
   };
@@ -2446,6 +2448,7 @@
       generationConfig: {
         responseMimeType: "application/json",
         responseSchema: schema,
+        maxOutputTokens: 8192,
       },
     };
     let delay = 1000;
@@ -2797,32 +2800,36 @@
         "</button>",
       "    </div>",
       getFeedbackPanelHTML(post),
-      threads.length > 0
-        ? [
-            '    <div class="deep-dive-row">',
-            '      <button class="deep-btn" data-action="deep" data-id="' +
-              escapeHtml(post.id) +
-              '" type="button"><svg class="x-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg><span>展開</span></button>',
-            "    </div>",
-            '    <div class="thread-children hidden" id="threads-' +
-              escapeHtml(post.id) +
-              '">' +
-              threads
-                .map(function (t) {
-                  return (
-                    '<div class="thread-child"><div style="display:flex; align-items:center; gap:6px; margin-bottom:4px;"><div class="avatar avatar-sm">' +
-                    escapeHtml(sanitizeAvatar(t.avatar, t.author)) +
-                    '</div><span style="font-weight:800; font-size:13px;">' +
-                    escapeHtml(t.author) +
-                    '</span><span style="font-size:11px; color:var(--text-muted); font-weight:700;">深讀延伸</span></div><div style="white-space:pre-line;">' +
-                    renderHighlightText(t.text) +
-                    "</div></div>"
-                  );
-                })
-                .join("") +
-              "</div>",
-          ].join("")
-        : "",
+      (function() {
+        const isExp = expandedPostIds.has(post.id);
+        const hasTh = threads.length > 0;
+        return [
+          '    <div class="deep-dive-row">',
+          '      <button class="deep-btn" data-action="deep" data-id="' +
+            escapeHtml(post.id) +
+            '" type="button"><svg class="x-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="' + (isExp && hasTh ? "6 15 12 9 18 15" : "6 9 12 15 18 9") + '"/></svg><span>' + (isExp && hasTh ? "收合" : "展開") + '</span></button>',
+          "    </div>",
+          '    <div class="thread-children ' + (isExp && hasTh ? "" : "hidden") + '" id="threads-' +
+            escapeHtml(post.id) +
+            '">' +
+            (hasTh
+              ? threads
+                  .map(function (t) {
+                    return (
+                      '<div class="thread-child"><div style="display:flex; align-items:center; gap:6px; margin-bottom:4px;"><div class="avatar avatar-sm">' +
+                      escapeHtml(sanitizeAvatar(t.avatar, t.author)) +
+                      '</div><span style="font-weight:800; font-size:13px;">' +
+                      escapeHtml(t.author) +
+                      '</span><span style="font-size:11px; color:var(--text-muted); font-weight:700;">深讀延伸</span></div><div style="white-space:pre-line;">' +
+                      renderHighlightText(t.text) +
+                      "</div></div>"
+                    );
+                  })
+                  .join("")
+              : "") +
+            "</div>",
+        ].join("");
+      })(),
       "  </div>",
       "</article>",
     ].join("");
@@ -3716,23 +3723,39 @@
     }
   }
 
-  async function parseFilesIntoStaged(files) {
+  const fileProgressMap = {};
+
+  function renderParseStatus() {
     const stEl = document.getElementById("upload-parse-status");
+    if (!stEl) return;
+    const keys = Object.keys(fileProgressMap);
+    if (!keys.length) {
+      stEl.classList.add("hidden");
+      stEl.innerHTML = "";
+      return;
+    }
+    stEl.classList.remove("hidden");
+    stEl.innerHTML = keys.map(function (k) {
+      return '<div style="margin:2px 0;">' + escapeHtml(fileProgressMap[k]) + '</div>';
+    }).join("");
+  }
+
+  async function parseFilesIntoStaged(files) {
     const imgMode =
       (document.getElementById("upload-image-mode") &&
         document.getElementById("upload-image-mode").value) ||
       "smart";
-    const folderId =
+    const defaultFolderId =
       (document.getElementById("upload-folder-select") &&
         document.getElementById("upload-folder-select").value) ||
       "";
-    if (stEl) {
-      stEl.classList.remove("hidden");
-      stEl.textContent = "⏳ 正在解析檔案並自動識別實質章節...";
-    }
 
     for (let fi = 0; fi < files.length; fi++) {
       const file = files[fi];
+      const fileKey = file.name + "_" + file.size + "_" + fi;
+      fileProgressMap[fileKey] = "⏳ " + file.name + "：正在解析檔案並自動識別實質章節...";
+      renderParseStatus();
+
       const ext = file.name.split(".").pop().toLowerCase();
       try {
         if (ext === "txt" || ext === "md") {
@@ -3783,10 +3806,12 @@
             });
           const gran = 2;
           const chs = detectChaptersFromPages(pseudoPages, [], gran);
+          fileProgressMap[fileKey] = "✅ " + file.name + "：純文字解析完成（共 " + chs.length + " 章）";
+          renderParseStatus();
           stagedUploads.push({
             id: "stg_" + Date.now() + "_" + fi,
             fileName: file.name.replace(/\.[^.]+$/, ""),
-            folderId: folderId,
+            folderId: defaultFolderId,
             imageMode: "none",
             contentHash: computeContentHash(raw),
             pageImages: {},
@@ -3807,17 +3832,8 @@
           let captured = 0;
 
           for (let p = 1; p <= total; p++) {
-            if (stEl)
-              stEl.textContent =
-                "掃描 " +
-                file.name +
-                " 第 " +
-                p +
-                "/" +
-                total +
-                " 頁（已擷取 " +
-                captured +
-                " 張 1400px 高畫質圖表）...";
+            fileProgressMap[fileKey] = "⏳ " + file.name + "：掃描第 " + p + "/" + total + " 頁（已擷取 " + captured + " 張高畫質圖表）";
+            renderParseStatus();
             const page = await pdf.getPage(p);
             const content = await page.getTextContent();
             const lines = [];
@@ -3892,10 +3908,12 @@
             .join("\n");
           const gran = 2;
           const chs = detectChaptersFromPages(pages, outlineItems, gran);
+          fileProgressMap[fileKey] = "✅ " + file.name + "：PDF 解析完成（共 " + chs.length + " 章，已擷取 " + captured + " 張圖表）";
+          renderParseStatus();
           stagedUploads.push({
             id: "stg_" + Date.now() + "_" + fi,
             fileName: file.name.replace(/\.[^.]+$/, ""),
-            folderId: folderId,
+            folderId: defaultFolderId,
             imageMode: imgMode,
             contentHash: computeContentHash(fullText),
             pageImages: pageImages,
@@ -3905,14 +3923,17 @@
             chapters: chs,
           });
         } else {
+          fileProgressMap[fileKey] = "⚠️ " + file.name + "：不支援的檔案格式：" + ext;
+          renderParseStatus();
           showToast("⚠️ 不支援的檔案格式：" + ext);
         }
       } catch (err) {
+        fileProgressMap[fileKey] = "❌ " + file.name + "：解析失敗：" + err.message;
+        renderParseStatus();
         showToast("⚠️ " + file.name + " 解析失敗：" + err.message);
       }
     }
 
-    if (stEl) stEl.classList.add("hidden");
     renderStagedUploads();
   }
 
@@ -3945,6 +3966,23 @@
           return b.contentHash && b.contentHash === item.contentHash;
         });
         const gran = item.granularity || 2;
+        const currentFolderId = item.folderId || "";
+        let folderOptions = '<option value="">未分類</option>';
+        (state.folders || []).forEach(function (f) {
+          folderOptions +=
+            '<option value="' +
+            escapeHtml(f.id) +
+            '" ' +
+            (f.id === currentFolderId ? "selected" : "") +
+            ">" +
+            escapeHtml(f.icon + " " + f.name) +
+            "</option>";
+        });
+        const imgCount = Object.keys(item.pageImages || {}).length;
+        const isPriority = !!item.isPriorityRead;
+        const priorityBtnHtml = isPriority
+          ? '<button type="button" data-action="toggle-priority-read" data-sidx="' + sIdx + '" style="background:var(--xblue); color:#fff; border-radius:999px; padding:2px 8px; font-size:11.5px; font-weight:700;">優先閱讀</button>'
+          : '<button type="button" data-action="toggle-priority-read" data-sidx="' + sIdx + '" style="border:1px solid var(--border); background:transparent; color:var(--text-muted); border-radius:999px; padding:2px 8px; font-size:11.5px; font-weight:700;">設為優先</button>';
         return [
           '<div class="step-card">',
           '  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">',
@@ -3953,17 +3991,28 @@
             "（共識別 " +
             item.chapters.length +
             " 章）</div>",
-          '    <button type="button" data-action="rm-staged" data-sidx="' +
+          '    <div style="display:flex; align-items:center; gap:6px;">',
+          priorityBtnHtml,
+          '      <button type="button" data-action="rm-staged" data-sidx="' +
             sIdx +
             '" style="color:var(--rose); font-size:12px; font-weight:800;">移除</button>',
+          '    </div>',
           "  </div>",
           dupBook
             ? '  <div style="font-size:12px; padding:6px 10px; border-radius:10px; background:var(--amber-soft); color:#b45309; font-weight:700;">⚠️ 書庫已存在相同內容的教材「' +
               escapeHtml(dupBook.title) +
               "」，儲存時將詢問覆蓋或另存</div>"
             : "",
+          '  <div style="display:flex; align-items:center; gap:8px; margin:8px 0;">',
+          '    <span style="font-size:11.5px; color:var(--text-muted); white-space:nowrap;">存入資料夾：</span>',
+          '    <select class="select-box" style="flex:1; min-height:32px; padding:2px 8px; font-size:12.5px;" data-action="change-staged-folder" data-sidx="' + sIdx + '">',
+          folderOptions,
+          '    </select>',
+          '    <button type="button" class="btn btn-ghost" style="padding:4px 8px; font-size:11.5px; color:var(--xblue); white-space:nowrap;" data-action="inline-new-folder" data-sidx="' + sIdx + '">+ 新增資料夾</button>',
+          '  </div>',
+          '  <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:4px;">🖼️ 圖片模式: ' + escapeHtml(item.imageMode) + ' | 已擷取高畫質圖表: ' + imgCount + ' 張</div>',
           '  <div style="font-size:11.5px; color:var(--text-muted); margin-top:6px; margin-bottom:2px;">章節切割精細度：</div>',
-          '  <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">',
+          '  <div style="display:flex; align-items:center; gap:8px; margin-bottom:2px;">',
           '    <input type="range" min="1" max="5" step="1" value="' +
             (item.granularity || 2) +
             '" data-action="change-granularity" data-sidx="' +
@@ -3973,6 +4022,7 @@
             escapeHtml(getGranularityLabel(gran)) +
             "</span>",
           "  </div>",
+          '  <div style="font-size:11px; color:var(--text-muted); margin-bottom:6px;">💡 每章約會生成 6～10 篇貼文</div>',
           '  <div style="font-size:11.5px; color:var(--text-muted);">可直接在下方修改章節名稱，或將過短章節向上合併：</div>',
           '  <div style="display:flex; flex-direction:column; gap:6px;">',
           item.chapters
@@ -4013,6 +4063,10 @@
   async function commitStagedUploads(triggerGen) {
     if (!stagedUploads.length) return;
     showToast("正在存入書庫並持久化...");
+    let priorityItem = null;
+    stagedUploads.forEach(function (item) {
+      if (item.isPriorityRead) priorityItem = item;
+    });
     const createdBooks = [];
     for (let i = 0; i < stagedUploads.length; i++) {
       const item = stagedUploads[i];
@@ -4029,6 +4083,9 @@
         createdAt: Date.now(),
         chapters: [],
       };
+      if (item === priorityItem) {
+        newBook._isPriority = true;
+      }
 
       const dupIdx = state.books.findIndex(function (b) {
         return b.contentHash === item.contentHash;
@@ -4103,13 +4160,29 @@
     }
 
     stagedUploads = [];
+    Object.keys(fileProgressMap).forEach(function (k) {
+      delete fileProgressMap[k];
+    });
+    renderParseStatus();
+
     persistIndexOnly();
     renderLibraryView();
     closeModal("upload-modal");
     showToast("📚 教材已建立！正在將前 2 章加入生成佇列...");
 
-    for (let i = 0; i < createdBooks.length; i++) {
-      const b = createdBooks[i];
+    const priorityBooks = [];
+    const regularBooks = [];
+    createdBooks.forEach(function (b) {
+      if (b._isPriority) {
+        priorityBooks.push(b);
+      } else {
+        regularBooks.push(b);
+      }
+    });
+    const orderedBooks = priorityBooks.concat(regularBooks);
+
+    for (let i = 0; i < orderedBooks.length; i++) {
+      const b = orderedBooks[i];
       const targetCount = Math.min(2, b.chapters.length);
       const chIndices = [];
       for (let j = 0; j < targetCount; j++) {
@@ -4117,7 +4190,11 @@
         const chIdx = ch.index !== undefined && ch.index !== null ? ch.index : (ch.idx !== undefined && ch.idx !== null ? ch.idx : j);
         chIndices.push(chIdx);
       }
-      enqueueChapters(b.id, chIndices);
+      if (b._isPriority) {
+        enqueueChapters(b.id, chIndices, { priority: true });
+      } else {
+        enqueueChapters(b.id, chIndices);
+      }
     }
     showToast("✅ 教材儲存與前 2 章排隊生成完畢！");
   }
@@ -4125,7 +4202,13 @@
   // --- Global Event Delegation ---
   document.addEventListener("change", function (e) {
     const el = e.target;
-    if (
+    const action = el ? el.getAttribute("data-action") : "";
+    if (action === "change-staged-folder") {
+      const sIdx = parseInt(el.dataset.sidx, 10);
+      if (stagedUploads[sIdx]) {
+        stagedUploads[sIdx].folderId = el.value;
+      }
+    } else if (
       el &&
       el.getAttribute &&
       el.getAttribute("data-action") === "jump-chapter-select"
@@ -4146,6 +4229,11 @@
     if (action === "stop-gen" || action === "gen-ch" || action === "lib-gen" || action === "reels-answer" || action === "quiz-answer" || action === "reset-ch-rounds") {
       e.preventDefault();
       e.stopPropagation();
+    }
+    if (action === "quiz-answer" || action === "reels-answer" || btn.classList.contains("quiz-opt-btn")) {
+      suppressHeaderUntil = Date.now() + 800;
+      _lastScrollY = window.scrollY || document.documentElement.scrollTop || window.pageYOffset || 0;
+      _anchorY = _lastScrollY;
     }
     handleAction(action, btn);
   });
@@ -5477,7 +5565,7 @@
     updateHeader();
   }
 
-  function enqueueChapters(bookId, chapterIndices) {
+  function enqueueChapters(bookId, chapterIndices, opts) {
     if (!Array.isArray(chapterIndices)) chapterIndices = [chapterIndices];
     const b = state.books.find(function (x) { return String(x.id) === String(bookId); });
     if (!b) {
@@ -5491,7 +5579,7 @@
       return;
     }
 
-    let addedCount = 0;
+    const toAdd = [];
     chapterIndices.forEach(function (chIdx) {
       const numIdx = Number(chIdx);
       const ch = b.chapters.find(function (c, idx) {
@@ -5511,15 +5599,19 @@
       const isInQueue = genQueue.some(function (item) { return String(item.bookId) === String(b.id) && Number(item.chapterIdx) === actualChIdx; });
 
       if (!hasPosts && !isActive && !isInQueue) {
-        genQueue.push({ bookId: b.id, chapterIdx: actualChIdx });
-        addedCount++;
+        toAdd.push({ bookId: b.id, chapterIdx: actualChIdx });
       }
     });
 
-    refreshGenerationUI();
-
-    if (addedCount > 0) {
-      genAbortRequested = false; showToast("✨ 已加入生成佇列（目前佇列 " + genQueue.length + " 章）");
+    if (toAdd.length > 0) {
+      if (opts && opts.priority) {
+        genQueue.unshift.apply(genQueue, toAdd);
+      } else {
+        genQueue.push.apply(genQueue, toAdd);
+      }
+      refreshGenerationUI();
+      genAbortRequested = false;
+      showToast("✨ 已加入生成佇列（目前佇列 " + genQueue.length + " 章）");
       processGenQueue();
     } else {
       showToast("⏳ 已在排隊生成中或已生成完畢");
@@ -5530,7 +5622,18 @@
     if (activeGenTask !== null) return;
     try {
       while (genQueue.length > 0 && !genAbortRequested) {
-        const task = genQueue.shift();
+        let task = null;
+        const curBookId = state.currentBookId;
+        const curIdx = genQueue.findIndex(function (t) {
+          return String(t.bookId) === String(curBookId);
+        });
+        if (curIdx > -1) {
+          task = genQueue.splice(curIdx, 1)[0];
+        } else {
+          task = genQueue.shift();
+        }
+        if (!task) continue;
+
         activeGenTask = task;
         refreshGenerationUI();
 
@@ -5583,6 +5686,9 @@
 
   async function generateChapterPosts(book, chIdx, opts) {
     opts = opts || {};
+    if (chIdx !== state.selectedChapterIdx) {
+      opts.noRender = true;
+    }
     if (!book) return false;
     await ensureChapter(book.id, chIdx);
     const k = chKey(book.id, chIdx);
@@ -5679,7 +5785,7 @@
             ? (ratio < 1 || targetCount < currentCount
                 ? "【強制精簡去重】本章原本有 " + currentCount + " 則貼文，請大幅濃縮並合併相近概念，嚴禁重複提及相同知識，將總貼文數精準控制在 **約 " + targetCount + " 則**。"
                 : "【強制細拆微觀】本章原本有 " + currentCount + " 則貼文，請將知識點拆得更細，嚴格遵守『一則貼文只講 1 個單一核心概念或步驟』，將總貼文數擴展至 **約 " + targetCount + " 則**。")
-            : "請把下面硬梆梆的教材原文，改寫成 2 到 4 則「讓人滑 X (Twitter) 會邊笑邊秒懂」的爆紅考點推文：",
+            : "【強制產出數量規定】：本章必須產出 6 到 10 篇獨立貼文（不可少於 6 篇），請將下方教材原文充分細拆，嚴禁只產出 2～3 篇：",
           "【章節名稱】：" + title,
           "【頁碼範圍】：第 " +
             (ch.startPage || 1) +
@@ -6055,6 +6161,14 @@
   let _scrollDir = 0; // 1 for down, -1 for up
 
   function handleHeaderScroll(e) {
+    if (Date.now() < suppressHeaderUntil) {
+      const target = e.target;
+      const isDoc = !target || target === document || target === document.documentElement || target === document.body;
+      const currentY = isDoc ? (window.scrollY || document.documentElement.scrollTop || window.pageYOffset || document.body.scrollTop || 0) : (target.scrollTop || 0);
+      _lastScrollY = currentY;
+      _anchorY = currentY;
+      return;
+    }
     const target = e.target;
     let currentY = 0;
     const isDoc = !target || target === document || target === document.documentElement || target === document.body;
@@ -6118,6 +6232,7 @@
   window.addEventListener("resize", updateAppShellPadding);
 
   function showTopHeader() {
+    if (Date.now() < suppressHeaderUntil) return;
     const headerEl = document.querySelector(".smart-header") || document.querySelector(".top-header");
     if (headerEl) headerEl.classList.remove("is-hidden");
     document.body.classList.remove("header-hidden");
@@ -6222,23 +6337,17 @@
       });
       html += '</div></div>';
 
-      // 2. 連續區間防呆檢查與目標章節數設定
-      let isContinuous = true;
+      // 2. 設定目標切分數量
       let minIdx = 0;
       let maxIdx = 0;
-      if (selArr.length === 0) {
-        isContinuous = false;
-      } else {
+      if (selArr.length > 0) {
         minIdx = selArr[0];
         maxIdx = selArr[selArr.length - 1];
-        if (maxIdx - minIdx + 1 !== selArr.length) {
-          isContinuous = false;
-        }
       }
 
       html += '<div class="step-card" style="margin-bottom:14px;" id="ch-resplit-preview-box">';
-      if (!isContinuous) {
-        html += '<div style="font-weight:800; font-size:13px; color:var(--danger); background:rgba(239,68,68,0.1); padding:10px; border-radius:8px;">⚠️ 請勾選連續的章節區間（不可跳章）</div>';
+      if (selArr.length === 0) {
+        html += '<div style="font-size:13px; color:var(--text-muted);">請至少勾選 1 個章節</div>';
       } else {
         if (targetYCount < 1) targetYCount = 1;
         if (targetYCount > 30) targetYCount = 30;
@@ -6250,12 +6359,12 @@
         html += '<button type="button" class="btn btn-ghost" style="padding:4px 10px; font-weight:800;" data-action="inc-count">＋</button>';
         html += '<span style="font-size:12.5px; color:var(--text-muted);">章</span>';
         html += '</div>';
-        html += '<div style="font-size:11.5px; color:var(--text-muted); margin-top:8px;">💡 調小＝合併減少重複；調大＝拆細降低單則負擔</div>';
+        html += '<div style="font-size:11.5px; color:var(--text-muted); margin-top:8px;">每章約會生成 6～10 篇貼文。調小可合併減少重複，調大可拆細降低閱讀負擔。</div>';
       }
       html += '</div>';
 
-      const canSubmit = isContinuous && selArr.length > 0;
-      html += '<button type="button" class="btn btn-purple btn-full" data-action="confirm-chapter-resplit" style="min-height:40px; font-weight:800; font-size:13.5px;" ' + (!canSubmit ? 'disabled' : '') + '>✨ 開始重新切章</button>';
+      const canSubmit = selArr.length > 0;
+      html += '<button type="button" class="btn btn-full" data-action="confirm-chapter-resplit" style="width:100%; min-height:42px; border-radius:9999px; border:none; background:var(--xblue); color:#fff; font-weight:700; font-size:14px; cursor:' + (canSubmit ? 'pointer' : 'not-allowed') + '; opacity:' + (canSubmit ? '1' : '0.45') + ';" ' + (!canSubmit ? 'disabled' : '') + '>開始重新切章</button>';
 
       body.innerHTML = html;
     }
@@ -6312,8 +6421,26 @@
         const chIdx = parseInt(target.getAttribute("data-ch"), 10);
         if (target.checked) {
           selectedSet.add(chIdx);
+          const arr = Array.from(selectedSet);
+          const minV = Math.min.apply(null, arr);
+          const maxV = Math.max.apply(null, arr);
+          selectedSet.clear();
+          allChIdxs.forEach(function(id) {
+            if (id >= minV && id <= maxV) {
+              selectedSet.add(id);
+            }
+          });
         } else {
           selectedSet.delete(chIdx);
+          if (selectedSet.size > 0) {
+            const rem = Array.from(selectedSet).sort(function(a, b) { return a - b; });
+            const left = rem.filter(function(id) { return id < chIdx; });
+            const right = rem.filter(function(id) { return id > chIdx; });
+            if (left.length > 0 && right.length > 0) {
+              const keep = right.length >= left.length ? right : left;
+              selectedSet.clear(); keep.forEach(function(id) { selectedSet.add(id); });
+            }
+          }
         }
         renderModalContent();
       } else if (target.id === "ch-resplit-target-input") {
@@ -6834,6 +6961,11 @@
         if (th) {
           th.classList.toggle("hidden");
           const isHidden = th.classList.contains("hidden");
+          if (isHidden) {
+            expandedPostIds.delete(pid);
+          } else {
+            expandedPostIds.add(pid);
+          }
           const activeBtn = card ? card.querySelector('[data-action="deep"]') : btn;
           if (activeBtn) {
             activeBtn.innerHTML = isHidden 
@@ -6848,7 +6980,7 @@
       if (btn) {
         btn.disabled = true;
         btn.dataset.loading = "1";
-        btn.innerHTML = "生成中...";
+        btn.innerHTML = "生成詳細內容中...";
       }
       try {
         await ensureChapter(p._bookId, p._chIdx);
@@ -6901,7 +7033,7 @@
             "請以繁體中文輸出 JSON 物件：",
             "- author: 精準的專家/解析視角稱號（例如「機轉深度剖析」、「考試陷阱防雷」、「類似考點對照」）",
             "- avatar: 1個合適的單一 Emoji（例如 🔬、💡、⚖️、⚠️、🧠）",
-            "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。【雙語輸出鐵律】：所有解析內容一律以流暢繁體中文為主體，凡核心專有名詞、學術術語、英文縮寫或化學／生物／物理代號首次出現時，一律保留原文並採『English（中文）』格式表示（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）），嚴禁整段英文或裸露未解釋的英文。【公式排版規則】：遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，請使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中反斜線必須正確雙重跳脫（例如 \\\\frac、\\\\Delta、\\\\theta）。",
+            "- text: 120~250字的高含金量深入解析。以 **粗體**（<strong>粗體</strong>）標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。【雙語輸出鐵律】：所有解析內容一律以流暢繁體中文為主體，凡核心專有名詞、學術術語、英文縮寫或化學／生物／物理代號首次出現時，一律保留原文並採『English（中文）』格式表示（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）），嚴禁整段英文或裸露未解釋的英文。【公式排版規則】：遇物理,數學,化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，請使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中反斜線必須正確雙重跳脫（例如 \\\\frac、\\\\Delta、\\\\theta）。",
           ]
             .filter(Boolean)
             .join("\n\n");
@@ -6916,38 +7048,32 @@
             }
           } catch (apiErr) {
             console.warn("Gemini API deep-dive failed:", apiErr);
-            showToast(
-              "⚠️ AI 生成失敗 (" +
-                (apiErr.message || "網路或金鑰錯誤") +
-                ")，改由教材原文抽取",
-            );
+            showToast("⚠️ AI 深度解析失敗：" + (apiErr.message || "請檢查 API Key"));
           }
         }
         if (!newThread) {
+          if (!rawText) {
+            showToast("⚠️ 此章節尚無原文內容，已使用離線深度解析");
+          }
           newThread = extractOfflineThread(p, chData, chTitle);
-          if (!newThread) {
-            showToast(
-              "⚠️ 本章已無更多未讀原文，請至「設定」填入 Gemini API Key 啟用 AI 深度延伸！",
+        }
+        if (newThread) {
+          const isDup = origPost.threads.some(function (t) {
+            return (
+              t &&
+              t.text &&
+              (t.text.trim() === newThread.text.trim() ||
+                t.text.indexOf(newThread.text.slice(0, 40)) !== -1)
             );
-            return;
+          });
+          if (isDup) {
+            showToast("⚠️ 該深度解析內容已存在，已略過重複新增");
+          } else {
+            origPost.threads.push(newThread);
+            p.threads = origPost.threads;
           }
         }
-        const isDup = origPost.threads.some(function (t) {
-          return (
-            t &&
-            t.text &&
-            (t.text.trim() === newThread.text.trim() ||
-              t.text.indexOf(newThread.text.slice(0, 40)) !== -1)
-          );
-        });
-        if (isDup) {
-          showToast(
-            "⚠️ 本章已無更多未讀原文，請至「設定」填入 Gemini API Key 啟用 AI 深度延伸！",
-          );
-          return;
-        }
-        origPost.threads.push(newThread);
-        p.threads = origPost.threads;
+        expandedPostIds.add(pid);
         if (chapterCache[k]) {
           await PersistentDB.setChapter(k, chapterCache[k]);
           DriveSync.enqueueBook(p._bookId);
@@ -6961,10 +7087,6 @@
           const th = newCard ? newCard.querySelector(".thread-children") : null;
           if (th) {
             th.classList.remove("hidden");
-            if (newCard) {
-              const deepBtn = newCard.querySelector('[data-action="deep"]');
-              if (deepBtn) deepBtn.innerHTML = '<svg class="x-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg><span>收合</span>';
-            }
           }
         } else {
           const _sy = window.scrollY;
@@ -6973,14 +7095,10 @@
           const th = newCard ? newCard.querySelector(".thread-children") : null;
           if (th) {
             th.classList.remove("hidden");
-            if (newCard) {
-              const deepBtn = newCard.querySelector('[data-action="deep"]');
-              if (deepBtn) deepBtn.innerHTML = '<svg class="x-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg><span>收合</span>';
-            }
           }
           window.scrollTo(0, _sy);
         }
-        showToast("✨ 已展開深度解析與類似考點！");
+        showToast("✨ 已生成並展開詳細內容！");
         success = true;
       } catch (err) {
         console.error("Deep dive error:", err);
@@ -7192,8 +7310,50 @@
     } else if (action === "lib-gen-all") {
       await generateAllPendingChapters(btn);
     } else if (action === "rm-staged") {
-      stagedUploads.splice(parseInt(ds.sidx, 10), 1);
+      const sIdx = parseInt(ds.sidx, 10);
+      const removed = stagedUploads.splice(sIdx, 1);
+      if (removed && removed[0] && removed[0].fileName) {
+        Object.keys(fileProgressMap).forEach(function (k) {
+          if (k.indexOf(removed[0].fileName) > -1) {
+            delete fileProgressMap[k];
+          }
+        });
+      }
+      if (!stagedUploads.length) {
+        Object.keys(fileProgressMap).forEach(function (k) {
+          delete fileProgressMap[k];
+        });
+      }
+      renderParseStatus();
       renderStagedUploads();
+    } else if (action === "toggle-priority-read") {
+      const sIdx = parseInt(ds.sidx, 10);
+      if (stagedUploads[sIdx]) {
+        const cur = !!stagedUploads[sIdx].isPriorityRead;
+        stagedUploads.forEach(function (item) {
+          item.isPriorityRead = false;
+        });
+        stagedUploads[sIdx].isPriorityRead = !cur;
+        renderStagedUploads();
+      }
+    } else if (action === "inline-new-folder") {
+      const sIdx = parseInt(ds.sidx, 10);
+      const name = prompt("請輸入新資料夾名稱：");
+      if (name && name.trim()) {
+        const folderName = name.trim();
+        const newFolderId = "f_" + Date.now();
+        state.folders.push({ id: newFolderId, name: folderName, icon: "📁" });
+        persistIndexOnly();
+        populateUploadFolderSelect();
+        if (stagedUploads[sIdx]) {
+          stagedUploads[sIdx].folderId = newFolderId;
+        }
+        renderStagedUploads();
+        showToast("✅ 資料夾建立成功");
+        if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
+          setTimeout(function () { handleDrivePush(); }, 500);
+        }
+      }
     } else if (action === "merge-staged-ch") {
       const s = parseInt(ds.sidx, 10),
         c = parseInt(ds.cidx, 10);
@@ -7924,7 +8084,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v100";
+    var APP_VER = "v106";
     if (typeof window.syncApiKeyPersistence !== "function") {
       var _mk = "";
       try {
