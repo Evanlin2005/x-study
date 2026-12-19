@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>X-Study 推學 v6.0 — 全A旗艦即時同步與高畫質圖表版</title>
-  <link rel="stylesheet" href="styles.css?v=106">
+  <link rel="stylesheet" href="styles.css?v=115">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#1d9bf0">
@@ -124,9 +124,8 @@
           <span id="header-sync-dot" class="sync-dot" title="同步狀態"></span>
         </button>
 
-        <button class="header-center-btn" data-action="open-library" type="button" title="切換教材庫與資料夾">
+        <button id="header-title-btn" class="header-center-btn" data-action="open-library" type="button" title="切換教材庫與資料夾">
           <span id="header-book-title" class="header-center-title">北歐神話概論</span>
-          <span id="header-sub-stats" class="header-center-sub">📂 未分類 · 第 1/3 遍 · 🔥 0 Combo · 僅本機</span>
         </button>
 
         <div class="header-right-group">
@@ -136,10 +135,16 @@
       </div>
 
       <div class="timeline-tabs" id="timeline-tabs">
-        <button class="tab-btn active" data-action="switch-tab" data-tab="recommend" type="button">首頁</button>
-        <button class="tab-btn" data-action="switch-tab" data-tab="chapters" type="button">章節</button>
-        <button class="tab-btn" data-action="switch-tab" data-tab="mastered" type="button" style="display:none">背過的</button>
-        <button class="tab-btn" data-action="switch-tab" data-tab="bookmarks" type="button">書籤</button>
+        <button class="tab-btn active" data-action="switch-tab" data-tab="recommend" type="button" data-tip="首頁" aria-label="首頁">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+        </button>
+        <button class="tab-btn" data-action="switch-tab" data-tab="chapters" type="button" data-tip="章節" aria-label="章節">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+        </button>
+        <button class="tab-btn" data-action="switch-tab" data-tab="mastered" type="button" style="display:none" data-tip="背過的" aria-label="背過的"></button>
+        <button class="tab-btn" data-action="switch-tab" data-tab="bookmarks" type="button" data-tip="書籤" aria-label="書籤">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+        </button>
       </div>
     </header>
 
@@ -226,7 +231,7 @@
         <button id="btn-drawer-theme" class="icon-btn" data-action="toggle-theme" type="button" style="padding:0 12px; font-size:13px;">深色模式</button>
         <button id="btn-drawer-sync" class="pill pill-sync" data-action="open-settings" data-stab="cloud" type="button">僅本機</button>
       </div>
-      <div style="font-size:11px; color:var(--text-muted); text-align:center; font-weight:700;"></div>
+      <div id="drawer-app-ver" style="font-size:11px; color:var(--text-muted); text-align:center; font-weight:700;"></div>
     </div>
   </aside>
 
@@ -237,7 +242,6 @@
         <span id="lb-page-badge" class="pill pill-blue">原文 P.1</span>
         <span id="lb-caption" style="font-size:13px; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></span>
       </div>
-      <button class="modal-close" style="background:rgba(255,255,255,0.16); color:#fff;" data-action="close-modal" data-target="lightbox-modal" type="button">✕</button>
     </div>
     <div class="lightbox-stage">
       <img id="lb-img" class="lightbox-img" alt="原文高畫質圖表預覽" />
@@ -250,11 +254,12 @@
       <div id="lightbox-img-guide" style="padding:10px 14px; font-size:13px; line-height:1.5; white-space:pre-wrap;"></div>
     </div>
     <div class="lightbox-bottom">
+      <button class="lb-close-btn" data-action="close-modal" data-target="lightbox-modal" type="button" aria-label="關閉"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 120px; margin-right: 10px;">
         <input id="lightbox-zoom-slider" type="range" min="100" max="500" step="50" value="100" aria-label="圖片放大倍率" style="flex: 1; min-width: 90px; accent-color: var(--xblue);" />
         <span id="lightbox-zoom-label" style="min-width: 44px; font-size: 13px; font-weight: 700; color: #fff; text-align: right; font-variant-numeric: tabular-nums;">100%</span>
       </div>
-      <button class="btn btn-primary" style="min-height:34px; padding:5px 14px; font-size:12.5px; flex-shrink: 0;" data-action="lb-go-quiz" type="button">去做小測驗</button>
+      <button class="btn btn-primary" style="min-height:34px; padding:5px 14px; font-size:12.5px; flex-shrink: 0;" data-action="lb-go-quiz" type="button">測驗</button>
     </div>
   </div>
 
@@ -270,8 +275,8 @@
         <div id="lib-folder-actions" class="hidden" style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 12px; border-radius:12px; background:var(--surface); border:1px solid var(--border-strong);">
           <span id="lib-active-folder-label" style="font-size:13px; font-weight:800;">📁 資料夾</span>
           <div style="display:flex; gap:6px;">
-            <button class="btn btn-ghost" style="min-height:30px; padding:4px 9px; font-size:12px;" data-action="open-rename-folder" type="button">✏️ 重新命名</button>
-            <button class="btn btn-danger" style="min-height:30px; padding:4px 9px; font-size:12px;" data-action="open-delete-folder" type="button">🗑️ 刪除資料夾</button>
+            <button class="btn btn-ghost" style="min-height:30px; padding:4px 9px; font-size:12px;" data-action="open-rename-folder" type="button">重新命名</button>
+            <button class="btn btn-danger" style="min-height:30px; padding:4px 9px; font-size:12px;" data-action="open-delete-folder" type="button">刪除資料夾</button>
           </div>
         </div>
 
@@ -392,7 +397,7 @@
     <div class="modal-box" style="display:flex; flex-direction:column; max-height:90vh; overflow:hidden;">
       <!-- 頂部標題列 (flex-shrink: 0) -->
       <div class="modal-header" style="flex-shrink:0;">
-        <h2 class="modal-title">設定 <span class="pill pill-purple">v6.0</span></h2>
+        <h2 class="modal-title">設定</h2>
         <button class="modal-close" data-action="close-modal" data-target="settings-modal" type="button">✕</button>
       </div>
 
@@ -630,7 +635,7 @@
               <button class="btn btn-ghost" data-action="export-json-full" type="button">💾 含高畫質圖完整備份</button>
               <button class="btn btn-ghost" data-action="export-json-lite" type="button">📝 純文字輕量備份</button>
             </div>
-            <button class="btn btn-purple btn-full" data-action="trigger-import-json" type="button">📥 匯入 JSON 備份檔</button>
+            <button class="btn btn-purple btn-full" data-action="trigger-import-json" type="button">匯入 JSON 備份檔</button>
             <input id="lib-import-input" type="file" accept=".json" class="hidden" />
           </div>
 
@@ -861,6 +866,6 @@
     }
   </script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script src="app.js?v=106"></script>
+  <script src="app.js?v=115"></script>
 </body>
 </html>
