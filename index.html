@@ -44,73 +44,36 @@
       word-break: break-word;
     }
 
-    /* 3 級距字體規則（sm 維持現行 100% 預設，md 與 lg 放大） */
-    body[data-font-size="md"] .tweet-text {
-      font-size: 17px !important;
-      line-height: 1.75 !important;
+    /* 6 檔全介面等比縮放規則 (2A 滑桿) */
+    :root, body { --ui-zoom: 1; }
+    body[data-font-size="sm"] { --ui-zoom: 1; }
+    body[data-font-size="md"] { --ui-zoom: 1.12; }
+    body[data-font-size="lg"] { --ui-zoom: 1.25; }
+    body[data-font-size="xl"] { --ui-zoom: 1.38; }
+    body[data-font-size="2xl"] { --ui-zoom: 1.52; }
+    body[data-font-size="3xl"] { --ui-zoom: 1.68; }
+    html, body { overflow-x: hidden; }
+    body > :not(#lightbox-modal) { zoom: var(--ui-zoom, 1); }
+
+    /* 防彈窗於高倍率溢位 */
+    body[data-font-size]:not([data-font-size="sm"]) .modal-box,
+    body[data-font-size]:not([data-font-size="sm"]) .dialog-box {
+      max-height: calc(90dvh / var(--ui-zoom, 1)) !important;
+      max-width: calc(100vw / var(--ui-zoom, 1) - 24px) !important;
     }
-    body[data-font-size="md"] .thread-child,
-    body[data-font-size="md"] .thread-child > div:last-child,
-    body[data-font-size="md"] .quote-text {
-      font-size: 15.5px !important;
-      line-height: 1.75 !important;
-    }
-    body[data-font-size="md"] #lightbox-img-guide,
-    body[data-font-size="md"] #lb-caption,
-    body[data-font-size="md"] .media-caption {
-      font-size: 15.5px !important;
-      line-height: 1.7 !important;
-    }
-    body[data-font-size="md"] .quiz-q-text,
-    body[data-font-size="md"] .reels-q {
-      font-size: 16px !important;
-      line-height: 1.65 !important;
-    }
-    body[data-font-size="md"] .quiz-opt-btn,
-    body[data-font-size="md"] .reels-opt {
-      font-size: 15.5px !important;
-      line-height: 1.6 !important;
-      white-space: normal !important;
-      word-break: break-word !important;
-    }
-    body[data-font-size="md"] .quiz-exp-box,
-    body[data-font-size="md"] .reels-exp {
-      font-size: 15px !important;
-      line-height: 1.7 !important;
+    body[data-font-size]:not([data-font-size="sm"]) .left-drawer {
+      max-width: calc(88vw / var(--ui-zoom, 1)) !important;
     }
 
-    body[data-font-size="lg"] .tweet-text {
-      font-size: 19.5px !important;
-      line-height: 1.8 !important;
+    /* 燈箱排除 zoom 以保護雙指縮放與拖曳座標，僅等比放大燈箱文字與按鈕 */
+    #lightbox-modal #lb-caption,
+    #lightbox-modal #lightbox-img-guide {
+      font-size: calc(13.5px * var(--ui-zoom, 1)) !important;
+      line-height: 1.6 !important;
     }
-    body[data-font-size="lg"] .thread-child,
-    body[data-font-size="lg"] .thread-child > div:last-child,
-    body[data-font-size="lg"] .quote-text {
-      font-size: 18px !important;
-      line-height: 1.8 !important;
-    }
-    body[data-font-size="lg"] #lightbox-img-guide,
-    body[data-font-size="lg"] #lb-caption,
-    body[data-font-size="lg"] .media-caption {
-      font-size: 18px !important;
-      line-height: 1.75 !important;
-    }
-    body[data-font-size="lg"] .quiz-q-text,
-    body[data-font-size="lg"] .reels-q {
-      font-size: 18.5px !important;
-      line-height: 1.7 !important;
-    }
-    body[data-font-size="lg"] .quiz-opt-btn,
-    body[data-font-size="lg"] .reels-opt {
-      font-size: 18px !important;
-      line-height: 1.65 !important;
-      white-space: normal !important;
-      word-break: break-word !important;
-    }
-    body[data-font-size="lg"] .quiz-exp-box,
-    body[data-font-size="lg"] .reels-exp {
-      font-size: 17.5px !important;
-      line-height: 1.75 !important;
+    #lightbox-modal .lightbox-top button,
+    #lightbox-modal .lb-guide-handle {
+      font-size: calc(12.5px * var(--ui-zoom, 1)) !important;
     }
   </style>
 </head>
@@ -405,15 +368,24 @@
           <!-- 1. 外觀與閱讀偏好 -->
           <div class="step-card">
             <div style="font-weight:800; font-size:14px; margin-bottom:4px;">外觀與閱讀體驗</div>
-            <div class="settings-row">
-              <div>
-                <div style="font-weight:800; font-size:13.5px;">貼文與圖說字體大小</div>
-                <div style="font-size:12px; color:var(--text-muted);">切換閱讀字級（目前預設為『小』）</div>
+            <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 8px;">
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <div>
+                  <div style="font-weight:800; font-size:13.5px;">貼文與圖說字體大小</div>
+                  <div style="font-size:12px; color:var(--text-muted);">切換全介面等比縮放（6 檔調節）</div>
+                </div>
+                <span id="font-size-label" style="font-weight:800; color:var(--xblue);">小 (100%)</span>
               </div>
-              <div style="display:inline-flex; gap:4px; background:var(--surface-2); padding:3px; border-radius:10px; border:1px solid var(--border-strong); flex-shrink:0;">
-                <button type="button" class="font-size-btn active" data-action="set-font-size" data-size="sm" aria-pressed="true">小</button>
-                <button type="button" class="font-size-btn" data-action="set-font-size" data-size="md" aria-pressed="false">中</button>
-                <button type="button" class="font-size-btn" data-action="set-font-size" data-size="lg" aria-pressed="false">大</button>
+              <div style="padding: 2px 0;">
+                <input id="font-size-slider" type="range" min="0" max="5" step="1" value="0" data-action="font-size-slider" aria-label="介面縮放大小" style="width:100%; accent-color:var(--xblue); cursor:pointer;" />
+                <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--text-muted); margin-top:2px;">
+                  <span>小</span>
+                  <span>中</span>
+                  <span>大</span>
+                  <span>特大</span>
+                  <span>超大</span>
+                  <span>極大</span>
+                </div>
               </div>
             </div>
             <div class="settings-row"><div><div style="font-weight:800; font-size:13.5px;">閱讀靜音模式（隱藏進度彈窗）</div><div style="font-size:12px; color:var(--text-muted);">開啟後不再彈出提示擋住閱讀，僅顯示錯誤警告</div></div><input id="set-mute-toast-toggle" class="switch-input" data-action="toggle-mute-toast" type="checkbox"></div>

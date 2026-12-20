@@ -2841,8 +2841,18 @@
     if (st) st.checked = !!state.darkMode;
   }
 
+  const FONT_SCALE_KEYS = ["sm", "md", "lg", "xl", "2xl", "3xl"];
+  const FONT_SCALE_NAMES = {
+    sm: "小 (100%)",
+    md: "中 (112%)",
+    lg: "大 (125%)",
+    xl: "特大 (138%)",
+    "2xl": "超大 (152%)",
+    "3xl": "極大 (168%)"
+  };
+
   function applyFontSize(size) {
-    if (size !== "sm" && size !== "md" && size !== "lg") {
+    if (!size || FONT_SCALE_KEYS.indexOf(size) === -1) {
       size = "sm";
     }
     if (document.body) {
@@ -2851,6 +2861,18 @@
     try {
       localStorage.setItem("xstudy_font_size", size);
     } catch (e) {}
+
+    const slider = document.getElementById("font-size-slider");
+    if (slider) {
+      const idx = FONT_SCALE_KEYS.indexOf(size);
+      if (idx !== -1) {
+        slider.value = String(idx);
+      }
+    }
+    const label = document.getElementById("font-size-label");
+    if (label) {
+      label.textContent = FONT_SCALE_NAMES[size] || "小 (100%)";
+    }
 
     const btns = document.querySelectorAll('[data-action="set-font-size"]');
     btns.forEach(function (btn) {
@@ -4654,6 +4676,14 @@
   // --- Global Event Delegation ---
   document.addEventListener("change", function (e) {
     const el = e.target;
+    if (el && el.id === "font-size-slider") {
+      const idx = parseInt(el.value, 10);
+      const nextSize = FONT_SCALE_KEYS[idx] || "sm";
+      applyFontSize(nextSize);
+      const label = FONT_SCALE_NAMES[nextSize] || nextSize;
+      showToast("🔍 介面縮放已切換為：" + label);
+      return;
+    }
     const action = el ? el.getAttribute("data-action") : "";
     if (action === "change-staged-folder") {
       const sIdx = parseInt(el.dataset.sidx, 10);
@@ -4696,7 +4726,13 @@
 
   document.addEventListener("input", function (e) {
     const el = e.target;
-    const action = el.getAttribute("data-action");
+    if (el && el.id === "font-size-slider") {
+      const idx = parseInt(el.value, 10);
+      const nextSize = FONT_SCALE_KEYS[idx] || "sm";
+      applyFontSize(nextSize);
+      return;
+    }
+    const action = el ? el.getAttribute("data-action") : "";
     if (action === "edit-staged-ch") {
       const sIdx = parseInt(el.dataset.sidx);
       const cIdx = parseInt(el.dataset.cidx);
@@ -8741,8 +8777,8 @@
     } else if (action === "set-font-size") {
       const size = ds.size || "sm";
       applyFontSize(size);
-      const labelMap = { sm: "小", md: "中", lg: "大" };
-      showToast("🔤 字體已切換為：" + (labelMap[size] || "小"));
+      const labelMap = { sm: "小 (100%)", md: "中 (112%)", lg: "大 (125%)", xl: "特大 (138%)", "2xl": "超大 (152%)", "3xl": "極大 (168%)" };
+      showToast("🔍 介面縮放已切換為：" + (labelMap[size] || "小 (100%)"));
     } else if (typeof window[action] === "function") {
       window[action](ds);
     }
