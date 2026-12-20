@@ -2841,14 +2841,18 @@
     if (st) st.checked = !!state.darkMode;
   }
 
-  const FONT_SCALE_KEYS = ["sm", "md", "lg", "xl", "2xl", "3xl"];
+  const FONT_SCALE_KEYS = ["sm", "md", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl", "7xl"];
   const FONT_SCALE_NAMES = {
-    sm: "小 (100%)",
-    md: "中 (112%)",
-    lg: "大 (125%)",
-    xl: "特大 (138%)",
-    "2xl": "超大 (152%)",
-    "3xl": "極大 (168%)"
+    sm: "標準",
+    md: "舒適",
+    lg: "偏大",
+    xl: "大",
+    "2xl": "加大",
+    "3xl": "特大",
+    "4xl": "超大",
+    "5xl": "極大",
+    "6xl": "巨幅",
+    "7xl": "極致"
   };
 
   function applyFontSize(size) {
@@ -2871,7 +2875,7 @@
     }
     const label = document.getElementById("font-size-label");
     if (label) {
-      label.textContent = FONT_SCALE_NAMES[size] || "小 (100%)";
+      label.textContent = FONT_SCALE_NAMES[size] || "標準";
     }
 
     const btns = document.querySelectorAll('[data-action="set-font-size"]');
@@ -8777,8 +8781,8 @@
     } else if (action === "set-font-size") {
       const size = ds.size || "sm";
       applyFontSize(size);
-      const labelMap = { sm: "小 (100%)", md: "中 (112%)", lg: "大 (125%)", xl: "特大 (138%)", "2xl": "超大 (152%)", "3xl": "極大 (168%)" };
-      showToast("🔍 介面縮放已切換為：" + (labelMap[size] || "小 (100%)"));
+      const label = FONT_SCALE_NAMES[size] || "標準";
+      showToast("🔍 介面縮放已切換為：" + label);
     } else if (typeof window[action] === "function") {
       window[action](ds);
     }
@@ -9314,7 +9318,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v128";
+    var APP_VER = "v129";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 

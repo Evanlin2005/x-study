@@ -1261,48 +1261,52 @@
 
     .toast-wrap {
       position: fixed;
-      top: max(12px, env(safe-area-inset-top));
+      top: max(14px, env(safe-area-inset-top));
       left: 50%;
       transform: translateX(-50%);
       z-index: 95;
       pointer-events: none;
-      width: min(92vw, 360px);
+      width: min(calc(92vw / var(--ui-zoom, 1)), 360px);
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 8px;
     }
     .toast-item {
-      background: rgba(255, 255, 255, 0.88);
+      background: rgba(255, 255, 255, 0.72);
       color: #0f1419;
-      border: 1px solid rgba(15, 20, 25, 0.08);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
-      border-radius: 14px;
-      padding: 10px 14px;
+      border: 1px solid rgba(255, 255, 255, 0.68);
+      backdrop-filter: blur(24px) saturate(190%);
+      -webkit-backdrop-filter: blur(24px) saturate(190%);
+      border-radius: 22px;
+      padding: 10px 18px;
       font-size: 13px;
       font-weight: 600;
-      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
-      border-left: 3.5px solid var(--xblue);
+      letter-spacing: 0.01em;
+      line-height: 1.45;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+      width: fit-content;
+      max-width: 100%;
+      max-height: 160px;
+      overflow-y: auto;
+      text-align: center;
+      word-break: break-word;
       pointer-events: auto;
       touch-action: none;
       user-select: none;
-      transition: transform 0.22s ease, opacity 0.22s ease;
-      animation: x-toast-in 0.22s ease-out;
-      text-align: left;
-      max-width: min(90vw, 380px);
-      max-height: 160px;
-      overflow-y: auto;
-      word-break: break-word;
-      line-height: 1.45;
+      transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease;
+      animation: x-toast-in 0.36s cubic-bezier(0.22, 1, 0.36, 1);
     }
     html.dark .toast-item {
-      background: rgba(24, 28, 34, 0.88);
-      color: #f7f9f9;
-      border-color: rgba(255, 255, 255, 0.12);
+      background: rgba(28, 32, 40, 0.72);
+      color: rgba(255, 255, 255, 0.96);
+      border-color: rgba(255, 255, 255, 0.16);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.14);
     }
-    .toast-item.toast-err { border-left-color: #f4212e; }
-    .toast-item.toast-ok { border-left-color: #00ba7c; }
+    .toast-item.toast-ok { background: rgba(238, 252, 246, 0.76); border-color: rgba(16, 185, 129, 0.36); }
+    .toast-item.toast-err { background: rgba(255, 240, 243, 0.78); border-color: rgba(244, 63, 94, 0.36); }
+    html.dark .toast-item.toast-ok { background: rgba(14, 42, 34, 0.76); border-color: rgba(52, 211, 153, 0.34); }
+    html.dark .toast-item.toast-err { background: rgba(50, 18, 26, 0.78); border-color: rgba(251, 113, 133, 0.36); }
   
 /* === v74 Consolidated UI Patches & Module Styles (v59-v74) === */
 
@@ -1473,7 +1477,7 @@ html.dark .round-btn-secondary:hover {
   position: sticky;
   top: var(--smart-header-h, 96px);
   z-index: 20;
-  transition: top 0.22s cubic-bezier(0.2, 0, 0, 1);
+  transition: top 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 body.header-hidden .quick-ch-bar {
   top: 0;
@@ -1590,7 +1594,7 @@ html.dark .reels-opt.correct, html.dark .quiz-opt-btn.correct, html.dark .quiz-o
   left: 0 !important;
   right: 0 !important;
   margin: 0 auto !important;
-  transform: none !important;
+  transform: translateY(0) !important;
   width: 100% !important;
   max-width: 540px !important;
   height: 52px !important;
@@ -1603,6 +1607,19 @@ html.dark .reels-opt.correct, html.dark .quiz-opt-btn.correct, html.dark .quiz-o
   grid-template-columns: repeat(4, 1fr) !important;
   align-items: center !important;
   z-index: 35 !important;
+  opacity: 1 !important;
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.26s ease !important;
+  will-change: transform, opacity;
+}
+body.header-hidden .bottom-nav {
+  transform: translateY(115%) !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+body.header-hidden .floating-upload-fab {
+  opacity: 0 !important;
+  transform: scale(0.82) !important;
+  pointer-events: none !important;
 }
 html.dark .bottom-nav { background: rgba(0,0,0,0.85) !important; }
 .bottom-nav .nav-item { color: var(--text-muted) !important; gap: 0 !important; }
@@ -1610,17 +1627,21 @@ html.dark .bottom-nav { background: rgba(0,0,0,0.85) !important; }
 .bottom-nav .nav-item svg { width: 24px !important; height: 24px !important; stroke-width: 1.9 !important; }
 .bottom-nav .nav-item.active { color: var(--text) !important; }
 .bottom-nav .nav-item.active svg { stroke-width: 2.5 !important; }
-.bottom-nav .nav-item[data-action="open-upload"] {
+.floating-upload-fab {
   position: fixed !important;
   right: max(16px, calc(50% - 270px + 16px)) !important;
   bottom: 76px !important;
   left: auto !important;
-  transform: none !important;
-  width: 56px !important;
-  height: 56px !important;
-  z-index: 60 !important;
+  z-index: 45 !important;
+  width: auto !important;
+  height: auto !important;
   padding: 0 !important;
-  flex: none !important;
+  background: transparent !important;
+  border: none !important;
+  opacity: 1 !important;
+  transform: scale(1) !important;
+  transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1), transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) !important;
+  will-change: opacity, transform;
 }
 .nav-fab { width: 56px !important; height: 56px !important; border-radius: 50% !important; background: var(--xblue) !important; color: #fff !important; box-shadow: 0 4px 14px rgba(29,155,240,0.38) !important; display: flex !important; align-items: center !important; justify-content: center !important; transition: transform .15s ease, background-color .15s ease; }
 .nav-fab:hover { background: var(--xblue-hover) !important; transform: scale(1.04); }
@@ -1762,16 +1783,19 @@ html.dark .quiz-opt-btn:hover {
   max-width: 540px;
   z-index: 40;
   transform: translateY(0);
-  transition: transform 0.22s cubic-bezier(0.2, 0, 0, 1);
+  opacity: 1;
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.26s ease;
 }
 .smart-header.is-hidden {
   transform: translateY(-100%) !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 
 /* === Micro-animations & Toast (v110) === */
 @keyframes x-toast-in {
-  from { opacity: 0; transform: translateY(-10px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateY(-14px) scale(0.94); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @keyframes x-pop {
   0% { transform: scale(1); }
