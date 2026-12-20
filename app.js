@@ -100,7 +100,7 @@
     if (DriveSync.cfg) DriveSync.cfg.connected = false;
     DriveSync.setStatus("local");
     updateCloudSettingsUI();
-    showToast("🔒 雲端登入已過期，請重新點擊登入");
+    showToast("🔒 雲端登入已過期，點此一鍵續連 ☁️", function () { handleDriveConnect(); });
   }
 
   async function fetchGDrive(url, options = {}) {
@@ -116,21 +116,49 @@
     return res;
   }
 
-  function requestGDriveToken() {
+  function requestGDriveToken(options) {
+    const opts = options || {};
+    const isSilent = !!opts.silent;
     return new Promise((resolve, reject) => {
       try {
         if (!window.google || !google.accounts || !google.accounts.oauth2) {
           reject(new Error("Google Identity Services SDK 未載入"));
           return;
         }
-        const client = google.accounts.oauth2.initTokenClient({
+        let savedHint = "";
+        try {
+          savedHint = localStorage.getItem("xstudy_gdrive_hint") || "";
+        } catch (e) {}
+
+        let settled = false;
+        let timer = null;
+        const finishResolve = (val) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          resolve(val);
+        };
+        const finishReject = (err) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          reject(err);
+        };
+
+        if (isSilent) {
+          timer = setTimeout(() => {
+            finishReject(new Error("silent_timeout"));
+          }, 7000);
+        }
+
+        const clientCfg = {
           client_id: getDriveClientId(),
           scope: "https://www.googleapis.com/auth/drive.file",
-          callback: (response) => {
+          callback: async (response) => {
             try {
               if (!response || response.error || !response.access_token) {
                 const errMsg = (response && response.error) ? response.error : "未取得有效 Access Token";
-                reject(new Error(errMsg));
+                finishReject(new Error(errMsg));
                 return;
               }
               gdriveAccessToken = response.access_token;
@@ -142,22 +170,88 @@
                   expiresAt: gdriveTokenExpiresAt
                 }));
               } catch (e) {}
-              resolve(gdriveAccessToken);
+
+              try {
+                const aboutRes = await fetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)", {
+                  headers: { Authorization: "Bearer " + gdriveAccessToken }
+                });
+                if (aboutRes.ok) {
+                  const aboutData = await aboutRes.json();
+                  if (aboutData && aboutData.user && aboutData.user.emailAddress) {
+                    localStorage.setItem("xstudy_gdrive_hint", aboutData.user.emailAddress);
+                  }
+                }
+              } catch (e) {}
+
+              finishResolve(gdriveAccessToken);
             } catch (err) {
               console.error("[GIS Callback Error]", err);
-              reject(err);
+              finishReject(err);
             }
           },
           error_callback: (err) => {
             const errInfo = (err && (err.type || err.message)) ? (err.type || err.message) : "授權視窗關閉或出錯";
-            reject(new Error(errInfo));
+            finishReject(new Error(errInfo));
           }
-        });
-        client.requestAccessToken({ prompt: "select_account" });
+        };
+
+        if (savedHint && !opts.forceAccountSelect) {
+          clientCfg.hint = savedHint;
+        }
+
+        const client = google.accounts.oauth2.initTokenClient(clientCfg);
+
+        let reqOpts = {};
+        if (isSilent) {
+          reqOpts.prompt = "";
+        } else if (savedHint && !opts.forceAccountSelect) {
+          reqOpts.prompt = "";
+        } else {
+          reqOpts.prompt = "select_account";
+        }
+        client.requestAccessToken(reqOpts);
       } catch (err) {
         reject(err);
       }
     });
+  }
+
+  let _silentRenewInFlight = false;
+  let _lastSilentRenewFailAt = 0;
+
+  async function trySilentGDriveRenew(opts) {
+    if (_silentRenewInFlight) return false;
+    if (Date.now() - _lastSilentRenewFailAt < 180000) return false;
+    if (gdriveAccessToken && Date.now() < gdriveTokenExpiresAt - 600000) return true;
+    const hasConnectedBefore = (DriveSync.cfg && DriveSync.cfg.connected) || localStorage.getItem("xstudy_gdrive_hint") || localStorage.getItem("xstudy_gdrive_token");
+    const autoSyncEnabled = !(DriveSync.cfg && DriveSync.cfg.autoSync === false);
+    if (!hasConnectedBefore || !autoSyncEnabled) return false;
+
+    if (!window.google || !google.accounts || !google.accounts.oauth2) {
+      await new Promise(r => setTimeout(r, 1200));
+      if (!window.google || !google.accounts || !google.accounts.oauth2) return false;
+    }
+
+    _silentRenewInFlight = true;
+    try {
+      await requestGDriveToken({ silent: true });
+      if (DriveSync.cfg) DriveSync.cfg.connected = true;
+      updateCloudSettingsUI();
+      if (typeof DriveSync.autoCheckRemoteOnBoot === "function") {
+        DriveSync.autoCheckRemoteOnBoot();
+      }
+      _silentRenewInFlight = false;
+      return true;
+    } catch (err) {
+      _silentRenewInFlight = false;
+      _lastSilentRenewFailAt = Date.now();
+      const runOpts = opts || {};
+      if (runOpts.notifyOnFail && !window._silentRenewNotified) {
+        window._silentRenewNotified = true;
+        showToast("✨ 雲端連線待續期，點此一鍵續連 ☁️", function () { handleDriveConnect(); });
+      }
+      return false;
+    }
   }
 
   const YGGDRASIL_SVG =
@@ -1259,7 +1353,15 @@
           let hasLocalChapters = false;
           if (lBook) {
             const sampleChKey = chKey(bid, 0);
-            if (chapterCache[sampleChKey]) hasLocalChapters = true;
+            if (chapterCache[sampleChKey]) {
+              hasLocalChapters = true;
+            } else {
+              const localCh0 = await PersistentDB.getChapter(sampleChKey);
+              if (localCh0) {
+                chapterCache[sampleChKey] = localCh0;
+                hasLocalChapters = true;
+              }
+            }
           }
 
           if (lBook && hasLocalChapters && lUpdatedAt >= rUpdatedAt) {
@@ -1462,6 +1564,7 @@
         if (this.dirtyIndex) {
           this.dirtyIndex = false;
           await this.call("save_index", { data: buildSettingsIndex() });
+          try { localStorage.removeItem("xstudy_pending_index_sync"); } catch (e) {}
         }
         this.setStatus("synced");
       } catch (err) {
@@ -1496,6 +1599,8 @@
             full.legacyChapters,
           );
           showToast("☁️ 已從雲端同步最新進度");
+        } else if (localStorage.getItem("xstudy_pending_index_sync") === "1") {
+          this.enqueueIndex();
         }
         this.setStatus("synced");
       } catch (e) {
@@ -1950,6 +2055,9 @@
       localStorage.setItem("xstudy_gemini_model", state.customModel);
       PersistentDB.setKV("custom_model", state.customModel);
     }
+    if (!DriveSync.cfg.connected || !isGDriveLoggedIn()) {
+      try { localStorage.setItem("xstudy_pending_index_sync", "1"); } catch (e) {}
+    }
     DriveSync.enqueueIndex();
   }
 
@@ -2030,8 +2138,20 @@
   async function applyRestoredPayload(indexData, booksData, legacyChapters) {
     if (!indexData && !booksData) return;
     if (indexData) {
-      if (indexData.profile)
-        state.profile = Object.assign(state.profile, indexData.profile);
+      if (indexData.profile) {
+        const localProfTs = (state.profile && state.profile.updatedAt) || 0;
+        const remoteProfTs = (indexData.profile && indexData.profile.updatedAt) || 0;
+        let hasPending = false;
+        try { hasPending = localStorage.getItem("xstudy_pending_index_sync") === "1"; } catch (e) {}
+        const localStateTs = state.updatedAt || 0;
+        const remoteStateTs = indexData.updatedAt || 0;
+        const shouldOverwrite = remoteProfTs >= localProfTs && !(hasPending && localStateTs > remoteStateTs);
+        if (shouldOverwrite) {
+          state.profile = Object.assign({}, indexData.profile);
+        } else {
+          state.profile = Object.assign({}, indexData.profile, state.profile);
+        }
+      }
       if (Array.isArray(indexData.folders)) state.folders = indexData.folders;
       if (Array.isArray(indexData.books) && indexData.books.length) {
         const remoteBookIds = {};
@@ -2062,24 +2182,48 @@
         state.retweets = Object.assign(state.retweets, indexData.retweets);
       if (indexData.bookmarks)
         state.bookmarks = Object.assign(state.bookmarks, indexData.bookmarks);
-      if (indexData.quizResults)
-        state.quizResults = Object.assign(
-          state.quizResults,
-          indexData.quizResults,
-        );
-      if (indexData.chapterStats)
-        state.chapterStats = Object.assign(
-          state.chapterStats || {},
-          indexData.chapterStats,
-        );
+      if (indexData.quizResults) {
+        state.quizResults = state.quizResults || {};
+        Object.keys(indexData.quizResults).forEach(function (pid) {
+          const rem = indexData.quizResults[pid];
+          const loc = state.quizResults[pid];
+          if (!loc) {
+            state.quizResults[pid] = rem;
+          } else {
+            state.quizResults[pid] = {
+              answered: Math.max(loc.answered || 0, rem.answered || 0),
+              correct: Math.max(loc.correct || 0, rem.correct || 0),
+              passed: Boolean(loc.passed || rem.passed),
+              answers: Object.assign({}, rem.answers || {}, loc.answers || {})
+            };
+          }
+        });
+      }
+      if (indexData.chapterStats) {
+        state.chapterStats = state.chapterStats || {};
+        Object.keys(indexData.chapterStats).forEach(function (ck) {
+          const rem = indexData.chapterStats[ck];
+          const loc = state.chapterStats[ck];
+          if (!loc) {
+            state.chapterStats[ck] = rem;
+          } else {
+            state.chapterStats[ck] = {
+              rounds: Math.max(loc.rounds || 0, rem.rounds || 0),
+              answered: Math.max(loc.answered || 0, rem.answered || 0),
+              correct: Math.max(loc.correct || 0, rem.correct || 0)
+            };
+          }
+        });
+      }
       if (indexData.combo !== undefined) state.combo = indexData.combo;
       if (indexData.maxCombo !== undefined)
-        state.maxCombo = Math.max(state.maxCombo, indexData.maxCombo);
+        state.maxCombo = Math.max(state.maxCombo || 0, indexData.maxCombo);
       if (indexData.totalAnswered !== undefined)
-        state.totalAnswered = indexData.totalAnswered;
+        state.totalAnswered = Math.max(state.totalAnswered || 0, indexData.totalAnswered || 0);
       if (indexData.totalCorrect !== undefined)
-        state.totalCorrect = indexData.totalCorrect;
-      if (indexData.updatedAt) state.updatedAt = indexData.updatedAt;
+        state.totalCorrect = Math.max(state.totalCorrect || 0, indexData.totalCorrect || 0);
+      if (indexData.updatedAt)
+        state.updatedAt = Math.max(state.updatedAt || 0, indexData.updatedAt || 0);
       if (indexData.customApiKey && indexData.customApiKey.trim()) {
         state.customApiKey = indexData.customApiKey.trim();
         localStorage.setItem("xstudy_gemini_api_key", state.customApiKey);
@@ -2160,6 +2304,9 @@
     renderLibraryView();
     updateReelsModalUI();
     updateCloudSettingsUI();
+    if (localStorage.getItem("xstudy_pending_index_sync") === "1" && DriveSync.cfg.connected && isGDriveLoggedIn()) {
+      DriveSync.enqueueIndex();
+    }
   }
 
   function updateCloudSettingsUI() {
@@ -2247,14 +2394,34 @@
         DriveSync.setStatus("synced");
       }
       updateCloudSettingsUI();
-      DriveSync.autoCheckRemoteOnBoot();
+      if (isGDriveLoggedIn()) {
+        DriveSync.autoCheckRemoteOnBoot();
+      } else {
+        trySilentGDriveRenew({ notifyOnFail: true });
+      }
     } else {
       DriveSync.cfg.clientId = gasClientId;
       if (!isGDriveLoggedIn()) {
         DriveSync.setStatus("local");
+        trySilentGDriveRenew({ notifyOnFail: true });
+      } else {
+        DriveSync.autoCheckRemoteOnBoot();
       }
       updateCloudSettingsUI();
     }
+
+    document.addEventListener("visibilitychange", function() {
+      if (document.visibilityState === "visible") {
+        if (!isGDriveLoggedIn()) {
+          trySilentGDriveRenew({ notifyOnFail: false });
+        }
+      }
+    });
+    setInterval(function() {
+      if (!isGDriveLoggedIn() && document.visibilityState === "visible") {
+        trySilentGDriveRenew({ notifyOnFail: false });
+      }
+    }, 600000);
   }
 
   // =========================================================================
@@ -4842,6 +5009,7 @@
         gdriveTokenExpiresAt = 0;
         try {
           localStorage.removeItem("xstudy_gdrive_token");
+          localStorage.removeItem("xstudy_gdrive_hint");
         } catch (e) {}
         if (DriveSync.cfg) DriveSync.cfg.connected = false;
         DriveSync.setStatus("local");
@@ -5943,6 +6111,7 @@
       name: (name && name.value.trim()) || "林羿帆",
       handle: (handle && handle.value.trim()) || "@yifan_dent",
       bio: (bio && bio.value.trim()) || "把滑推特的時間拿來刷期末共筆 🔥",
+      updatedAt: Date.now(),
     };
 
     persistIndexOnly();
@@ -9321,7 +9490,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v130";
+    var APP_VER = "v131";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
