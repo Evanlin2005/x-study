@@ -20,8 +20,6 @@
       --amber-soft: rgba(245, 158, 11, 0.14);
       --rose: #f91880;
       --rose-soft: rgba(249, 24, 128, 0.12);
-      --purple: #7856ff;
-      --purple-soft: rgba(120, 86, 255, 0.12);
       --shadow: 0 12px 32px rgba(15, 20, 25, 0.14);
       --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
     }
@@ -450,9 +448,12 @@
     .media-img-wrap {
       position: relative;
       cursor: zoom-in;
-      background: #0f172a;
+      background: var(--surface-2, rgba(15,20,25,0.06));
       display: block;
       width: 100%;
+      border: none;
+      padding: 0;
+      min-height: 150px;
     }
     .media-img {
       display: block;
@@ -554,8 +555,8 @@
       border-radius: 999px;
       font-size: 12px;
       font-weight: 700;
-      background: var(--purple-soft);
-      color: var(--purple);
+      background: var(--surface-2, rgba(15,20,25,0.06));
+      color: var(--text-muted);
       white-space: nowrap;
     }
     .deep-btn:disabled { opacity: 0.6; cursor: wait; }
