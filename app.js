@@ -1276,20 +1276,30 @@
                 const textBundle = JSON.parse(tText);
                 booksData[bid] = textBundle;
 
-                let hasLocalImgs = false;
+                let needCloudImgs = false;
                 if (textBundle && textBundle.chaptersData) {
                   const cKeys = Object.keys(textBundle.chaptersData);
                   for (let ci = 0; ci < cKeys.length; ci++) {
                     const cIdx = parseInt(cKeys[ci], 10);
-                    const localCh = chapterCache[chKey(bid, cIdx)];
-                    if (localCh && localCh.pageImages && Object.keys(localCh.pageImages).length > 0) {
-                      hasLocalImgs = true;
-                      break;
+                    if (!textBundle.chaptersData[cIdx].pageImages || Object.keys(textBundle.chaptersData[cIdx].pageImages).length === 0) {
+                      const k = chKey(bid, cIdx);
+                      let localCh = chapterCache[k];
+                      if (!localCh) {
+                        localCh = await PersistentDB.getChapter(k);
+                        if (localCh) chapterCache[k] = localCh;
+                      }
+                      if (localCh && localCh.pageImages && Object.keys(localCh.pageImages).length > 0) {
+                        textBundle.chaptersData[cIdx].pageImages = localCh.pageImages;
+                      } else {
+                        needCloudImgs = true;
+                      }
+                    } else {
+                      // Already has images in textBundle, keep it
                     }
                   }
                 }
 
-                if (!hasLocalImgs) {
+                if (needCloudImgs) {
                   const imgFileId = fileMap[`book_${bid}_imgs.json`];
                   if (imgFileId) {
                     try {
@@ -1301,27 +1311,19 @@
                           const imgKeys = Object.keys(imgBundle.chaptersData);
                           for (let ii = 0; ii < imgKeys.length; ii++) {
                             const icIdx = imgKeys[ii];
-                            if (textBundle.chaptersData[icIdx]) {
-                              textBundle.chaptersData[icIdx].pageImages = imgBundle.chaptersData[icIdx].pageImages || {};
+                            const cloudImgs = imgBundle.chaptersData[icIdx] && imgBundle.chaptersData[icIdx].pageImages;
+                            if (cloudImgs && Object.keys(cloudImgs).length > 0) {
+                              const curImgs = textBundle.chaptersData[icIdx] && textBundle.chaptersData[icIdx].pageImages;
+                              if (!curImgs || Object.keys(curImgs).length === 0) {
+                                if (!textBundle.chaptersData[icIdx]) textBundle.chaptersData[icIdx] = {};
+                                textBundle.chaptersData[icIdx].pageImages = cloudImgs;
+                              }
                             }
                           }
                         }
                       }
                     } catch (e) {
                       console.warn("[load_all] 讀取圖片檔失敗:", bid, e);
-                    }
-                  } else {
-                    // Backward compatibility: textBundle may already contain pageImages if legacy
-                  }
-                } else {
-                  if (textBundle && textBundle.chaptersData) {
-                    const cKeys = Object.keys(textBundle.chaptersData);
-                    for (let ci = 0; ci < cKeys.length; ci++) {
-                      const cIdx = parseInt(cKeys[ci], 10);
-                      const localCh = chapterCache[chKey(bid, cIdx)];
-                      if (localCh && localCh.pageImages) {
-                        textBundle.chaptersData[cIdx].pageImages = localCh.pageImages;
-                      }
                     }
                   }
                 }
@@ -1655,9 +1657,92 @@
     return f ? f.icon + " " + f.name : "未分類";
   }
 
+  async function recoverBookImagesFromCloud(bookId, silent) {
+    if (!bookId || !DriveSync || !DriveSync.cfg || !DriveSync.cfg.connected || !isGDriveLoggedIn()) return 0;
+    window._imgRecoverTried = window._imgRecoverTried || new Set();
+    window._imgRecoverInFlight = window._imgRecoverInFlight || new Set();
+    const key = String(bookId);
+    if (window._imgRecoverTried.has(key) || window._imgRecoverInFlight.has(key)) return 0;
+    window._imgRecoverInFlight.add(key);
+
+    let recoveredCount = 0;
+    try {
+      const res = await DriveSync.call("load_book_imgs", { bookId: bookId });
+      window._imgRecoverTried.add(key);
+      if (res && res.data && res.data.chaptersData) {
+        const cloudChapters = res.data.chaptersData;
+        const cKeys = Object.keys(cloudChapters);
+        for (let i = 0; i < cKeys.length; i++) {
+          const icIdx = cKeys[i];
+          const cloudCh = cloudChapters[icIdx];
+          const cloudImgs = cloudCh && cloudCh.pageImages;
+          if (cloudImgs && Object.keys(cloudImgs).length > 0) {
+            const k = chKey(bookId, parseInt(icIdx, 10));
+            let localCh = chapterCache[k];
+            if (!localCh) {
+              localCh = await PersistentDB.getChapter(k);
+            }
+            if (localCh) {
+              const localImgs = localCh.pageImages || {};
+              if (Object.keys(localImgs).length === 0 || Object.keys(cloudImgs).some(function(pg) { return !localImgs[pg]; })) {
+                localCh.pageImages = Object.assign({}, cloudImgs, localImgs);
+                chapterCache[k] = localCh;
+                await PersistentDB.setChapter(k, localCh);
+                recoveredCount += Object.keys(cloudImgs).filter(function(pg) { return !localImgs[pg]; }).length || Object.keys(cloudImgs).length;
+              }
+            } else {
+              const newCh = {
+                bookId: bookId,
+                index: parseInt(icIdx, 10),
+                pageImages: cloudImgs,
+                posts: [],
+                rawText: ""
+              };
+              chapterCache[k] = newCh;
+              await PersistentDB.setChapter(k, newCh);
+              recoveredCount += Object.keys(cloudImgs).length;
+            }
+          }
+        }
+
+        if (recoveredCount > 0) {
+          const book = state.books.find(function (b) { return String(b.id) === String(bookId); });
+          if (book && Array.isArray(book.chapters)) {
+            let totalImgs = 0;
+            book.chapters.forEach(function(ch) {
+              const cIdx = (ch.index !== undefined && ch.index !== null) ? ch.index : ch.idx;
+              const chCache = chapterCache[chKey(bookId, cIdx)];
+              if (chCache && chCache.pageImages) {
+                const cnt = Object.keys(chCache.pageImages).length;
+                ch.imageCount = cnt;
+                totalImgs += cnt;
+              }
+            });
+            book.imageCount = totalImgs;
+          }
+          if (String(state.currentBookId) === String(bookId)) {
+            const _sy = window.scrollY;
+            renderFeed(true);
+            window.scrollTo(0, _sy);
+          }
+          if (!silent) {
+            showToast("🖼️ 已從雲端自動補回 " + recoveredCount + " 張教材圖表");
+          }
+        }
+      }
+    } catch (e) {
+      console.warn("[recoverBookImagesFromCloud] 失敗:", bookId, e);
+    } finally {
+      window._imgRecoverInFlight.delete(key);
+    }
+    return recoveredCount;
+  }
+
   async function ensureChapter(bookId, chIdx) {
     const k = chKey(bookId, chIdx);
-    if (chapterCache[k]) return chapterCache[k];
+    if (chapterCache[k]) {
+      return chapterCache[k];
+    }
     const local = await PersistentDB.getChapter(k);
     if (local) {
       local.posts = sanitizePosts(local.posts || []);
@@ -1674,7 +1759,10 @@
           cData.pageImages = cData.pageImages || {};
           chapterCache[k] = cData;
           await PersistentDB.setChapter(k, cData);
-          return cData;
+          if (Object.keys(cData.pageImages).length === 0) {
+            await recoverBookImagesFromCloud(bookId, true);
+          }
+          return chapterCache[k];
         }
       } catch (e) {}
     }
@@ -1692,6 +1780,24 @@
             ? ch.idx
             : i;
       await ensureChapter(book.id, chIdx);
+    }
+    let needsRecovery = false;
+    for (let i = 0; i < book.chapters.length; i++) {
+      const ch = book.chapters[i];
+      const chIdx = (ch.index !== undefined && ch.index !== null) ? ch.index : (ch.idx !== undefined && ch.idx !== null ? ch.idx : i);
+      const k = chKey(book.id, chIdx);
+      const chData = chapterCache[k];
+      const hasImg = chData && chData.pageImages && Object.keys(chData.pageImages).length > 0;
+      if (!hasImg) {
+        const hasPostsNeedImg = chData && Array.isArray(chData.posts) && chData.posts.some(function(p) { return p.needsImage && p.sourcePage; });
+        if (hasPostsNeedImg || (ch.imageCount && ch.imageCount > 0)) {
+          needsRecovery = true;
+          break;
+        }
+      }
+    }
+    if (needsRecovery && DriveSync.cfg.connected && isGDriveLoggedIn()) {
+      await recoverBookImagesFromCloud(book.id, false);
     }
   }
 
@@ -1750,8 +1856,10 @@
 
   function getPostImage(post) {
     if (!post || !post.needsImage || !post.sourcePage) return null;
-    const ch = chapterCache[chKey(post._bookId, post._chIdx)];
-    return (ch && ch.pageImages && ch.pageImages[post.sourcePage]) || null;
+    const bid = post._bookId !== undefined && post._bookId !== null ? post._bookId : state.currentBookId;
+    const cidx = post._chIdx !== undefined && post._chIdx !== null ? post._chIdx : state.selectedChapterIdx;
+    const ch = chapterCache[chKey(bid, cidx)];
+    return (ch && ch.pageImages && (ch.pageImages[post.sourcePage] || ch.pageImages[String(post.sourcePage)])) || null;
   }
 
   function getPostDeepItems(post) {
@@ -2004,7 +2112,14 @@
             const cData = bundle.chaptersData[cIdx];
             const k = chKey(bid, cIdx);
             cData.posts = sanitizePosts(cData.posts || []);
-            cData.pageImages = cData.pageImages || {};
+            if (!cData.pageImages || Object.keys(cData.pageImages).length === 0) {
+              const prevCh = chapterCache[k] || (await PersistentDB.getChapter(k));
+              if (prevCh && prevCh.pageImages && Object.keys(prevCh.pageImages).length > 0) {
+                cData.pageImages = prevCh.pageImages;
+              } else {
+                cData.pageImages = {};
+              }
+            }
             chapterCache[k] = cData;
             await PersistentDB.setChapter(k, cData);
           }
@@ -2018,7 +2133,14 @@
         const lData = legacyChapters[lk];
         if (lData) {
           lData.posts = sanitizePosts(lData.posts || []);
-          lData.pageImages = lData.pageImages || {};
+          if (!lData.pageImages || Object.keys(lData.pageImages).length === 0) {
+            const prevCh = chapterCache[lk] || (await PersistentDB.getChapter(lk));
+            if (prevCh && prevCh.pageImages && Object.keys(prevCh.pageImages).length > 0) {
+              lData.pageImages = prevCh.pageImages;
+            } else {
+              lData.pageImages = {};
+            }
+          }
           chapterCache[lk] = lData;
           await PersistentDB.setChapter(lk, lData);
         }
@@ -2853,7 +2975,7 @@
     }
     const imgUrl = getPostImage(post);
     const { body, guide } = splitImgGuide(post.text);
-    const hasValidImage = !!(imgUrl && guide && String(guide).trim().length > 0);
+    const hasValidImage = !!imgUrl;
 
     return [
       '<article class="tweet-card ' +
@@ -5293,18 +5415,18 @@
       const mediaCapEl = mediaCard && mediaCard.querySelector(".media-caption");
       if (mediaCapEl) captionText = mediaCapEl.textContent.trim();
     }
-    if (!captionText && p) {
-      captionText = "第 " + (p.sourcePage || 1) + " 頁圖表";
-    }
+    const cleanCaption = String(captionText || "").trim();
 
     const topBar = document.querySelector(".lightbox-top");
     if (topBar) {
-      if (captionText) {
+      if (cleanCaption) {
         topBar.style.display = "flex";
         const cap = document.getElementById("lb-caption");
-        if (cap) cap.innerHTML = renderHighlightText(captionText);
+        if (cap) cap.innerHTML = renderHighlightText(cleanCaption);
       } else {
         topBar.style.display = "none";
+        const cap = document.getElementById("lb-caption");
+        if (cap) cap.innerHTML = "";
       }
     }
 
@@ -5313,7 +5435,7 @@
     if (guidePanel && guideEl) {
       if (cleanGuide) {
         guideEl.innerHTML = renderHighlightText(cleanGuide);
-        guidePanel.style.display = "flex";
+        guidePanel.style.display = "";
       } else {
         guideEl.innerHTML = "";
         guidePanel.style.display = "none";
@@ -5530,7 +5652,9 @@
     persistIndexOnly();
     const toggle = document.getElementById("set-mask-toggle");
     if (toggle) toggle.checked = state.maskKeywords;
-    renderFeed(false);
+    const _sy = window.scrollY;
+    renderFeed(true);
+    window.scrollTo(0, _sy);
     showToast(
       state.maskKeywords ? "🙈 已開啟塗黑關鍵字模式" : "👀 已關閉塗黑遮蔽",
     );
@@ -6753,9 +6877,10 @@
           const dividerHtml = '<div class="chapter-transition-divider" data-chapter-idx="' + nextIdx + '">' + dividerText + '</div>';
           let postsHtml = [];
           nextCache.posts.forEach(function (p, i) {
-            postsHtml.push(createTweetHTML(p, false));
+            const ep = Object.assign({}, p, { _bookId: _curB.id, _chIdx: nextIdx });
+            postsHtml.push(createTweetHTML(ep, false));
             if (state.pushMode === "inline" && (i + 1) % state.pushFreq === 0) {
-              postsHtml.push(createReelsInlineHTML(p, i));
+              postsHtml.push(createReelsInlineHTML(ep, i));
             }
           });
           feed.insertAdjacentHTML("beforeend", dividerHtml + postsHtml.join(""));
@@ -6784,9 +6909,10 @@
             const dividerHtml = '<div class="chapter-transition-divider" data-chapter-idx="' + nextIdx + '">' + dividerText + '</div>';
             let postsHtml = [];
             generatedCache.posts.forEach(function (p, i) {
-              postsHtml.push(createTweetHTML(p, false));
+              const ep = Object.assign({}, p, { _bookId: _curB.id, _chIdx: nextIdx });
+              postsHtml.push(createTweetHTML(ep, false));
               if (state.pushMode === "inline" && (i + 1) % state.pushFreq === 0) {
-                postsHtml.push(createReelsInlineHTML(p, i));
+                postsHtml.push(createReelsInlineHTML(ep, i));
               }
             });
             feed.insertAdjacentHTML("beforeend", dividerHtml + postsHtml.join(""));
@@ -7252,8 +7378,15 @@
         }
       }
 
+      const combinedImages = {};
       for (let i = minIdx; i <= maxIdx; i++) {
         const oldKey = chKey(book.id, i);
+        const cache = chapterCache[oldKey] || (await PersistentDB.getChapter(oldKey));
+        if (cache && cache.pageImages) {
+          Object.keys(cache.pageImages).forEach(function(pg) {
+            combinedImages[pg] = cache.pageImages[pg];
+          });
+        }
         delete chapterCache[oldKey];
       }
 
@@ -7264,15 +7397,44 @@
       for (let k = 0; k < newChapters.length; k++) {
         const newIdx = minIdx + k;
         const newKey = chKey(book.id, newIdx);
+        const startP = newChapters[k].startPage || 1;
+        const endP = newChapters[k].endPage || startP;
+        const assignedImages = {};
+        const imgKeys = Object.keys(combinedImages);
+        imgKeys.forEach(function(pgStr) {
+          const pgNum = parseInt(pgStr, 10);
+          if (!isNaN(pgNum) && pgNum >= startP && pgNum <= endP) {
+            assignedImages[pgStr] = combinedImages[pgStr];
+          }
+        });
+        if (Object.keys(assignedImages).length === 0 && imgKeys.length > 0 && k === 0) {
+          Object.assign(assignedImages, combinedImages);
+        }
         chapterCache[newKey] = {
           bookId: book.id,
           index: newIdx,
           title: newChapters[k].title,
           rawText: combinedRawText.slice(0, 5000),
-          pageImages: {},
+          pageImages: assignedImages,
           posts: []
         };
+        newChapters[k].imageCount = Object.keys(assignedImages).length;
         await persistChapterAndBook(book, newIdx);
+      }
+
+      if (Object.keys(combinedImages).length > 0) {
+        book._imgsSynced = false;
+        if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected && typeof buildImageBookBundle === "function") {
+          try {
+            const imgBundle = await buildImageBookBundle(book);
+            if (imgBundle) {
+              await DriveSync.call("save_book_imgs", { bookId: book.id, data: imgBundle });
+              book._imgsSynced = true;
+            }
+          } catch (e) {
+            console.warn("[executeChapterResplit] 儲存圖片雲端 bundle 失敗:", e);
+          }
+        }
       }
 
       state.selectedChapterIdx = minIdx;
@@ -7723,7 +7885,6 @@
         showToast("⏳ 背景正在生成這則詳細資訊，請稍候 1～2 秒再點展開");
         return;
       }
-      window._deepGeneratingIds.add(pid);
       let p = null;
       let targetCacheKey = null;
       const posts = getPostsForCurrentBook();
@@ -7792,6 +7953,7 @@
         btn.innerHTML = "生成詳細內容中...";
       }
       try {
+        window._deepGeneratingIds.add(pid);
         await ensureChapter(p._bookId, p._chIdx);
         const k = targetCacheKey || chKey(p._bookId, p._chIdx);
         const chData = chapterCache[k];
@@ -9122,7 +9284,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v125";
+    var APP_VER = "v127";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
