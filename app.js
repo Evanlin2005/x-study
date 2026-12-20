@@ -7239,9 +7239,14 @@
     const headerEl = document.querySelector(".smart-header") || document.querySelector(".top-header");
     const appShell = document.getElementById("app-shell");
     if (headerEl) {
-      document.documentElement.style.setProperty('--smart-header-h', headerEl.offsetHeight + 'px');
+      const computed = getComputedStyle(document.documentElement);
+      const uiZoom = parseFloat(computed.getPropertyValue("--ui-zoom")) || 1;
+      const chromeZoom = parseFloat(computed.getPropertyValue("--ui-chrome-zoom")) || 1;
+      const chromeRatio = chromeZoom / uiZoom;
+      const effectiveH = Math.round(headerEl.offsetHeight * chromeRatio);
+      document.documentElement.style.setProperty('--smart-header-h', effectiveH + 'px');
       if (appShell) {
-        appShell.style.paddingTop = headerEl.offsetHeight + "px";
+        appShell.style.paddingTop = effectiveH + "px";
       }
     }
   }
@@ -9490,7 +9495,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v132";
+    var APP_VER = "v133";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 

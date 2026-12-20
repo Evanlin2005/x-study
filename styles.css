@@ -1214,6 +1214,7 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
+      zoom: calc(var(--ui-zoom, 1) / var(--ui-chrome-zoom, 1));
     }
     .book-card.active-book { border-color: var(--xblue); box-shadow: 0 0 0 2px var(--xblue-soft); }
 
@@ -1628,6 +1629,7 @@ html.dark .reels-opt.correct, html.dark .quiz-opt-btn.correct, html.dark .quiz-o
   align-items: center !important;
   z-index: 35 !important;
   opacity: 1 !important;
+  zoom: calc(var(--ui-chrome-zoom, 1) / var(--ui-zoom, 1)) !important;
   transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.26s ease !important;
   will-change: transform, opacity;
 }
@@ -1659,6 +1661,7 @@ html.dark .bottom-nav { background: rgba(0,0,0,0.85) !important; }
   background: transparent !important;
   border: none !important;
   opacity: 1 !important;
+  zoom: calc(var(--ui-chrome-zoom, 1) / var(--ui-zoom, 1)) !important;
   transform: scale(1) !important;
   transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1), transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) !important;
   will-change: opacity, transform;
@@ -1802,6 +1805,7 @@ html.dark .quiz-opt-btn:hover {
   width: 100%;
   max-width: 540px;
   z-index: 40;
+  zoom: calc(var(--ui-chrome-zoom, 1) / var(--ui-zoom, 1)) !important;
   transform: translateY(0);
   opacity: 1;
   transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.26s ease;
