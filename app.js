@@ -2884,6 +2884,9 @@
       btn.classList.toggle("active", match);
       btn.setAttribute("aria-pressed", match ? "true" : "false");
     });
+    if (typeof updateAppShellPadding === "function") {
+      requestAnimationFrame(updateAppShellPadding);
+    }
   }
 
   function updateDrawerInfo() {
@@ -9318,7 +9321,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v129";
+    var APP_VER = "v130";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 

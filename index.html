@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>X-Study 推學 v6.0 — 全A旗艦即時同步與高畫質圖表版</title>
-  <link rel="stylesheet" href="styles.css?v=129">
+  <link rel="stylesheet" href="styles.css?v=130">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#1d9bf0">
@@ -45,18 +45,18 @@
     }
 
     /* 10 檔全介面等比縮放規則 (2A 滑桿) */
-    :root, body { --ui-zoom: 1; }
-    body[data-font-size="sm"] { --ui-zoom: 1; }
-    body[data-font-size="md"] { --ui-zoom: 1.12; }
-    body[data-font-size="lg"] { --ui-zoom: 1.25; }
-    body[data-font-size="xl"] { --ui-zoom: 1.38; }
-    body[data-font-size="2xl"] { --ui-zoom: 1.52; }
-    body[data-font-size="3xl"] { --ui-zoom: 1.68; }
-    body[data-font-size="4xl"] { --ui-zoom: 1.9; }
-    body[data-font-size="5xl"] { --ui-zoom: 2.15; }
-    body[data-font-size="6xl"] { --ui-zoom: 2.45; }
-    body[data-font-size="7xl"] { --ui-zoom: 2.8; }
-    html, body { overflow-x: hidden; }
+    :root, body { --ui-zoom: 1; --ch-bar-zoom: 1; }
+    body[data-font-size="sm"] { --ui-zoom: 1; --ch-bar-zoom: 1; }
+    body[data-font-size="md"] { --ui-zoom: 1.12; --ch-bar-zoom: 1; }
+    body[data-font-size="lg"] { --ui-zoom: 1.25; --ch-bar-zoom: 0.92; }
+    body[data-font-size="xl"] { --ui-zoom: 1.38; --ch-bar-zoom: 0.833; }
+    body[data-font-size="2xl"] { --ui-zoom: 1.52; --ch-bar-zoom: 0.757; }
+    body[data-font-size="3xl"] { --ui-zoom: 1.68; --ch-bar-zoom: 0.685; }
+    body[data-font-size="4xl"] { --ui-zoom: 1.9; --ch-bar-zoom: 0.605; }
+    body[data-font-size="5xl"] { --ui-zoom: 2.15; --ch-bar-zoom: 0.535; }
+    body[data-font-size="6xl"] { --ui-zoom: 2.45; --ch-bar-zoom: 0.469; }
+    body[data-font-size="7xl"] { --ui-zoom: 2.8; --ch-bar-zoom: 0.411; }
+    html, body { overflow-x: clip; }
     body > :not(#lightbox-modal) { zoom: var(--ui-zoom, 1); }
 
     /* 防彈窗於高倍率溢位 */
@@ -827,6 +827,6 @@
     }
   </script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script src="app.js?v=129"></script>
+  <script src="app.js?v=130"></script>
 </body>
 </html>

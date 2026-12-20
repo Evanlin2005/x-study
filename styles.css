@@ -1475,8 +1475,9 @@ html.dark .round-btn-secondary:hover {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   position: sticky;
-  top: var(--smart-header-h, 96px);
-  z-index: 20;
+  top: calc(var(--smart-header-h, 96px) / var(--ch-bar-zoom, 1));
+  zoom: var(--ch-bar-zoom, 1);
+  z-index: 25;
   transition: top 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 body.header-hidden .quick-ch-bar {
