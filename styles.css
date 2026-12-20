@@ -253,9 +253,28 @@
     }
     .tab-btn.active {
       background: transparent;
-      color: var(--text);
+      color: var(--xblue) !important;
       font-weight: 700;
-      border-bottom: 2px solid var(--xblue);
+      border-bottom: none !important;
+    }
+    .timeline-tabs .tab-btn.active::after,
+    .tab-btn.active::after {
+      display: none !important;
+      content: none !important;
+    }
+    .timeline-tabs .tab-btn.active svg,
+    .tab-btn.active svg {
+      stroke-width: 2.3 !important;
+      padding: 5px 14px;
+      width: auto !important;
+      height: 30px !important;
+      border-radius: 999px;
+      background: rgba(29, 155, 240, 0.12);
+      box-sizing: border-box;
+    }
+    html.dark .timeline-tabs .tab-btn.active svg,
+    html.dark .tab-btn.active svg {
+      background: rgba(29, 155, 240, 0.2);
     }
 
     /* 橫向章節篩選膠囊列 */
