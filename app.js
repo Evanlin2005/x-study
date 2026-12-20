@@ -3341,6 +3341,7 @@
     const book = getCurrentBook();
     const feed = document.getElementById("feed-container");
     if (!book || !feed) return;
+    const _preserveScrollY = feed.querySelector('[data-active-chapter]') ? window.scrollY : null;
     const pendingCount = book.chapters.filter(function (c, idx) {
       const chIdx =
         c.index !== undefined && c.index !== null
@@ -3462,14 +3463,7 @@
         .join("") +
       "</div>";
 
-    requestAnimationFrame(function () {
-      requestAnimationFrame(function () {
-        const activeChEl = document.querySelector('[data-active-chapter="true"]');
-        if (activeChEl) {
-          activeChEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
-      });
-    });
+    if (_preserveScrollY !== null) { window.scrollTo(0, _preserveScrollY); }
   }
 
   function syncHeaderChapterUI(chIdx) {
@@ -9284,7 +9278,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v127";
+    var APP_VER = "v128";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
