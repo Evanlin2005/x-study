@@ -1756,6 +1756,8 @@ html.dark .quiz-opt-btn:hover {
 .reels-opt .opt-label, .quiz-opt-btn .opt-label { flex-shrink: 0; white-space: nowrap; min-width: 22px; font-weight: 800; }
 .reels-opt .katex, .quiz-opt-btn .katex { vertical-align: baseline; line-height: 1; }
 .katex { font-size: 1.1em !important; }
+.katex-display { overflow-x: auto; overflow-y: hidden; max-width: 100%; }
+:not(.katex-display) > .katex { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; }
 .katex .mfrac { font-size: 1.18em !important; }
 
 /* Header progress bar & chapter transition / tag styles */

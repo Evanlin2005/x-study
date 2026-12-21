@@ -617,6 +617,14 @@
 
   function fixMathExpr(expr) {
     let e = String(expr || "").trim();
+    const textStore = [];
+    let textCounter = 0;
+    e = e.replace(/\\(?:text|mathrm)\s*\{[^}]*\}/g, function(match) {
+      const ph = "@@KTEXT_" + (textCounter++) + "@@";
+      textStore.push(match);
+      return ph;
+    });
+
     e = e.replace(/\x0crac/g, () => "\\frac")
          .replace(/\\rac(?=\s*[\{\da-zA-Z])/g, () => "\\frac")
          .replace(/\x09(imes|heta|ext|au|o\b)/g, (_, w) => "\\t" + w)
@@ -624,7 +632,12 @@
          .replace(/\x0d(ight|ho)/g, (_, w) => "\\r" + w);
     e = e.replace(/(?<!\\)\bfrac(\d)(\d)/g, (_, d1, d2) => "\\frac{" + d1 + "}{" + d2 + "}");
     e = e.replace(/(?<!\\)\bfrac(?=[\s0123456789{])/g, () => "\\frac");
-    e = e.replace(/(?<!\\)\b(omega|theta|alpha|beta|Delta|cdot|times)\b/g, (_, w) => "\\" + w);
+    e = e.replace(/(?<!\\)\bsqrt(?=\s*[\{\[\(0-9a-zA-Z])/g, () => "\\sqrt");
+    e = e.replace(/(?<!\\)\b(lambda|mu|sigma|gamma|phi|psi|pi|tau|epsilon|nabla|partial|infty|pm|approx|neq|leq|geq|vec|hat|bar|omega|theta|alpha|beta|Delta|cdot|times)\b/g, (_, w) => "\\" + w);
+
+    textStore.forEach(function (item, idx) {
+      e = e.split("@@KTEXT_" + idx + "@@").join(item);
+    });
     return e;
   }
 
@@ -660,7 +673,7 @@
       return placeholder;
     });
 
-    const inlineMathRegex = /(?<!\\)\$(?!\s|\$)([^\$\r\n\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]*?[^\s\$\r\n\\\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])\$(?!\d)/g;
+    const inlineMathRegex = /(?<!\\)\$(?!\s|\$)([^\$\r\n]{0,179}[^\s\$\r\n])\$(?!\d)/g;
     processed = processed.replace(inlineMathRegex, function (match, expr) {
       const placeholder = "@@KMATH_" + (counter++) + "@@";
       mathStore.push({ expr: fixMathExpr(expr), displayMode: false });
@@ -669,17 +682,26 @@
 
     processed = processed.replace(/(?<!\n)([：。！？])\s*([1-5]\.)/g, "$1\n$2");
 
-    processed = processed.replace(/(<[^>]+>)|(\b([A-Za-zωαβθτμλΔ])_([A-Za-z0-9]{1,3})\b)/g, function(match, tag, subMatch, l, sub) {
-      if (tag) return tag;
-      return l + "<sub>" + sub + "</sub>";
-    });
-
     const escaped = escapeHtml(processed);
     let highlighted = escaped
       .replace(/&lt;strong&gt;/gi, '<strong>')
       .replace(/&lt;\/strong&gt;/gi, '</strong>')
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/&lt;em&gt;/gi, '<em>')
+      .replace(/&lt;\/em&gt;/gi, '</em>')
+      .replace(/&lt;i&gt;/gi, '<i>')
+      .replace(/&lt;\/i&gt;/gi, '</i>')
+      .replace(/&lt;sub&gt;/gi, '<sub>')
+      .replace(/&lt;\/sub&gt;/gi, '</sub>')
+      .replace(/&lt;sup&gt;/gi, '<sup>')
+      .replace(/&lt;\/sup&gt;/gi, '</sup>')
+      .replace(/\*\*([\s\S]+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/(?<!\*)\*([^\s*][^*]*?[^\s*]|[^\s*])\*(?!\*)/g, '<em>$1</em>')
       .replace(/【([^】]+)】/g, '<strong>$1</strong>');
+
+    highlighted = highlighted.replace(/(<[^>]+>)|(@@KMATH_\d+@@)|(\b([A-Za-zωαβθτμλΔ])_([A-Za-z0-9]{1,3})\b)/g, function(match, tag, kmath, subMatch, l, sub) {
+      if (tag || kmath) return match;
+      return l + "<sub>" + sub + "</sub>";
+    });
 
     mathStore.forEach(function (item, idx) {
       const placeholder = "@@KMATH_" + idx + "@@";
@@ -1766,6 +1788,152 @@
     } catch (e) {}
   }
 
+  function loadReadingState() {
+    try {
+      const raw = localStorage.getItem("xstudy_reading_state_v1");
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && parsed.chapters) {
+        return parsed;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function saveReadingState(rs) {
+    try {
+      localStorage.setItem("xstudy_reading_state_v1", JSON.stringify(rs));
+    } catch (e) {}
+  }
+
+  let _isRestoringAnchor = false;
+  let _restoringAnchorTimer = null;
+  let _readingSyncTimer = null;
+  let _lastReadingSig = "";
+  let _lastUserScrollTs = 0;
+
+  function captureCurrentReadingAnchor(opts) {
+    if (_isRestoringAnchor) return;
+    if (typeof state === "undefined" || !state || state.view !== "home" || state.activeTab !== "recommend" || state.selectedChapterIdx < 0) return;
+    const bookId = state.currentBookId;
+    const chIdx = state.selectedChapterIdx;
+    if (!bookId) return;
+
+    const cards = document.querySelectorAll('article.tweet-card[data-post-id]');
+    if (!cards || cards.length === 0) return;
+
+    let targetCard = null;
+    let targetPostId = "";
+    let minDiff = Infinity;
+    const baselineY = 80;
+
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      const rect = card.getBoundingClientRect();
+      const diff = Math.abs(rect.top - baselineY);
+      if (rect.bottom > 0 && diff < minDiff) {
+        minDiff = diff;
+        targetCard = card;
+        targetPostId = card.getAttribute("data-post-id");
+      }
+    }
+
+    if (!targetCard || !targetPostId) return;
+
+    const rect = targetCard.getBoundingClientRect();
+    const offsetY = rect.top - baselineY;
+
+    let isCompleted = false;
+    const sentinel = document.getElementById("scroll-sentinel");
+    const endCard = document.querySelector(".chapter-end-card");
+    const checkEl = sentinel || endCard;
+    if (checkEl) {
+      const cRect = checkEl.getBoundingClientRect();
+      if (cRect.top <= window.innerHeight + 120) {
+        isCompleted = true;
+      }
+    }
+
+    const rs = loadReadingState() || { updatedAt: Date.now(), activeBookId: bookId, activeChapterIdx: chIdx, chapters: {} };
+    rs.updatedAt = Date.now();
+    rs.activeBookId = bookId;
+    rs.activeChapterIdx = chIdx;
+    rs.chapters[bookId + "::" + chIdx] = {
+      postId: targetPostId,
+      offsetY: offsetY,
+      completed: isCompleted,
+      updatedAt: Date.now()
+    };
+    saveReadingState(rs);
+    _lastUserScrollTs = Date.now();
+    const sig = bookId + "::" + chIdx + "::" + targetPostId + "::" + (isCompleted ? 1 : 0);
+    if (sig !== _lastReadingSig) {
+      _lastReadingSig = sig;
+      if (typeof isGDriveLoggedIn === "function" && isGDriveLoggedIn()) {
+        clearTimeout(_readingSyncTimer);
+        _readingSyncTimer = setTimeout(function () {
+          if (typeof persistIndexOnly === "function") {
+            persistIndexOnly();
+          }
+        }, 2000);
+      }
+    }
+  }
+
+  function restoreChapterReadingAnchor(bookId, chIdx) {
+    const rs = loadReadingState();
+    if (!rs || !rs.chapters) return false;
+    const key = bookId + "::" + chIdx;
+    const entry = rs.chapters[key];
+    if (!entry || entry.completed) {
+      return false;
+    }
+    const postId = entry.postId;
+    if (!postId) return false;
+
+    const card = document.querySelector('article.tweet-card[data-post-id="' + CSS.escape(postId) + '"]');
+    if (!card) {
+      return false;
+    }
+
+    _isRestoringAnchor = true;
+    if (_restoringAnchorTimer) {
+      clearTimeout(_restoringAnchorTimer);
+      _restoringAnchorTimer = null;
+    }
+
+    const doScroll = function() {
+      const currentCard = document.querySelector('article.tweet-card[data-post-id="' + CSS.escape(postId) + '"]');
+      if (!currentCard) return;
+      const rect = currentCard.getBoundingClientRect();
+      const baselineY = 80;
+      const targetY = window.pageYOffset + rect.top - baselineY - (entry.offsetY || 0);
+      window.scrollTo({ top: Math.max(0, targetY), behavior: "instant" });
+    };
+
+    doScroll();
+    setTimeout(function() {
+      doScroll();
+      if (_restoringAnchorTimer) clearTimeout(_restoringAnchorTimer);
+      _restoringAnchorTimer = setTimeout(function() {
+        _isRestoringAnchor = false;
+        _restoringAnchorTimer = null;
+      }, 150);
+    }, 350);
+
+    return true;
+  }
+  window.captureCurrentReadingAnchor = captureCurrentReadingAnchor;
+  window.restoreChapterReadingAnchor = restoreChapterReadingAnchor;
+
+  let _readingAnchorScrollTimer = null;
+  window.addEventListener("scroll", function () {
+    if (_readingAnchorScrollTimer) clearTimeout(_readingAnchorScrollTimer);
+    _readingAnchorScrollTimer = setTimeout(function () {
+      captureCurrentReadingAnchor();
+    }, 300);
+  }, { passive: true });
+
   function classifyGenError(err, httpStatus) {
     const msg = String((err && err.message) || err || "").toLowerCase();
     const name = err && err.name;
@@ -2750,6 +2918,7 @@
       folders: state.folders,
       books: state.books,
       currentBookId: state.currentBookId,
+      readingState: loadReadingState() || null,
       etaStats: (function () { try { return JSON.parse(localStorage.getItem("xstudy_eta_stats_v1") || "{}"); } catch (e) { return {}; } })(),
       customApiKey: (
         state.customApiKey ||
@@ -2874,6 +3043,11 @@
 
   async function applyRestoredPayload(indexData, booksData, legacyChapters) {
     if (!indexData && !booksData) return;
+    let remoteIsNewer = false;
+    const _prevBookId = state.currentBookId;
+    const _prevChIdx = state.selectedChapterIdx;
+    const _prevLocalRS = loadReadingState() || { updatedAt: 0, activeBookId: "", activeChapterIdx: -1, chapters: {} };
+    const _prevLocalPostId = (_prevLocalRS.chapters && _prevLocalRS.chapters[_prevBookId + "::" + _prevChIdx]) ? _prevLocalRS.chapters[_prevBookId + "::" + _prevChIdx].postId : "";
     if (indexData) {
       if (indexData.profile) {
         const localProfTs = (state.profile && state.profile.updatedAt) || 0;
@@ -2951,6 +3125,28 @@
             };
           }
         });
+      }
+      if (indexData.readingState && typeof indexData.readingState === "object") {
+        const localRS = loadReadingState() || { updatedAt: 0, activeBookId: "", activeChapterIdx: -1, chapters: {} };
+        const remoteRS = indexData.readingState;
+        remoteIsNewer = (remoteRS.updatedAt || 0) > (localRS.updatedAt || 0) + 1000;
+        const mergedChapters = Object.assign({}, localRS.chapters || {});
+        if (remoteRS.chapters && typeof remoteRS.chapters === "object") {
+          Object.keys(remoteRS.chapters).forEach(function (k) {
+            const rCh = remoteRS.chapters[k];
+            const lCh = mergedChapters[k];
+            if (!lCh || (rCh.updatedAt || 0) >= (lCh.updatedAt || 0)) {
+              mergedChapters[k] = rCh;
+            }
+          });
+        }
+        const mergedRS = {
+          updatedAt: Math.max(localRS.updatedAt || 0, remoteRS.updatedAt || 0),
+          activeBookId: ((remoteRS.updatedAt || 0) > (localRS.updatedAt || 0)) ? (remoteRS.activeBookId || localRS.activeBookId) : (localRS.activeBookId || remoteRS.activeBookId),
+          activeChapterIdx: ((remoteRS.updatedAt || 0) > (localRS.updatedAt || 0)) ? (remoteRS.activeChapterIdx !== undefined ? remoteRS.activeChapterIdx : localRS.activeChapterIdx) : (localRS.activeChapterIdx !== undefined ? localRS.activeChapterIdx : remoteRS.activeChapterIdx),
+          chapters: mergedChapters
+        };
+        saveReadingState(mergedRS);
       }
       if (indexData.etaStats && typeof indexData.etaStats === "object") {
         try {
@@ -3036,6 +3232,32 @@
     await PersistentDB.setKV("books_v3", state.books);
     await PersistentDB.setKV("folders_v5", state.folders);
 
+    const _keepY = window.scrollY;
+    let didAutoJump = false;
+    if (indexData && indexData.readingState && indexData.readingState.activeBookId && remoteIsNewer) {
+      const rBookId = indexData.readingState.activeBookId;
+      const rChIdx = indexData.readingState.activeChapterIdx;
+      const targetBook = state.books.find(function (b) { return b.id === rBookId; });
+      const nowTs = Date.now();
+      if (targetBook && rChIdx >= 0 && rChIdx < (targetBook.chaptersCount || (targetBook.chapters && targetBook.chapters.length) || 9999) && (nowTs - _lastUserScrollTs > 3000)) {
+        const key = rBookId + "::" + rChIdx;
+        const remotePostId = indexData.readingState.chapters && indexData.readingState.chapters[key] ? indexData.readingState.chapters[key].postId : "";
+
+        if (_prevBookId !== rBookId || _prevChIdx !== rChIdx || (remotePostId && _prevLocalPostId !== remotePostId)) {
+          state.currentBookId = rBookId;
+          state.selectedChapterIdx = rChIdx;
+          state.view = "home";
+          state.activeTab = "recommend";
+          didAutoJump = true;
+          showToast("已同步至雲端最新閱讀位置");
+        }
+      }
+    }
+
+    if (!remoteIsNewer && !didAutoJump && state.currentBookId === _prevBookId && state.selectedChapterIdx === _prevChIdx) {
+      window._preserveScrollOnce = _keepY;
+    }
+
     await loadBookChapters(getCurrentBook());
     applyTheme();
     updateHeader();
@@ -3046,6 +3268,7 @@
     renderLibraryView();
     updateReelsModalUI();
     updateCloudSettingsUI();
+
     if (localStorage.getItem("xstudy_pending_index_sync") === "1" && DriveSync.cfg.connected && isGDriveLoggedIn()) {
       DriveSync.enqueueIndex();
     }
@@ -4861,6 +5084,26 @@
     if (reset) feed.innerHTML = chunks.join("");
     else feed.insertAdjacentHTML("beforeend", chunks.join(""));
     updateHeader();
+
+    if (reset && state.activeTab === "recommend" && state.selectedChapterIdx >= 0) {
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          if (typeof window._preserveScrollOnce === "number") {
+            const py = window._preserveScrollOnce;
+            window._preserveScrollOnce = null;
+            window.scrollTo({ top: py, behavior: "instant" });
+            return;
+          }
+          if (!pendingReturnTarget && !window._userClickedGoToTop) {
+            const restored = restoreChapterReadingAnchor(state.currentBookId, state.selectedChapterIdx);
+            if (!restored) {
+              window.scrollTo({ top: 0, behavior: "instant" });
+            }
+          }
+          window._userClickedGoToTop = false;
+        });
+      });
+    }
   }
 
   function recordQuizAnswer(postId, correct, qi, oi) {
@@ -5925,12 +6168,12 @@
       el.getAttribute &&
       el.getAttribute("data-action") === "jump-chapter-select"
     ) {
+      captureCurrentReadingAnchor();
       state.selectedChapterIdx = parseInt(el.value, 10);
       state.activeTab = "recommend";
       renderedRounds = 1;
       renderChapterBar();
       renderFeed(true);
-      window.scrollTo({ top: 0, behavior: "auto" });
       setTimeout(function () {
         const _cb = getCurrentBook();
         if (_cb && typeof pregenNextChapterDeep === "function") pregenNextChapterDeep(_cb.id, state.selectedChapterIdx);
@@ -6385,15 +6628,6 @@
   }
 
   let _lastAutoPullTime = 0;
-  document.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "visible") {
-      const now = Date.now();
-      if (isGDriveLoggedIn() && !drivePullInFlight && activeGenTask === null && genQueue.length === 0 && (now - _lastAutoPullTime > 60000)) {
-        _lastAutoPullTime = now;
-        handleDrivePull({ silent: true });
-      }
-    }
-  });
 
   function openLightbox(postId, imgGuide, fallbackSrc, triggerBtn) {
     let p = null;
@@ -8345,7 +8579,7 @@
           "4. 可在 quote 欄位附上一則 20~50 字的同學或教授神吐槽引文（author、avatar、text），增加滑社群的互動笑點。",
           "5. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），題幹帶情境感、選項具誘答力、exp 寫出清楚解析。",
           "6. 強制空行分三段（①一句話大白話結論 → ②因果邏輯與生活比喻，不可用梗蓋過原理 → ③若有附圖必單獨分段「」，逐一指認圖中關鍵構造與箭頭方向）。",
-          "7. 【公式排版規則】：遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，請使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；並提醒輸出在 JSON 字串中反斜線必須正確雙重跳脫（例如 \\\\frac、\\\\Delta、\\\\theta），一般純文字與單位維持普通字元即可。",
+          "7. 【公式排版與格式規範】：嚴禁內文輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤（斜體一律用 Markdown `*斜體*`，粗體用 `**粗體**`）。遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，須依學科語意核對並補齊 PDF 純文字抽取常遺漏的根號（`\\\\sqrt{...}`）、分式、次方與上下標（例如相對論勞倫茲因子分母必含 `\\\\sqrt{1-(v/c)^2}`），並使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中所有反斜線皆須正確雙重跳脫（例如 \\\\sqrt、\\\\frac、\\\\Delta、\\\\theta），一般純文字與單位維持普通字元即可。",
           "8. 【詳細補充（threads）規則】：每則貼文依難度彈性附帶 0～2 則 threads（簡單概念給空陣列 []，一般概念 1 則，複雜機制最多 2 則）。【嚴禁跨貼文重複鐵律】：整章先切清各篇貼文互不重疊的知識點邊界；threads 只准「縱向深挖本則貼文主文跳過的細節」，嚴禁劇透、複述或佔用同章其他貼文（特別是下一則貼文）的內容！若沒有本則限定的額外細節可補，直接輸出空陣列 []，寧缺勿濫。【風格與角度】：保持白話易懂、列點清晰、以 **粗體** 標註關鍵詞，從「白話拆解因果步驟／補完本則前提與例外細節／易混淆對照與考點防雷」中彈性挑最適合本則的 1～2 個角度（每則約 100～180 字），同樣遵守『English（中文）』雙語鐵律與 LaTeX 雙重跳脫。",
           (function () {
             try {
@@ -9324,8 +9558,9 @@
     }
   }
 
-  // 離開分頁自動補存未上傳佇列 (visibilitychange / pagehide / beforeunload)
+  // 離開分頁與切換自動補存未上傳佇列與錨點 (visibilitychange / pagehide / beforeunload)
   const flushOnLeave = function () {
+    captureCurrentReadingAnchor();
     if (
       DriveSync.dirtyIndex ||
       Object.keys(DriveSync.dirtyBooks).length ||
@@ -9336,12 +9571,25 @@
     }
   };
   document.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "hidden") flushOnLeave();
+    if (document.visibilityState === "hidden") {
+      flushOnLeave();
+    } else if (document.visibilityState === "visible") {
+      if (!isGDriveLoggedIn()) {
+        trySilentGDriveRenew({ notifyOnFail: false });
+      } else {
+        const now = Date.now();
+        if (!drivePullInFlight && activeGenTask === null && genQueue.length === 0 && (now - _lastAutoPullTime > 8000)) {
+          _lastAutoPullTime = now;
+          handleDrivePull({ silent: true });
+        }
+      }
+    }
   });
   window.addEventListener("pagehide", flushOnLeave);
   window.addEventListener("beforeunload", flushOnLeave);
 
   async function handleAction(action, btn) {
+    captureCurrentReadingAnchor();
     const ds = btn ? btn.dataset : {};
 
     if (action === "open-drawer") openDrawer();
@@ -9390,12 +9638,12 @@
       const chIdx = parseInt(ds.ch, 10);
       const _b = getCurrentBook();
       if (_b && !isNaN(chIdx) && chIdx >= 0 && chIdx < _b.chapters.length) {
+        captureCurrentReadingAnchor();
         state.selectedChapterIdx = chIdx;
         state.activeTab = "recommend";
         renderedRounds = 1;
         renderChapterBar();
         renderFeed(true);
-        window.scrollTo({ top: 0, behavior: "smooth" });
         closeModal("progress-modal");
         setTimeout(function () {
           pregenNextChapterDeep(_b.id, state.selectedChapterIdx);
@@ -9964,7 +10212,7 @@
             "請以繁體中文輸出 JSON 物件：",
             "- author: 精準的專家/解析視角稱號（例如「機轉深度剖析」、「考試陷阱防雷」、「類似考點對照」）",
             "- avatar: 1個合適的單一 Emoji（例如 🔬、💡、⚖️、⚠️、🧠）",
-            "- text: 120~250字的高含金量深入解析。以 **粗體**（<strong>粗體</strong>）標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。【雙語輸出鐵律】：所有解析內容一律以流暢繁體中文為主體，凡核心專有名詞、學術術語、英文縮寫或化學／生物／物理代號首次出現時，一律保留原文並採『English（中文）』格式表示（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）），嚴禁整段英文或裸露未解釋的英文。【公式排版規則】：遇物理,數學,化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，請使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中反斜線必須正確雙重跳脫（例如 \\\\frac、\\\\Delta、\\\\theta）。",
+            "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱（嚴禁輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤，斜體一律用 Markdown `*斜體*`）。【雙語輸出鐵律】：所有解析內容一律以流暢繁體中文為主體，凡核心專有名詞、學術術語、英文縮寫或化學／生物／物理代號首次出現時，一律保留原文並採『English（中文）』格式表示（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）），嚴禁整段英文或裸露未解釋的英文。【公式排版規則】：遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，須依學科語意核對並補齊 PDF 純文字抽取常遺漏的根號（`\\\\sqrt{...}`）、分式、次方與上下標（例如相對論勞倫茲因子分母必含 `\\\\sqrt{1-(v/c)^2}`），並使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中所有反斜線皆須正確雙重跳脫（例如 \\\\sqrt、\\\\frac、\\\\Delta、\\\\theta）。",
           ]
             .filter(Boolean)
             .join("\n\n");
@@ -10801,7 +11049,7 @@
                 "請以繁體中文輸出 JSON 物件：",
                 "- author: 精準的專家/解析視角稱號（例如「機轉深度剖析」、「考試陷阱防雷」、「類似考點對照」）",
                 "- avatar: 1個合適的單一 Emoji（例如 🔬、💡、⚖️、⚠️、🧠）",
-                "- text: 120~250字的高含金量深入解析。以 <strong>粗體</strong> 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱。【重要】：每則貼文務必產出 1 則實質有價值的深度解析，不可回傳空字串。【雙語輸出鐵律】：所有解析內容一律以流暢繁體中文為主體，凡核心專有名詞、學術術語、英文縮寫或化學／生物／物理代號首次出現時，一律保留原文並採『English（中文）』格式表示（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）），嚴禁整段英文或裸露未解釋的英文。【公式排版規則】：遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，請使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中反斜線必須正確雙重跳脫（例如 \\\\frac、\\\\Delta、\\\\theta）。",
+                "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱（嚴禁輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤，斜體一律用 Markdown `*斜體*`）。【重要】：每則貼文務必產出 1 則實質有價值的深度解析，不可回傳空字串。【雙語輸出鐵律】：所有解析內容一律以流暢繁體中文為主體，凡核心專有名詞、學術術語、英文縮寫或化學／生物／物理代號首次出現時，一律保留原文並採『English（中文）』格式表示（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）），嚴禁整段英文或裸露未解釋的英文。【公式排版規則】：遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，須依學科語意核對並補齊 PDF 純文字抽取常遺漏的根號（`\\\\sqrt{...}`）、分式、次方與上下標（例如相對論勞倫茲因子分母必含 `\\\\sqrt{1-(v/c)^2}`），並使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中所有反斜線皆須正確雙重跳脫（例如 \\\\sqrt、\\\\frac、\\\\Delta、\\\\theta）。",
               ]
                 .filter(Boolean)
                 .join("\n\n");
@@ -11383,7 +11631,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v137";
+     var APP_VER = "v138";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
@@ -11461,27 +11709,7 @@
         }
       }, true);
     } catch (err) {}
-    document.addEventListener("visibilitychange", function () {
-      if (document.visibilityState === "visible") {
-        if (
-          typeof isGDriveLoggedIn === "function" &&
-          isGDriveLoggedIn() &&
-          !window.drivePullInFlight &&
-          typeof activeGenTask !== "undefined" &&
-          activeGenTask === null &&
-          typeof genQueue !== "undefined" &&
-          genQueue.length === 0
-        ) {
-          var now = Date.now();
-          if (now - (window._lastAutoPullTs || 0) > 60000) {
-            window._lastAutoPullTs = now;
-            if (typeof handleDrivePull === "function") {
-              handleDrivePull({ silent: true });
-            }
-          }
-        }
-      }
-    });
+
     if (typeof window.syncApiKeyPersistence !== "function") {
       var _mk = "";
       try {
