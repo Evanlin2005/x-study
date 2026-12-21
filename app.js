@@ -1847,9 +1847,10 @@
     const sentinel = document.getElementById("scroll-sentinel");
     const endCard = document.querySelector(".chapter-end-card");
     const checkEl = sentinel || endCard;
-    if (checkEl) {
+    const isLastCard = targetCard === cards[cards.length - 1];
+    if (isLastCard && checkEl) {
       const cRect = checkEl.getBoundingClientRect();
-      if (cRect.top <= window.innerHeight + 120) {
+      if (cRect.top <= window.innerHeight + 60) {
         isCompleted = true;
       }
     }
@@ -11631,7 +11632,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v138";
+     var APP_VER = "v139";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
