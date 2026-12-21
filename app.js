@@ -1886,16 +1886,23 @@
     };
     saveReadingState(rs);
     _lastUserScrollTs = Date.now();
+    const isImmediate = opts && opts.immediate;
     const sig = bookId + "::" + chIdx + "::" + targetPostId + "::" + (isCompleted ? 1 : 0);
-    if (sig !== _lastReadingSig) {
-      _lastReadingSig = sig;
+    if (isImmediate || sig !== _lastReadingSig) {
+      if (!isImmediate) _lastReadingSig = sig;
       if (typeof isGDriveLoggedIn === "function" && isGDriveLoggedIn()) {
         clearTimeout(_readingSyncTimer);
-        _readingSyncTimer = setTimeout(function () {
+        if (isImmediate) {
           if (typeof persistIndexOnly === "function") {
             persistIndexOnly();
           }
-        }, 2000);
+        } else {
+          _readingSyncTimer = setTimeout(function () {
+            if (typeof persistIndexOnly === "function") {
+              persistIndexOnly();
+            }
+          }, 800);
+        }
       }
     }
   }
@@ -5107,6 +5114,14 @@
     updateHeader();
 
     if (reset && state.activeTab === "recommend" && state.selectedChapterIdx >= 0) {
+      try {
+        const rs = loadReadingState() || { updatedAt: Date.now(), activeBookId: state.currentBookId, activeChapterIdx: state.selectedChapterIdx, chapters: {} };
+        rs.updatedAt = Date.now();
+        rs.activeBookId = state.currentBookId;
+        rs.activeChapterIdx = state.selectedChapterIdx;
+        saveReadingState(rs);
+      } catch (e) {}
+
       requestAnimationFrame(function () {
         requestAnimationFrame(function () {
           if (typeof window._preserveScrollOnce === "number") {
@@ -9583,7 +9598,7 @@
 
   // 離開分頁與切換自動補存未上傳佇列與錨點 (visibilitychange / pagehide / beforeunload)
   const flushOnLeave = function () {
-    captureCurrentReadingAnchor();
+    captureCurrentReadingAnchor({ immediate: true });
     if (
       DriveSync.dirtyIndex ||
       Object.keys(DriveSync.dirtyBooks).length ||
@@ -11671,7 +11686,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v140";
+     var APP_VER = "v141";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
