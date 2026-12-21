@@ -756,23 +756,27 @@
   }
 
   function showToast(msg, onClick) {
+    const strMsg = String(msg || "");
     if (
       localStorage.getItem("xstudy_mute_toasts") !== "0" &&
-      !/❌|失敗|錯誤|無法|異常|⚠️|過期|💡|✨|✅/.test(String(msg || ""))
+      !/❌|失敗|錯誤|無法|異常|⚠️|過期|💡|✨|✅|限流|逾時|離線|無效|暫停|待續期|尚未生成|點此/.test(strMsg)
     )
       return;
     const wrap = document.getElementById("toast-wrap");
     if (!wrap) return;
     const el = document.createElement("div");
-    const strMsg = String(msg || "");
     let toastType = "";
-    if (/❌|失敗|錯誤|無法|異常|⚠️|過期/.test(strMsg)) {
+    if (/❌|失敗|錯誤|無法|異常|⚠️|過期|限流|逾時|離線|無效/.test(strMsg)) {
       toastType = " toast-err";
-    } else if (/✅|成功|完成|完畢/.test(strMsg)) {
+    } else if (/✅|成功|完成|完畢|已複製|已更新|已套用|已同步|已刪除|已重新命名|已儲存|已切換|已停止/.test(strMsg)) {
       toastType = " toast-ok";
     }
     el.className = "toast-item" + toastType;
-    el.textContent = msg;
+    let cleanMsg = strMsg;
+    if (!/Emoji/i.test(strMsg)) {
+      cleanMsg = strMsg.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, "").replace(/\s{2,}/g, " ").trim();
+    }
+    el.textContent = cleanMsg || strMsg;
     if (typeof onClick === "function") {
       el.style.cursor = "pointer";
       el.addEventListener("click", function () {
@@ -2534,24 +2538,24 @@
     const isConn = !!(DriveSync.cfg.connected && isGDriveLoggedIn());
     if (bEl) {
       if (isConn) {
-        bEl.textContent = "🟢 Google 已登入";
+        bEl.textContent = "Google 已登入";
         bEl.style.color = "var(--emerald)";
       } else {
-        bEl.textContent = "⚪ 尚未連線至 Google 雲端硬碟";
+        bEl.textContent = "尚未連線至 Google 雲端硬碟";
         bEl.style.color = "var(--text-muted)";
       }
     }
     const connectBtn = document.querySelector('button[data-action="drive-connect"]');
     if (connectBtn) {
       if (isConn) {
-        connectBtn.textContent = "✅ 已登入";
+        connectBtn.textContent = "已登入";
         connectBtn.style.background = "rgba(16, 185, 129, 0.15)";
         connectBtn.style.color = "var(--emerald)";
         connectBtn.style.borderColor = "var(--emerald)";
         connectBtn.style.borderWidth = "1px";
         connectBtn.style.borderStyle = "solid";
       } else {
-        connectBtn.textContent = "🔑 一鍵登入 Google 同步";
+        connectBtn.textContent = "一鍵登入 Google 同步";
         connectBtn.style.background = "";
         connectBtn.style.color = "";
         connectBtn.style.borderColor = "";
@@ -3168,6 +3172,10 @@
     if (dlg) dlg.classList.add("hidden");
     syncBodyScrollLock();
   }
+  function closeChPopover() {
+    const p = document.getElementById("ch-popover-menu");
+    if (p) p.remove();
+  }
 
   if (!window._v125EscBound) {
     window._v125EscBound = true;
@@ -3656,7 +3664,7 @@
     const opts = [
       '<option value="-1"' +
         (state.selectedChapterIdx < 0 ? " selected" : "") +
-        ">📚 全部章節（共 " +
+        ">全部章節（共 " +
         book.chapters.length +
         " 章）</option>",
     ];
@@ -8438,6 +8446,12 @@
         }
       }
     } else if (action === "open-ch-menu") {
+      const existing = document.getElementById("ch-popover-menu");
+      if (existing) {
+        closeChPopover();
+        return;
+      }
+      closeChPopover();
       const bookId = ds.bookId || (getCurrentBook() ? getCurrentBook().id : state.currentBookId);
       const chIdx = parseInt(ds.ch, 10);
       const book = state.books.find(function(b) { return String(b.id) === String(bookId); });
@@ -8457,28 +8471,49 @@
       const trashIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
 
       let menuHtml = [
-        '<div style="font-size:16px; font-weight:800; padding:4px 4px 12px; border-bottom:1px solid var(--border); margin-bottom:6px;">' + escapeHtml(ch.title) + '</div>',
-        '<div style="display:flex; flex-direction:column; gap:4px;">',
         '  <button class="x-menu-item" data-action="menu-rename-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + pencilIcon + ' 重新命名章節（含 AI）</button>',
         '  <button class="x-menu-item" data-action="menu-gen-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + cycleIcon + ' 重寫本章</button>',
       ];
       if (hasRecord) {
         menuHtml.push('  <button class="x-menu-item danger" data-action="menu-reset-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + trashIcon + ' 複習進度歸零</button>');
       }
-      menuHtml.push('</div>');
-      menuHtml.push('<div style="margin-top:10px; border-top:1px solid var(--border); padding-top:10px;"><button class="btn btn-ghost btn-full" data-action="close-dialog" type="button">取消</button></div>');
-      openCustomDialog(menuHtml.join(""));
+
+      const popover = document.createElement("div");
+      popover.id = "ch-popover-menu";
+      popover.className = "x-popover-menu";
+      popover.innerHTML = menuHtml.join("");
+      document.body.appendChild(popover);
+
+      if (btn && typeof btn.getBoundingClientRect === "function") {
+        const rect = btn.getBoundingClientRect();
+        const pRect = popover.getBoundingClientRect();
+        const cz = parseFloat(getComputedStyle(popover).zoom) || 1;
+        let left = rect.left;
+        let top = rect.bottom + 6;
+        if (left + pRect.width > window.innerWidth - 12) {
+          left = window.innerWidth - pRect.width - 12;
+        }
+        if (left < 12) left = 12;
+        if (top + pRect.height > window.innerHeight - 12) {
+          top = rect.top - pRect.height - 6;
+        }
+        popover.style.left = (left / cz) + "px";
+        popover.style.top = (top / cz) + "px";
+      }
     } else if (action === "menu-rename-ch") {
+      closeChPopover();
       closeCustomDialog();
       openRenameChapterDialog(ds.bookId, parseInt(ds.ch, 10));
     } else if (action === "menu-gen-ch") {
+      closeChPopover();
       closeCustomDialog();
-      const btn = { dataset: { bookId: ds.bookId, ch: ds.ch } };
-      handleAction("gen-ch", btn);
+      const btnObj = { dataset: { bookId: ds.bookId, ch: ds.ch } };
+      handleAction("gen-ch", btnObj);
     } else if (action === "menu-reset-ch") {
+      closeChPopover();
       closeCustomDialog();
-      const btn = { dataset: { bookId: ds.bookId, ch: ds.ch } };
-      handleAction("reset-ch-rounds", btn);
+      const btnObj = { dataset: { bookId: ds.bookId, ch: ds.ch } };
+      handleAction("reset-ch-rounds", btnObj);
     } else if (action === "deep") {
       if (btn && (btn.disabled || btn.dataset.loading === "1")) return;
       const pid = ds.id;
@@ -8993,11 +9028,11 @@
           showToast("✨ 已套用 Emoji：" + aiFolderEmojiCache[aiFolderEmojiIdx]);
         }
         if (btn) {
-          btn.textContent = "✨ 換下一個 (" + (aiFolderEmojiIdx + 1) + "/" + aiFolderEmojiCache.length + ")";
+          btn.textContent = "換下一個 (" + (aiFolderEmojiIdx + 1) + "/" + aiFolderEmojiCache.length + ")";
         }
         return;
       }
-      const oldBtnText = btn ? btn.textContent : "✨ AI 選 Emoji";
+      const oldBtnText = btn ? btn.textContent : "AI 選 Emoji";
       if (btn) {
         btn.disabled = true;
         btn.textContent = "生成中...";
@@ -9042,7 +9077,7 @@
       } finally {
         if (btn && btn.isConnected) {
           btn.disabled = false;
-          btn.textContent = aiFolderEmojiCache.length > 0 ? "✨ 換下一個 (1/" + aiFolderEmojiCache.length + ")" : oldBtnText;
+          btn.textContent = aiFolderEmojiCache.length > 0 ? "換下一個 (1/" + aiFolderEmojiCache.length + ")" : oldBtnText;
         }
       }
     } else if (action === "ai-book-title") {
@@ -9057,11 +9092,11 @@
           showToast("✨ 已套用書名：" + aiBookTitleCache[aiBookTitleIdx]);
         }
         if (btn) {
-          btn.textContent = "✨ 換下一個 (" + (aiBookTitleIdx + 1) + "/" + aiBookTitleCache.length + ")";
+          btn.textContent = "換下一個 (" + (aiBookTitleIdx + 1) + "/" + aiBookTitleCache.length + ")";
         }
         return;
       }
-      const oldBtnText = btn ? btn.textContent : "✨ AI 命名";
+      const oldBtnText = btn ? btn.textContent : "AI 命名";
       if (btn) {
         btn.disabled = true;
         btn.textContent = "生成中...";
@@ -9136,7 +9171,7 @@
       } finally {
         if (btn && btn.isConnected) {
           btn.disabled = false;
-          btn.textContent = aiBookTitleCache.length > 0 ? "✨ 換下一個 (1/" + aiBookTitleCache.length + ")" : oldBtnText;
+          btn.textContent = aiBookTitleCache.length > 0 ? "換下一個 (1/" + aiBookTitleCache.length + ")" : oldBtnText;
         }
       }
     } else if (action === "confirm-rename-book") {
@@ -9530,6 +9565,7 @@
       } else if (targetEl.dataset && targetEl.dataset.bookId) {
         openRenameBookDialog(targetEl.dataset.bookId);
       }
+      setTimeout(function () { isLongPressTriggered = false; }, 350);
     }
 
     document.addEventListener("mousedown", function(e) {
@@ -9546,12 +9582,12 @@
       pressTimer = setTimeout(function() {
         isLongPressTriggered = true;
         handleLongPressAction(targetEl);
-      }, 450);
+      }, 1000);
     });
 
     document.addEventListener("mousemove", function(e) {
       if (!pressTimer) return;
-      if (Math.abs(e.clientX - pressStartX) > 10 || Math.abs(e.clientY - pressStartY) > 10) {
+      if (Math.abs(e.clientX - pressStartX) > 8 || Math.abs(e.clientY - pressStartY) > 8) {
         clearTimeout(pressTimer);
         pressTimer = null;
       }
@@ -9577,13 +9613,13 @@
       pressTimer = setTimeout(function() {
         isLongPressTriggered = true;
         handleLongPressAction(targetEl);
-      }, 450);
+      }, 1000);
     }, { passive: true });
 
     document.addEventListener("touchmove", function(e) {
       if (!pressTimer) return;
       const touch = e.touches[0];
-      if (Math.abs(touch.clientX - pressStartX) > 10 || Math.abs(touch.clientY - pressStartY) > 10) {
+      if (Math.abs(touch.clientX - pressStartX) > 8 || Math.abs(touch.clientY - pressStartY) > 8) {
         clearTimeout(pressTimer);
         pressTimer = null;
       }
@@ -9593,6 +9629,84 @@
       clearTimeout(pressTimer);
       pressTimer = null;
     }, { passive: true });
+
+    // Button long-press explanation tooltip
+    let tipTimer = null;
+    let tipEl = null;
+    function removeTipEl() {
+      if (tipEl && tipEl.parentNode) tipEl.remove();
+      tipEl = null;
+      if (tipTimer) clearTimeout(tipTimer);
+      tipTimer = null;
+    }
+
+    document.addEventListener("touchstart", function(e) {
+      const tipBtn = e.target.closest("button[data-tip], button[aria-label], button[title], a[data-tip], a[title]");
+      if (!tipBtn || tipBtn.id === "header-title-btn") return;
+      const tipText = tipBtn.getAttribute("data-tip") || tipBtn.getAttribute("title") || tipBtn.getAttribute("aria-label") || "";
+      if (!tipText || tipText === tipBtn.textContent.trim()) return;
+      removeTipEl();
+      tipTimer = setTimeout(function() {
+        tipEl = document.createElement("div");
+        tipEl.id = "x-longpress-tip";
+        tipEl.className = "x-longpress-tip";
+        tipEl.textContent = tipText;
+        document.body.appendChild(tipEl);
+
+        const rect = tipBtn.getBoundingClientRect();
+        const tRect = tipEl.getBoundingClientRect();
+        const cz = parseFloat(getComputedStyle(tipEl).zoom) || 1;
+        let left = rect.left + (rect.width - tRect.width) / 2;
+        let top = rect.top - tRect.height - 8;
+        if (top < 12) top = rect.bottom + 8;
+        if (left < 12) left = 12;
+        if (left + tRect.width > window.innerWidth - 12) left = window.innerWidth - tRect.width - 12;
+
+        tipEl.style.left = (left / cz) + "px";
+        tipEl.style.top = (top / cz) + "px";
+
+        isLongPressTriggered = true;
+        setTimeout(removeTipEl, 1400);
+      }, 500);
+    }, { passive: true });
+
+    document.addEventListener("touchend", function() {
+      if (tipTimer) { clearTimeout(tipTimer); tipTimer = null; }
+    }, { passive: true });
+
+    document.addEventListener("mousedown", function(e) {
+      const tipBtn = e.target.closest("button[data-tip], button[aria-label], button[title], a[data-tip], a[title]");
+      if (!tipBtn || tipBtn.id === "header-title-btn") return;
+      const tipText = tipBtn.getAttribute("data-tip") || tipBtn.getAttribute("title") || tipBtn.getAttribute("aria-label") || "";
+      if (!tipText || tipText === tipBtn.textContent.trim()) return;
+      removeTipEl();
+      tipTimer = setTimeout(function() {
+        tipEl = document.createElement("div");
+        tipEl.id = "x-longpress-tip";
+        tipEl.className = "x-longpress-tip";
+        tipEl.textContent = tipText;
+        document.body.appendChild(tipEl);
+
+        const rect = tipBtn.getBoundingClientRect();
+        const tRect = tipEl.getBoundingClientRect();
+        const cz = parseFloat(getComputedStyle(tipEl).zoom) || 1;
+        let left = rect.left + (rect.width - tRect.width) / 2;
+        let top = rect.top - tRect.height - 8;
+        if (top < 12) top = rect.bottom + 8;
+        if (left < 12) left = 12;
+        if (left + tRect.width > window.innerWidth - 12) left = window.innerWidth - tRect.width - 12;
+
+        tipEl.style.left = (left / cz) + "px";
+        tipEl.style.top = (top / cz) + "px";
+
+        isLongPressTriggered = true;
+        setTimeout(removeTipEl, 1400);
+      }, 500);
+    });
+
+    document.addEventListener("mouseup", function() {
+      if (tipTimer) { clearTimeout(tipTimer); tipTimer = null; }
+    });
 
     document.addEventListener("contextmenu", function(e) {
       const bookCard = e.target.closest(".book-card[data-book-id]");
@@ -9605,12 +9719,33 @@
       handleLongPressAction(targetEl);
     });
 
+    document.addEventListener("click", function(e) {
+      if (!e.target.closest("#ch-popover-menu") && !e.target.closest('[data-action="open-ch-menu"]')) {
+        closeChPopover();
+      }
+      const backdrop = e.target.closest(".modal-backdrop");
+      if (backdrop && e.target === backdrop) {
+        const id = backdrop.id;
+        if (id === "library-modal" || (id && id !== "quiz-modal" && id !== "reels-modal")) {
+          closeModal(id);
+        }
+      }
+    });
+
+    window.addEventListener("scroll", function() {
+      closeChPopover();
+    }, { passive: true });
+
     document.addEventListener("click", async function(e) {
       if (isLongPressTriggered) {
-        e.stopImmediatePropagation();
-        e.preventDefault();
-        isLongPressTriggered = false;
-        return;
+        if (e.target.closest("#custom-dialog, .modal-backdrop, .x-popover-menu")) {
+          isLongPressTriggered = false;
+        } else {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          isLongPressTriggered = false;
+          return;
+        }
       }
       const card = e.target.closest(".book-card[data-book-id]");
       if (!card) return;
@@ -9899,7 +10034,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v134";
+     var APP_VER = "v136";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 

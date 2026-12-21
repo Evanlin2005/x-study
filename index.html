@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>X-Study 推學 v6.0 — 全A旗艦即時同步與高畫質圖表版</title>
-  <link rel="stylesheet" href="styles.css?v=134">
+  <link rel="stylesheet" href="styles.css?v=136">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#1d9bf0">
@@ -60,26 +60,41 @@
     body > :not(#lightbox-modal) { zoom: var(--ui-zoom, 1); }
 
     /* 導覽與工具介面縮放封頂 1.25x (測驗與 Reels 維持全量 zoom) */
-    .left-drawer,
-    #settings-modal .modal-box,
-    #library-modal .modal-box,
-    #upload-modal .modal-box,
-    #profile-modal .modal-box,
-    #edit-profile-modal .modal-box,
-    #progress-modal .modal-box,
-    #chapter-adjust-modal .modal-box,
-    .dialog-box {
+    body > #left-drawer,
+    body > #drawer-backdrop,
+    body > #settings-modal,
+    body > #library-modal,
+    body > #upload-modal,
+    body > #profile-modal,
+    body > #edit-profile-modal,
+    body > #progress-modal,
+    body > #chapter-adjust-modal,
+    body > #gen-error-modal,
+    body > #custom-dialog,
+    body > #toast-wrap {
       zoom: var(--ui-chrome-zoom, 1) !important;
     }
     #toast-wrap {
-      width: min(calc(92vw / var(--ui-zoom, 1)), 360px) !important;
+      width: min(calc(92vw / var(--ui-chrome-zoom, 1)), 360px) !important;
     }
 
     /* 防彈窗於高倍率溢位 */
-    body[data-font-size]:not([data-font-size="sm"]) .modal-box,
+    body[data-font-size]:not([data-font-size="sm"]) #settings-modal .modal-box,
+    body[data-font-size]:not([data-font-size="sm"]) #library-modal .modal-box,
+    body[data-font-size]:not([data-font-size="sm"]) #upload-modal .modal-box,
+    body[data-font-size]:not([data-font-size="sm"]) #profile-modal .modal-box,
+    body[data-font-size]:not([data-font-size="sm"]) #edit-profile-modal .modal-box,
+    body[data-font-size]:not([data-font-size="sm"]) #progress-modal .modal-box,
+    body[data-font-size]:not([data-font-size="sm"]) #chapter-adjust-modal .modal-box,
+    body[data-font-size]:not([data-font-size="sm"]) #gen-error-modal .modal-box,
     body[data-font-size]:not([data-font-size="sm"]) .dialog-box {
       max-height: calc(90dvh / var(--ui-chrome-zoom, 1)) !important;
       max-width: calc(100vw / var(--ui-chrome-zoom, 1) - 24px) !important;
+    }
+    body[data-font-size]:not([data-font-size="sm"]) #quiz-modal .modal-box,
+    body[data-font-size]:not([data-font-size="sm"]) #reels-modal .modal-box {
+      max-height: calc(90dvh / var(--ui-zoom, 1)) !important;
+      max-width: calc(100vw / var(--ui-zoom, 1) - 24px) !important;
     }
     body[data-font-size]:not([data-font-size="sm"]) .left-drawer {
       max-width: calc(88vw / var(--ui-chrome-zoom, 1)) !important;
@@ -131,11 +146,11 @@
       </div>
     </header>
 
-    <div id="pull-indicator" class="pull-indicator" style="display:none">🎰 放開立即啟動考點拉霸機！</div>
+    <div id="pull-indicator" class="pull-indicator" style="display:none">放開立即啟動考點拉霸機！</div>
 
     <div id="queue-bar" class="queue-bar hidden">
       <div style="flex:1; min-width:0;">
-        <div id="queue-status-text" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">⏳ 背景生成中...</div>
+        <div id="queue-status-text" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">背景生成中...</div>
         <div class="queue-progress-track"><div id="queue-progress-fill" class="queue-progress-fill"></div></div>
       </div>
       <button data-action="hide-queue" type="button" style="color:#fff; font-size:12px; font-weight:800; padding:4px 8px; background:rgba(255,255,255,0.2); border-radius:8px;">收合</button>
@@ -144,11 +159,11 @@
     <div id="chapter-bar" class="chapter-bar hidden"></div>
 
     <div id="slot-banner" class="slot-banner hidden" style="display:none">
-      <div style="font-size:12px; font-weight:800; color:#fbbf24;">🎰 考點拉霸機洗牌中...</div>
+      <div style="font-size:12px; font-weight:800; color:#fbbf24;">考點拉霸機洗牌中...</div>
       <div class="slot-reels">
-        <div class="slot-reel spinning" id="reel-1">⚡</div>
+        <div class="slot-reel spinning" id="reel-1">✦</div>
         <div class="slot-reel spinning" id="reel-2">📚</div>
-        <div class="slot-reel spinning" id="reel-3">🔥</div>
+        <div class="slot-reel spinning" id="reel-3">◆</div>
       </div>
       <div style="font-size:12px; color:#cbd5e1;">正在為你抽出置頂必考突擊題！</div>
     </div>
@@ -156,30 +171,30 @@
     <main id="feed-container" class="feed-list"></main>
 
     <div id="scroll-sentinel" class="hidden" data-action="manual-auto-next" style="display:none; padding:20px; text-align:center; font-size:12px; color:var(--text-muted); cursor:pointer;" title="點擊手動接續下一章">
-      往下滑動自動接續下一遍複習 ✨
+      往下滑動自動接續下一遍複習
     </div>
 
     <!-- ================= 底部固定導覽列 (5 鍵) ================= -->
     <nav class="bottom-nav">
-      <button class="nav-item active" data-action="nav-home" type="button">
+      <button class="nav-item active" data-action="nav-home" type="button" data-tip="時間軸首頁">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path stroke-linecap="round" stroke-linejoin="round" d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z"/></svg>
         <span>時間軸</span>
       </button>
-      <button class="nav-item" data-action="nav-quiz" type="button">
+      <button class="nav-item" data-action="nav-quiz" type="button" data-tip="隨機抽考">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path stroke-linecap="round" stroke-linejoin="round" d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>
         <span>隨機抽考</span>
       </button>
 
-      <button class="nav-item" data-action="open-library" type="button">
+      <button class="nav-item" data-action="open-library" type="button" data-tip="開啟教材庫">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
         <span>教材庫</span>
       </button>
-      <button class="nav-item" data-action="open-settings" type="button">
+      <button class="nav-item" data-action="open-settings" type="button" data-tip="系統設定">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>設定</span>
       </button>
     </nav>
-    <button class="floating-upload-fab" data-action="open-upload" type="button" aria-label="上傳教材">
+    <button class="floating-upload-fab" data-action="open-upload" type="button" data-tip="上傳新教材" aria-label="上傳新教材">
       <div class="nav-fab">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
       </div>
@@ -238,7 +253,10 @@
     <div class="modal-box">
       <div class="modal-header">
         <h2 class="modal-title">教材庫</h2>
-        <button class="modal-close" data-action="close-modal" data-target="library-modal" type="button">✕</button>
+        <div style="display:flex; align-items:center; gap:6px;">
+          <button class="btn btn-ghost" style="font-size:12px; padding:4px 10px; min-height:28px;" data-action="lib-gen-all" data-tip="一鍵生成目前未生成的章節" type="button">全部生成</button>
+          <button class="modal-close" data-action="close-modal" data-target="library-modal" type="button">✕</button>
+        </div>
       </div>
       <div class="modal-body">
         <div class="folder-bar" id="lib-folder-bar"></div>
@@ -253,14 +271,6 @@
         <div style="display:flex; gap:8px;">
           <input id="lib-search" class="input-box" type="text" placeholder="搜尋書名或內容指紋..." />
           <button class="btn btn-primary" style="white-space:nowrap;" data-action="open-upload" type="button">+ 上傳</button>
-        </div>
-        <div style="display:flex; gap:6px; align-items:center; justify-content:space-between; flex-wrap:wrap;">
-          <div style="display:flex; gap:6px;" id="lib-status-filters">
-            <button class="pill pill-blue" data-action="lib-status-filter" data-status="all" type="button">全部</button>
-            <button class="pill pill-sync" data-action="lib-status-filter" data-status="ready" type="button">已生成可滑</button>
-            <button class="pill pill-sync" data-action="lib-status-filter" data-status="pending" type="button">待生成</button>
-          </div>
-          <button class="btn btn-purple" style="min-height:30px; padding:4px 10px; font-size:12px;" data-action="lib-gen-all" type="button">全部生成</button>
         </div>
 
         <div id="library-list" style="display:flex; flex-direction:column; gap:10px;"></div>
@@ -288,7 +298,7 @@
       </div>
       <div class="modal-body">
         <div id="upload-dropzone" class="dropzone" data-action="pick-upload-files">
-          <div style="font-size:30px; margin-bottom:4px;">📄</div>
+          <div style="margin-bottom:6px; color:var(--text-muted); display:flex; justify-content:center;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg></div>
           <div style="font-weight:800; font-size:14px;">點擊選擇或拖放 PDF / TXT / MD 檔案</div>
           <div style="font-size:12px; color:var(--text-muted); margin-top:3px;">支援自動切分章節與高畫質圖表</div>
           <input id="upload-file-input" type="file" accept=".pdf,.txt,.md" multiple class="hidden" />
@@ -429,8 +439,8 @@
               <div style="font-size:11.5px; color:var(--text-muted);">在 Gemini Canvas 內留空即可自動使用內建金鑰；獨立離線打開 HTML 時可填入你自己的 Key</div>
               <div style="display:flex; gap:6px; align-items:center;">
                 <input id="set-api-key" class="input-box masked-secret" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" placeholder="留空即使用環境預設金鑰..." style="flex:1; min-width:0;" />
-                <button type="button" class="btn btn-ghost" title="顯示/隱藏金鑰" style="padding:6px 10px; font-size:14px; flex-shrink:0;" onclick="const el = document.getElementById('set-api-key'); el.classList.toggle('masked-secret');">👁️</button>
-                <button type="button" class="btn btn-ghost" title="清除金鑰" style="padding:6px 10px; font-size:14px; flex-shrink:0;" onclick="const el = document.getElementById('set-api-key'); el.value = ''; localStorage.removeItem('xstudy_gemini_api_key'); el.dispatchEvent(new Event('change', { bubbles: true }));">🗑️</button>
+                <button type="button" class="btn btn-ghost" title="顯示/隱藏金鑰" data-tip="顯示或隱藏 API 金鑰" style="padding:6px 10px; font-size:14px; flex-shrink:0; display:inline-flex; align-items:center; justify-content:center;" onclick="const el = document.getElementById('set-api-key'); el.classList.toggle('masked-secret');"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                <button type="button" class="btn btn-ghost" title="清除金鑰" data-tip="清除已儲存的金鑰" style="padding:6px 10px; font-size:14px; flex-shrink:0; display:inline-flex; align-items:center; justify-content:center;" onclick="const el = document.getElementById('set-api-key'); el.value = ''; localStorage.removeItem('xstudy_gemini_api_key'); el.dispatchEvent(new Event('change', { bubbles: true }));"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>
               </div>
             </div><div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);"><label for="setting-gemini-model" style="display:block; font-size:12.5px; font-weight:800; margin-bottom:6px;">AI 出題與深讀模型（省費控管）</label><select id="setting-gemini-model" style="width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--border-strong); background:var(--bg); color:var(--text); font-size:13.5px; font-weight:600;"><option value="gemini-3.8-flash">gemini-3.8-flash（推薦・醫科考點最穩）</option><option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（最省錢・適合批次生成）</option><option value="gemini-4-hydrogen">gemini-4-hydrogen（進階快速）</option><option value="gemini-3-flash-preview">gemini-3-flash-preview（舊版預覽）</option><option value="__custom__">手動輸入其他模型名稱...</option></select><input id="setting-gemini-model-custom" type="text" placeholder="輸入模型 ID（例如 gemini-3.8-flash）" style="display:none; width:100%; margin-top:8px; padding:10px 12px; border-radius:10px; border:1px solid var(--border-strong); background:var(--bg); color:var(--text); font-size:13.5px;" /><div id="setting-gemini-model-hint" style="margin-top:6px; font-size:11.5px; color:var(--text-muted);">目前套用模型：<b>gemini-3.8-flash</b>（切換後自動儲存）</div></div>
           </div>
@@ -847,8 +857,8 @@
           <textarea id="gen-error-textarea" readonly rows="10" style="width:100%; font-family:monospace; font-size:12px; line-height:1.45; padding:10px; border-radius:10px; border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text); resize:vertical;"></textarea>
         </div>
         <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
-          <button class="btn btn-primary" data-action="copy-gen-error-log" type="button">📋 複製診斷報告</button>
-          <button class="btn btn-emerald" data-action="retry-failed-gen" type="button">🔄 重試失敗章節</button>
+          <button class="btn btn-primary" data-action="copy-gen-error-log" type="button">複製診斷報告</button>
+          <button class="btn btn-emerald" data-action="retry-failed-gen" type="button">重試失敗章節</button>
           <button class="btn btn-ghost" data-action="clear-gen-error-log" type="button">清空紀錄</button>
         </div>
       </div>
@@ -867,6 +877,6 @@
     }
   </script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script src="app.js?v=134"></script>
+  <script src="app.js?v=136"></script>
 </body>
 </html>

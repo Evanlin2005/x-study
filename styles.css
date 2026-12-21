@@ -713,7 +713,7 @@
     /* =========================================================================
        7. 遮罩層、左側抽屜、高畫質燈箱、強制推題閘門
        ========================================================================= */
-    .modal-backdrop {
+    .modal-backdrop, .dialog-backdrop {
       position: fixed;
       inset: 0;
       z-index: 60;
@@ -721,18 +721,20 @@
       backdrop-filter: blur(3px);
       display: flex;
       justify-content: center;
-      align-items: flex-end;
-      padding: 0;
+      align-items: flex-start !important;
+      overflow-y: auto !important;
+      padding: max(16px, env(safe-area-inset-top)) 12px max(24px, env(safe-area-inset-bottom)) !important;
       overscroll-behavior: contain;
     }
     @media (min-width: 560px) {
-      .modal-backdrop { align-items: center; padding: 16px; }
+      .modal-backdrop, .dialog-backdrop { align-items: flex-start !important; padding: 24px 16px !important; }
     }
 
     .modal-box {
       width: 100%;
       max-width: 520px;
       max-height: 90vh;
+      margin: auto !important;
       background: var(--bg);
       color: var(--text);
       border-radius: 24px 24px 0 0;
@@ -1214,7 +1216,6 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
-      zoom: calc(var(--ui-zoom, 1) / var(--ui-chrome-zoom, 1));
     }
     .book-card.active-book { border-color: var(--xblue); box-shadow: 0 0 0 2px var(--xblue-soft); }
 
@@ -1701,7 +1702,7 @@ html.dark .book-card.x-list-row:hover { background: rgba(255,255,255,0.03) !impo
 #library-modal .modal-box { display: flex !important; flex-direction: column !important; max-height: 90vh !important; overflow: hidden !important; }
 #library-modal .modal-header { flex-shrink: 0 !important; }
 #library-modal .modal-body { display: block !important; flex: 1 1 auto !important; overflow-y: auto !important; min-height: 0 !important; padding: 14px 16px 24px !important; }
-#library-modal .folder-bar { flex-shrink: 0 !important; min-height: 38px !important; margin-bottom: 10px !important; }
+#library-modal .folder-bar { flex-shrink: 0 !important; min-height: 38px !important; margin-bottom: 10px !important; justify-content: flex-start !important; padding: 2px 4px !important; scroll-padding-inline: 4px !important; }
 
 /* 7. 小測驗樣式與選項代號防斷行 */
 .quiz-opt-btn {
@@ -1942,4 +1943,68 @@ html.dark .x-menu-item:hover {
 }
 .x-menu-item.danger {
   color: var(--rose, #f4212e);
+}
+.x-popover-menu {
+  position: fixed;
+  z-index: 120;
+  min-width: 172px;
+  max-width: 240px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  zoom: var(--ui-chrome-zoom, 1);
+}
+html.dark .x-popover-menu {
+  background: rgba(24, 28, 36, 0.92);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+.x-popover-menu .x-menu-item {
+  padding: 9px 10px;
+  font-size: 13px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  cursor: pointer;
+}
+.x-popover-menu .x-menu-item:hover { background: var(--surface-hover); }
+.x-popover-menu .x-menu-item.danger { color: #f4212e; }
+
+.bottom-nav button, .timeline-tabs button, .floating-upload-fab, .icon-btn, .x-ico-btn, .modal-close {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+.x-longpress-tip {
+  position: fixed;
+  z-index: 200;
+  max-width: 240px;
+  padding: 7px 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #ffffff;
+  background: rgba(15, 20, 25, 0.88);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  zoom: var(--ui-chrome-zoom, 1);
+  text-align: center;
+}
+html.dark .x-longpress-tip {
+  background: rgba(240, 244, 248, 0.92);
+  color: #0f1419;
 }
