@@ -1721,6 +1721,213 @@
   let scrollCounterForGate = 0;
   let stagedUploads = [];
   let genQueue = [];
+  let genFailedTasks = [];
+  let genErrorLogs = [];
+  try {
+    const savedLogs = localStorage.getItem("xstudy_gen_error_logs");
+    if (savedLogs) {
+      const parsed = JSON.parse(savedLogs);
+      if (Array.isArray(parsed)) genErrorLogs = parsed.slice(-15);
+    }
+  } catch (e) {}
+
+  let activeGenAbortCtrl = null;
+  let lastGenStoppedAt = 0;
+
+  function redactGenSecret(str) {
+    if (!str) return "";
+    return String(str)
+      .replace(/AIza[\w-]+/g, "***KEY***")
+      .replace(/key=[^&\s"']+/gi, "key=***KEY***");
+  }
+
+  function saveGenQueueSnapshot() {
+    try {
+      const items = [];
+      if (activeGenTask && activeGenTask.bookId && activeGenTask.chapterIdx !== undefined) {
+        items.push({ bookId: activeGenTask.bookId, chapterIdx: activeGenTask.chapterIdx, retries: activeGenTask.retries || 0 });
+      }
+      genQueue.forEach(function (t) {
+        if (t && t.bookId && t.chapterIdx !== undefined) {
+          if (!items.some(function (x) { return String(x.bookId) === String(t.bookId) && Number(x.chapterIdx) === Number(t.chapterIdx); })) {
+            items.push({ bookId: t.bookId, chapterIdx: t.chapterIdx, retries: t.retries || 0 });
+          }
+        }
+      });
+      if (items.length > 0) {
+        localStorage.setItem("xstudy_gen_queue_v1", JSON.stringify(items));
+      } else {
+        localStorage.removeItem("xstudy_gen_queue_v1");
+      }
+    } catch (e) {}
+  }
+
+  function classifyGenError(err, httpStatus) {
+    const msg = String((err && err.message) || err || "").toLowerCase();
+    const name = err && err.name;
+    const isAborted = name === "AbortError" || msg.includes("aborted") || genAbortRequested;
+    if (isAborted) {
+      return { code: "ABORTED", label: "已手動中止", retryable: false, pauseQueue: false };
+    }
+    if (httpStatus === 401 || httpStatus === 403 || msg.includes("api_key_invalid") || msg.includes("401") || msg.includes("403") || msg.includes("無效") || msg.includes("權限不足")) {
+      return { code: "AUTH_ERROR", label: "API 金鑰無效或無權限", retryable: false, pauseQueue: true };
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false || msg.includes("failed to fetch") || msg.includes("networkerror") || msg.includes("離線")) {
+      return { code: "OFFLINE", label: "裝置已離線", retryable: false, pauseQueue: true };
+    }
+    if (httpStatus === 429 || msg.includes("429") || msg.includes("resource_exhausted") || msg.includes("rate limit") || msg.includes("過於頻繁")) {
+      return { code: "RATE_LIMIT", label: "觸發 API 頻率限制 (429)", retryable: true, pauseQueue: false };
+    }
+    if (httpStatus === 500 || httpStatus === 502 || httpStatus === 503 || httpStatus === 504 || msg.includes("500") || msg.includes("502") || msg.includes("503") || msg.includes("504") || msg.includes("逾時") || msg.includes("timeout") || msg.includes("忙碌")) {
+      return { code: "SERVER_OR_TIMEOUT", label: "模型伺服器忙碌或逾時", retryable: true, pauseQueue: false };
+    }
+    if (msg.includes("json") || msg.includes("parse") || msg.includes("格式") || msg.includes("回應為空")) {
+      return { code: "PARSE_ERR", label: "模型輸出格式異常", retryable: true, pauseQueue: false };
+    }
+    return { code: "UNKNOWN", label: "生成發生異常", retryable: false, pauseQueue: false };
+  }
+
+  function recordGenErrorLog(task, book, info, retries, elapsedMs, rawMsg) {
+    try {
+      const bookName = book ? (book.title || book.id) : (task ? task.bookId : "未知教材");
+      const chIdx = task ? task.chapterIdx : 0;
+      const chTitle = book && book.chapters && book.chapters[chIdx] ? (book.chapters[chIdx].title || ("第 " + (chIdx + 1) + " 章")) : ("第 " + (chIdx + 1) + " 章");
+      const netStatus = (typeof navigator !== "undefined" && navigator.onLine === false) ? "離線" : "線上";
+      const model = state.customModel || localStorage.getItem("xstudy_gemini_model") || "gemini-3.8-flash";
+      const timeStr = new Date().toISOString();
+      const redacted = redactGenSecret(rawMsg || "").slice(0, 260);
+      const logEntry = {
+        time: timeStr,
+        network: netStatus,
+        model: model,
+        book: bookName,
+        chapter: chTitle,
+        errorCode: info.code,
+        errorLabel: info.label,
+        retries: retries,
+        elapsedMs: elapsedMs,
+        message: redacted
+      };
+      genErrorLogs.unshift(logEntry);
+      if (genErrorLogs.length > 15) genErrorLogs = genErrorLogs.slice(0, 15);
+      localStorage.setItem("xstudy_gen_error_logs", JSON.stringify(genErrorLogs));
+    } catch (e) {}
+  }
+
+  function getGenErrorReportText() {
+    if (!genErrorLogs || genErrorLogs.length === 0) return "無最近生成錯誤紀錄";
+    return genErrorLogs.map(function (l, idx) {
+      return "[" + (idx + 1) + "] " + l.time + " | 網路:" + l.network + " | 模型:" + l.model + " | 教材:" + l.book + " " + l.chapter + " | 分類:" + l.errorLabel + " (" + l.errorCode + ") | 重試:" + l.retries + "次 | 耗時:" + l.elapsedMs + "ms\n訊息: " + l.message;
+    }).join("\n\n");
+  }
+
+  function clearGenErrorLogs() {
+    genErrorLogs = [];
+    try { localStorage.removeItem("xstudy_gen_error_logs"); } catch (e) {}
+    showToast("🧹 已清除生成錯誤診斷紀錄");
+  }
+
+  function retryFailedGenTasks() {
+    if (!genFailedTasks || genFailedTasks.length === 0) {
+      showToast("⏳ 目前沒有失敗的生成任務可重試");
+      return;
+    }
+    const tasksToRetry = genFailedTasks.splice(0, genFailedTasks.length);
+    tasksToRetry.forEach(function (t) {
+      if (!genQueue.some(function (item) { return String(item.bookId) === String(t.bookId) && Number(item.chapterIdx) === Number(t.chapterIdx); })) {
+        genQueue.push({ bookId: t.bookId, chapterIdx: t.chapterIdx });
+      }
+    });
+    refreshGenerationUI();
+    saveGenQueueSnapshot();
+    processGenQueue();
+    showToast("🔄 已將 " + tasksToRetry.length + " 項失敗任務重新排入生成佇列");
+  }
+
+  function getSavedGenQueueCount() {
+    try {
+      const saved = localStorage.getItem("xstudy_gen_queue_v1");
+      if (!saved) return 0;
+      const parsed = JSON.parse(saved);
+      if (!Array.isArray(parsed)) return 0;
+      let count = 0;
+      parsed.forEach(function (item) {
+        const b = (state.books || []).find(function (x) { return String(x.id) === String(item.bookId); });
+        if (!b || !Array.isArray(b.chapters)) return;
+        const ch = b.chapters.find(function (c, idx) {
+          const cIdx = c.index !== undefined && c.index !== null ? Number(c.index) : (c.idx !== undefined && c.idx !== null ? Number(c.idx) : idx);
+          return cIdx === Number(item.chapterIdx);
+        });
+        if (!ch) return;
+        const k = chKey(b.id, Number(item.chapterIdx));
+        const cache = chapterCache[k];
+        const hasPosts = cache && Array.isArray(cache.posts) && cache.posts.length > 0;
+        if (!hasPosts) count++;
+      });
+      return count;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  function resumeSavedGenQueue() {
+    try {
+      const saved = localStorage.getItem("xstudy_gen_queue_v1");
+      if (!saved) {
+        showToast("⏳ 沒有找到儲存的生成佇列快照");
+        return;
+      }
+      const parsed = JSON.parse(saved);
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        showToast("⏳ 佇列快照為空");
+        return;
+      }
+      let added = 0;
+      parsed.forEach(function (item) {
+        const b = (state.books || []).find(function (x) { return String(x.id) === String(item.bookId); });
+        if (!b || !Array.isArray(b.chapters)) return;
+        const ch = b.chapters.find(function (c, idx) {
+          const cIdx = c.index !== undefined && c.index !== null ? Number(c.index) : (c.idx !== undefined && c.idx !== null ? Number(c.idx) : idx);
+          return cIdx === Number(item.chapterIdx);
+        });
+        if (!ch) return;
+        const k = chKey(b.id, Number(item.chapterIdx));
+        const cache = chapterCache[k];
+        const hasPosts = cache && Array.isArray(cache.posts) && cache.posts.length > 0;
+        const isInQueue = genQueue.some(function (t) { return String(t.bookId) === String(b.id) && Number(t.chapterIdx) === Number(item.chapterIdx); });
+        const isActive = activeGenTask && String(activeGenTask.bookId) === String(b.id) && Number(activeGenTask.chapterIdx) === Number(item.chapterIdx);
+        if (!hasPosts && !isInQueue && !isActive) {
+          genQueue.push({ bookId: b.id, chapterIdx: Number(item.chapterIdx) });
+          added++;
+        }
+      });
+      if (added > 0) {
+        refreshGenerationUI();
+        saveGenQueueSnapshot();
+        processGenQueue();
+        showToast("▶️ 已恢復執行儲存的生成佇列（共 " + added + " 章）");
+      } else {
+        showToast("⏳ 佇列快照中的章節皆已生成完畢或已在佇列中");
+      }
+    } catch (e) {
+      showToast("⚠️ 恢復生成佇列失敗");
+    }
+  }
+
+  function openGenErrorModal() {
+    const ta = document.getElementById("gen-error-textarea");
+    if (ta) {
+      ta.value = typeof getGenErrorReportText === "function" ? getGenErrorReportText() : "目前沒有生成報錯紀錄 ✅";
+    }
+    openModal("gen-error-modal");
+  }
+
+  window.getGenErrorReportText = getGenErrorReportText;
+  window.clearGenErrorLogs = clearGenErrorLogs;
+  window.retryFailedGenTasks = retryFailedGenTasks;
+  window.getSavedGenQueueCount = getSavedGenQueueCount;
+  window.resumeSavedGenQueue = resumeSavedGenQueue;
+  window.openGenErrorModal = openGenErrorModal;
   let genEpoch = 0;
   let activeGenTask = null;
   let genAbortRequested = false;
@@ -2759,7 +2966,8 @@
   // =========================================================================
   // 8. Gemini API 呼叫（含指數退避重試）
   // =========================================================================
-  async function callGeminiJSON(parts, schema, imageParts) {
+  async function callGeminiJSON(parts, schema, imageParts, opts) {
+    opts = opts || {};
     const apiKey = (
       state.customApiKey ||
       localStorage.getItem("xstudy_gemini_api_key") ||
@@ -2814,11 +3022,20 @@
       },
     };
     let delay = 1000;
-    for (let attempt = 0; attempt < 4; attempt++) {
+    const maxAttempts = opts.noInternalRetry ? 1 : 4;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const controller = new AbortController();
+      if (opts.signal) {
+        if (opts.signal.aborted) controller.abort();
+        else opts.signal.addEventListener("abort", function () {
+          controller.abort();
+        }, { once: true });
+      }
+      let timedOut = false;
       const timeoutId = setTimeout(function () {
+        timedOut = true;
         controller.abort();
-      }, 45000);
+      }, 120000);
       try {
         const res = await fetch(url, {
           method: "POST",
@@ -2836,6 +3053,8 @@
               errMsg += ": " + errBody.error.message;
           } catch (e) {}
           var httpErr = new Error(errMsg);
+          httpErr.status = res.status;
+          httpErr.rawMessage = errMsg;
           if (res.status === 429) {
             httpErr.isRateLimit = true;
             httpErr.message = "API 請求過於頻繁（429 限流），請稍候幾秒後再試";
@@ -2861,13 +3080,22 @@
         return JSON.parse(txt);
       } catch (err) {
         clearTimeout(timeoutId);
-        if (err && err.name === "AbortError") {
-          err = new Error("AI 回應逾時（超過 45 秒），請檢查網路後重試");
+        if (opts.signal && opts.signal.aborted) {
+          throw err;
         }
-        if (/Failed to fetch|NetworkError/i.test(String(err && err.message))) {
+        if (timedOut) {
+          err = new Error("AI 回應逾時（超過 120 秒），模型處理較慢可重試");
+          err.status = 504;
+          err.rawMessage = err.message;
+        } else if (err && err.name === "AbortError") {
+          err = new Error("AI 回應逾時，請檢查網路後重試");
+          err.status = 504;
+        }
+        if (/Failed to fetch|NetworkError/i.test(String(err && err.message)) && !timedOut) {
           err = new Error("網路連線異常，無法連上 Gemini API，請檢查網路狀態");
+          err.status = 503;
         }
-        if (attempt === 3 || err.noRetry) throw err;
+        if (opts.noInternalRetry || attempt === maxAttempts - 1 || err.noRetry) throw err;
         let waitTime = delay;
         if (err.isRateLimit) {
           waitTime = 3000 * Math.pow(2, attempt);
@@ -6578,43 +6806,149 @@
     if (activeGenTask !== null) return;
     try {
       while (genQueue.length > 0 && !genAbortRequested) {
-        let task = null;
-        const curBookId = state.currentBookId;
-        const curIdx = genQueue.findIndex(function (t) {
-          return String(t.bookId) === String(curBookId);
-        });
-        if (curIdx > -1) {
-          task = genQueue.splice(curIdx, 1)[0];
-        } else {
-          task = genQueue.shift();
-        }
+        const task = genQueue.shift();
         if (!task) continue;
 
         activeGenTask = task;
+        activeGenAbortCtrl = new AbortController();
         refreshGenerationUI();
+        saveGenQueueSnapshot();
 
         const book = state.books.find(function (b) { return String(b.id) === String(task.bookId); });
         const myEpoch = genEpoch;
-        const ok = book ? await generateChapterPosts(book, task.chapterIdx, { silent: true }) : false;
-        if (myEpoch !== genEpoch) {
-          activeGenTask = null;
-          refreshGenerationUI();
-          return;
-        }
-        if (book && ok) {
-          book.updatedAt = Date.now();
-          persistIndexOnly();
-          if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
-            setTimeout(function () { handleDrivePush(); }, 500);
+        let success = false;
+        let lastErr = null;
+        let lastStatus = 0;
+        let totalRetries = 0;
+        const startTime = Date.now();
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (myEpoch !== genEpoch || genAbortRequested) break;
+          try {
+            const ok = book ? await generateChapterPosts(book, task.chapterIdx, { silent: true, signal: activeGenAbortCtrl.signal, noInternalRetry: true }) : false;
+            if (ok) {
+              success = true;
+              break;
+            } else {
+              const errObj = window._lastGenError || new Error("生成回傳失敗");
+              lastErr = errObj.message || errObj;
+              lastStatus = errObj.status || 0;
+              const info = classifyGenError(lastErr, lastStatus);
+              if (info.code === "ABORTED" || myEpoch !== genEpoch || genAbortRequested) {
+                break;
+              }
+              if (info.pauseQueue) {
+                totalRetries = attempt;
+                break;
+              }
+              if (info.retryable && attempt < 2) {
+                totalRetries = attempt + 1;
+                const waitMs = attempt === 0 ? 3000 : 10000;
+                const statusEl = document.getElementById("queue-status-text");
+                const startWait = Date.now();
+                while (Date.now() - startWait < waitMs) {
+                  if (myEpoch !== genEpoch || genAbortRequested) break;
+                  const remaining = Math.ceil((waitMs - (Date.now() - startWait)) / 1000);
+                  if (statusEl) {
+                    statusEl.textContent = "⏳ " + info.label + "，" + remaining + " 秒後第 " + (attempt + 2) + " 次重試...";
+                  }
+                  await new Promise(function (r) { setTimeout(r, 500); });
+                }
+                continue;
+              } else {
+                totalRetries = attempt;
+                break;
+              }
+            }
+          } catch (err) {
+            lastErr = err;
+            lastStatus = err && err.status ? err.status : 0;
+            const info = classifyGenError(err, lastStatus);
+            if (info.code === "ABORTED" || myEpoch !== genEpoch || genAbortRequested) {
+              break;
+            }
+            if (info.pauseQueue) {
+              totalRetries = attempt;
+              break;
+            }
+            if (info.retryable && attempt < 2) {
+              totalRetries = attempt + 1;
+              const waitMs = attempt === 0 ? 3000 : 10000;
+              const statusEl = document.getElementById("queue-status-text");
+              const startWait = Date.now();
+              while (Date.now() - startWait < waitMs) {
+                if (myEpoch !== genEpoch || genAbortRequested) break;
+                const remaining = Math.ceil((waitMs - (Date.now() - startWait)) / 1000);
+                if (statusEl) {
+                  statusEl.textContent = "⏳ " + info.label + "，" + remaining + " 秒後第 " + (attempt + 2) + " 次重試...";
+                }
+                await new Promise(function (r) { setTimeout(r, 500); });
+              }
+              continue;
+            } else {
+              totalRetries = attempt;
+              break;
+            }
           }
         }
-        activeGenTask = null;
-        refreshGenerationUI();
+
+        const elapsed = Date.now() - startTime;
+        if (myEpoch !== genEpoch) {
+          if (myEpoch === genEpoch) {
+            activeGenTask = null;
+            activeGenAbortCtrl = null;
+            refreshGenerationUI();
+          }
+          return;
+        }
+
+        if (success) {
+          if (book) {
+            book.updatedAt = Date.now();
+            persistIndexOnly();
+          }
+          if (genQueue.length === 0) {
+            if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
+              setTimeout(function () { handleDrivePush(); }, 500);
+            }
+          }
+        } else {
+          const finalErrInfo = classifyGenError(lastErr, lastStatus);
+          recordGenErrorLog(task, book, finalErrInfo, totalRetries, elapsed, String(lastErr || "未知錯誤"));
+          if (!genFailedTasks.some(function (t) { return String(t.bookId) === String(task.bookId) && Number(t.chapterIdx) === Number(task.chapterIdx); })) {
+            genFailedTasks.push(task);
+          }
+          if (finalErrInfo.pauseQueue) {
+            genQueue.unshift(task);
+            saveGenQueueSnapshot();
+            showToast("⚠️ " + finalErrInfo.label + "，生成佇列已暫停（點此複製診斷）", function () { if (typeof openGenErrorModal === "function") openGenErrorModal(); });
+            if (myEpoch === genEpoch) {
+              activeGenTask = null;
+              activeGenAbortCtrl = null;
+              refreshGenerationUI();
+            }
+            break;
+          } else {
+            const bookName = book ? (book.title || book.id) : task.bookId;
+            const chTitle = book && book.chapters && book.chapters[task.chapterIdx] ? (book.chapters[task.chapterIdx].title || ("第 " + (task.chapterIdx + 1) + " 章")) : ("第 " + (task.chapterIdx + 1) + " 章");
+            showToast("⚠️ 「" + bookName + " - " + chTitle + "」生成失敗：" + finalErrInfo.label + "（點此複製診斷）", function () { if (typeof openGenErrorModal === "function") openGenErrorModal(); });
+          }
+        }
+
+        if (myEpoch === genEpoch) {
+          activeGenTask = null;
+          activeGenAbortCtrl = null;
+          refreshGenerationUI();
+          saveGenQueueSnapshot();
+        }
       }
-      if (genAbortRequested) {
+
+      if (genAbortRequested && genEpoch === genEpoch) {
         genQueue = [];
         activeGenTask = null;
+        activeGenAbortCtrl = null;
         genAbortRequested = false;
+        saveGenQueueSnapshot();
         showToast("⏹ 已停止生成");
         refreshGenerationUI();
       }
@@ -6622,33 +6956,69 @@
       console.error("processGenQueue error:", err);
       showToast("⚠️ 生成佇列發生錯誤：" + (err.message || err));
     } finally {
-      activeGenTask = null;
-      genAbortRequested = false;
-      refreshGenerationUI();
-      if (genQueue.length === 0 && activeGenTask === null) {
-        setTimeout(function () {
-          if (genQueue.length === 0 && activeGenTask === null && typeof pregenNextChapterDeep === "function") {
-            pregenNextChapterDeep(state.currentBookId, state.selectedChapterIdx);
+      if (genEpoch === genEpoch) {
+        activeGenTask = null;
+        activeGenAbortCtrl = null;
+        genAbortRequested = false;
+        refreshGenerationUI();
+        saveGenQueueSnapshot();
+        if (genQueue.length === 0 && activeGenTask === null) {
+          if (Date.now() - lastGenStoppedAt >= 15000) {
+            setTimeout(function () {
+              if (genQueue.length === 0 && activeGenTask === null && Date.now() - lastGenStoppedAt >= 15000 && typeof pregenNextChapterDeep === "function") {
+                pregenNextChapterDeep(state.currentBookId, state.selectedChapterIdx);
+              }
+            }, 2500);
           }
-        }, 2500);
+        }
       }
     }
   }
 
-  function stopAllGeneration() {
+  function stopBookGeneration(bookId) {
+    lastGenStoppedAt = Date.now();
     genEpoch++;
+    if (activeGenTask && String(activeGenTask.bookId) === String(bookId)) {
+      if (activeGenAbortCtrl) {
+        try { activeGenAbortCtrl.abort(); } catch (e) {}
+      }
+      activeGenTask = null;
+      activeGenAbortCtrl = null;
+    }
+    genQueue = genQueue.filter(function (t) {
+      return String(t.bookId) !== String(bookId);
+    });
+    refreshGenerationUI();
+    saveGenQueueSnapshot();
+    showToast("⏹ 已停止該教材的生成任務");
+    if (genQueue.length > 0) {
+      processGenQueue();
+    }
+  }
+
+  function stopAllGeneration() {
+    lastGenStoppedAt = Date.now();
+    genEpoch++;
+    if (activeGenAbortCtrl) {
+      try { activeGenAbortCtrl.abort(); } catch (e) {}
+    }
     genQueue = [];
     activeGenTask = null;
+    activeGenAbortCtrl = null;
     genAbortRequested = true;
+    saveGenQueueSnapshot();
+    showToast("⏹ 已停止所有生成");
     refreshGenerationUI();
   }
 
   window.enqueueChapters = enqueueChapters;
   window.processGenQueue = processGenQueue;
+  window.stopBookGeneration = stopBookGeneration;
   window.stopAllGeneration = stopAllGeneration;
 
   async function generateChapterPosts(book, chIdx, opts) {
     opts = opts || {};
+    window._lastGenError = null;
     if (chIdx !== state.selectedChapterIdx) {
       opts.noRender = true;
     }
@@ -6839,7 +7209,10 @@
           });
         }
         try {
-          const res = await callGeminiJSON(prompt, genSchema, imageParts);
+          const res = await callGeminiJSON(prompt, genSchema, imageParts, {
+            signal: opts && opts.signal,
+            noInternalRetry: !!(opts && opts.noInternalRetry),
+          });
           if (res && Array.isArray(res.posts) && res.posts.length) {
             posts = res.posts
               .map(function (item, idx) {
@@ -6901,13 +7274,17 @@
         } catch (apiErr) {
           window._lastApiErr =
             apiErr && apiErr.message ? apiErr.message : String(apiErr);
+          window._lastGenError = {
+            status: (apiErr && apiErr.status) || 0,
+            name: (apiErr && apiErr.name) || "",
+            message: redactGenSecret((apiErr && (apiErr.rawMessage || apiErr.message)) || String(apiErr || ""))
+          };
           console.warn("Gemini chapter generation failed:", apiErr);
-          if (!opts.silent || !window._batchApiErrShown) {
-            window._batchApiErrShown = true;
-            showToast(
-              "⚠️ AI 生成失敗：" +
-                (apiErr.message || "請檢查 API Key 與所選模型"),
-            );
+          if (!opts.silent) {
+            const errInfo = classifyGenError(apiErr, apiErr && apiErr.status);
+            showToast("⚠️ AI 生成失敗：" + errInfo.label + "（點此複製診斷）", function () {
+              if (typeof openGenErrorModal === "function") openGenErrorModal();
+            });
           }
         }
       }
@@ -7765,6 +8142,19 @@
       updateReelsModalUI();
     } else if (action === "open-chapter-resplit") {
       openChapterResplitModal();
+    } else if (action === "open-gen-error-modal") {
+      openGenErrorModal();
+    } else if (action === "copy-gen-error-log") {
+      const txt = typeof getGenErrorReportText === "function" ? getGenErrorReportText() : "";
+      copyText(txt);
+      showToast("✅ 已複製生成報錯診斷報告");
+    } else if (action === "clear-gen-error-log") {
+      clearGenErrorLogs();
+      const ta = document.getElementById("gen-error-textarea");
+      if (ta) ta.value = getGenErrorReportText();
+    } else if (action === "retry-failed-gen") {
+      retryFailedGenTasks();
+      closeModal("gen-error-modal");
     } else if (action === "set-push-mode") setPushMode(ds.mode);
     else if (action === "set-push-freq") setPushFreq(parseInt(ds.freq, 10));
     else if (action === "switch-tab") {
@@ -8970,6 +9360,7 @@
   }
 
   async function pregenNextChapterDeep(bookId, chIdx) {
+    if (Date.now() - lastGenStoppedAt < 15000) return;
     if (!isPregenDeepEnabled() || window.__pregenDeepRunning) return;
     if (activeGenTask !== null || genQueue.length > 0 || window._isAutoGeneratingNextChapter) return;
     window.__pregenDeepRunning = true;
@@ -9331,6 +9722,19 @@
     // Initialize DriveSync from storage and auto check remote in background
     await initDriveSyncFromStorage();
 
+    setTimeout(function () {
+      try {
+        if (typeof getSavedGenQueueCount === "function") {
+          const cnt = getSavedGenQueueCount();
+          if (cnt > 0) {
+            showToast("⏳ 上次還有 " + cnt + " 章尚未生成，點此繼續", function () {
+              if (typeof resumeSavedGenQueue === "function") resumeSavedGenQueue();
+            });
+          }
+        }
+      } catch (e) {}
+    }, 1200);
+
     // Global capture scroll check registration
     if (!window._hasGlobalAutoScrollListener) {
       window._hasGlobalAutoScrollListener = true;
@@ -9495,7 +9899,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-    var APP_VER = "v133";
+     var APP_VER = "v134";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 

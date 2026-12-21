@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>X-Study 推學 v6.0 — 全A旗艦即時同步與高畫質圖表版</title>
-  <link rel="stylesheet" href="styles.css?v=133">
+  <link rel="stylesheet" href="styles.css?v=134">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#1d9bf0">
@@ -483,6 +483,7 @@
             <div id="selftest-report" class="hidden" style="font-size:12px; line-height:1.6; padding:12px; border-radius:12px; background:var(--surface); border:1px solid var(--border-strong); margin-top:8px;"></div>
           </div>
 
+          <button class="btn btn-ghost btn-full" data-action="open-gen-error-modal" type="button" style="margin-bottom:8px;">📋 查看生成報錯診斷紀錄</button>
           <button class="btn btn-danger btn-full" data-action="open-reset-dialog" type="button">重置本機快取</button>
         </div>
 
@@ -831,6 +832,29 @@
     </div>
   </div>
 
+  <!-- ================= 彈窗：生成報錯診斷 ================= -->
+  <div id="gen-error-modal" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:580px; display:flex; flex-direction:column; max-height:90vh; overflow:hidden;">
+      <div class="modal-header" style="flex-shrink:0;">
+        <h2 class="modal-title">生成報錯診斷</h2>
+        <button class="modal-close" data-action="close-modal" data-target="gen-error-modal" type="button">✕</button>
+      </div>
+      <div class="modal-body" style="flex:1; overflow-y:auto; min-height:0; display:flex; flex-direction:column; gap:12px; padding:16px;">
+        <div style="font-size:12.5px; color:var(--text-muted); line-height:1.5;">
+          記錄最近 15 筆 AI 生成錯誤與診斷資訊（API Key、模型、網路狀態與錯誤訊息）。可點擊下方按鈕複製完整診斷報告回報或一鍵重試失敗章節。
+        </div>
+        <div>
+          <textarea id="gen-error-textarea" readonly rows="10" style="width:100%; font-family:monospace; font-size:12px; line-height:1.45; padding:10px; border-radius:10px; border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text); resize:vertical;"></textarea>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+          <button class="btn btn-primary" data-action="copy-gen-error-log" type="button">📋 複製診斷報告</button>
+          <button class="btn btn-emerald" data-action="retry-failed-gen" type="button">🔄 重試失敗章節</button>
+          <button class="btn btn-ghost" data-action="clear-gen-error-log" type="button">清空紀錄</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast-wrap" class="toast-wrap"></div>
 
   <script>
@@ -843,6 +867,6 @@
     }
   </script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script src="app.js?v=133"></script>
+  <script src="app.js?v=134"></script>
 </body>
 </html>
