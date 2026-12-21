@@ -531,13 +531,22 @@
     return s;
   }
 
+  function stablePostFallbackId(p, idx) {
+    const seed = String(p.chapter || p.chapterLabel || "") + "::" + String(p.sourcePage || "") + "::" + String(p.text || p.content || "").slice(0, 80) + "::" + idx;
+    let hash = 0;
+    for (let i = 0; i < seed.length; i++) {
+      hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+    }
+    return "post_s_" + Math.abs(hash).toString(36) + "_" + idx;
+  }
+
   function sanitizePosts(posts) {
     return (Array.isArray(posts) ? posts : []).map(function (p, idx) {
       const author = p.author || p.authorName || "推學助教";
       const text = p.text || p.content || "";
       const quoteRaw = p.quote || p.quoteReply || null;
       return Object.assign({}, p, {
-        id: p.id || "post_" + Date.now() + "_" + idx,
+        id: p.id || stablePostFallbackId(p, idx),
         author: author,
         text: text,
         avatar: sanitizeAvatar(p.avatar, author + idx),
@@ -1909,13 +1918,16 @@
   }
 
   function flushBehaviorSignals(opts) {
+    const hadPending = !!behaviorSyncDebounceTimer;
     if (behaviorSyncDebounceTimer) {
       clearTimeout(behaviorSyncDebounceTimer);
       behaviorSyncDebounceTimer = null;
     }
-    saveBehaviorSignals();
-    if (opts && opts.immediate && typeof persistIndexOnly === "function") {
-      persistIndexOnly();
+    if (hadPending) {
+      saveBehaviorSignals();
+      if (opts && opts.immediate && typeof persistIndexOnly === "function") {
+        persistIndexOnly();
+      }
     }
   }
 
@@ -2138,12 +2150,49 @@
 
   let _isRestoringAnchor = false;
   let _restoringAnchorTimer = null;
+  let _restoringAnchorRetryTimer = null;
+  let _suppressAnchorUntil = 0;
+  let _lastUserGestureTs = 0;
   let _readingSyncTimer = null;
   let _lastReadingSig = "";
   let _lastUserScrollTs = 0;
 
+  function suppressAnchorCapture(ms) {
+    if (_readingAnchorScrollTimer) {
+      clearTimeout(_readingAnchorScrollTimer);
+      _readingAnchorScrollTimer = null;
+    }
+    _suppressAnchorUntil = Math.max(_suppressAnchorUntil, Date.now() + ms);
+  }
+
+  ["wheel", "touchmove", "keydown", "pointerdown"].forEach(function (evtName) {
+    window.addEventListener(evtName, function (e) {
+      if (evtName === "keydown") {
+        const k = e.key;
+        if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", " ", "Home", "End"].includes(k)) return;
+      }
+      if (evtName === "pointerdown") {
+        const target = e.target;
+        if (target !== document.documentElement && target !== document.body) return;
+      }
+      _lastUserGestureTs = Date.now();
+      if (_isRestoringAnchor || _restoringAnchorRetryTimer || _restoringAnchorTimer) {
+        if (_restoringAnchorRetryTimer) {
+          clearTimeout(_restoringAnchorRetryTimer);
+          _restoringAnchorRetryTimer = null;
+        }
+        if (_restoringAnchorTimer) {
+          clearTimeout(_restoringAnchorTimer);
+          _restoringAnchorTimer = null;
+        }
+        _isRestoringAnchor = false;
+        _suppressAnchorUntil = 0;
+      }
+    }, { passive: true, capture: true });
+  });
+
   function captureCurrentReadingAnchor(opts) {
-    if (_isRestoringAnchor) return;
+    if (!opts?.force && (_isRestoringAnchor || Date.now() < _suppressAnchorUntil)) return;
     if (typeof state === "undefined" || !state || state.activeTab !== "recommend" || state.selectedChapterIdx < 0) return;
     const bookId = state.currentBookId;
     const chIdx = state.selectedChapterIdx;
@@ -2199,10 +2248,17 @@
     }
 
     const rs = loadReadingState() || { updatedAt: Date.now(), activeBookId: bookId, activeChapterIdx: chIdx, chapters: {} };
+    const key = bookId + "::" + chIdx;
+    const existingEntry = rs.chapters[key];
+    const isImmediate = opts && opts.immediate;
+    if (!isImmediate && existingEntry && existingEntry.postId === targetPostId && existingEntry.completed === isCompleted && Math.abs((existingEntry.offsetY || 0) - offsetY) < 12) {
+      return;
+    }
+
     rs.updatedAt = Date.now();
     rs.activeBookId = bookId;
     rs.activeChapterIdx = chIdx;
-    rs.chapters[bookId + "::" + chIdx] = {
+    rs.chapters[key] = {
       postId: targetPostId,
       offsetY: offsetY,
       completed: isCompleted,
@@ -2210,7 +2266,6 @@
     };
     saveReadingState(rs);
     _lastUserScrollTs = Date.now();
-    const isImmediate = opts && opts.immediate;
     const sig = bookId + "::" + chIdx + "::" + targetPostId + "::" + (isCompleted ? 1 : 0);
     if (isImmediate || sig !== _lastReadingSig) {
       if (!isImmediate) _lastReadingSig = sig;
@@ -2232,6 +2287,14 @@
   }
 
   function restoreChapterReadingAnchor(bookId, chIdx) {
+    if (_restoringAnchorRetryTimer) {
+      clearTimeout(_restoringAnchorRetryTimer);
+      _restoringAnchorRetryTimer = null;
+    }
+    if (_restoringAnchorTimer) {
+      clearTimeout(_restoringAnchorTimer);
+      _restoringAnchorTimer = null;
+    }
     const rs = loadReadingState();
     if (!rs || !rs.chapters) return false;
     const key = bookId + "::" + chIdx;
@@ -2248,10 +2311,8 @@
     }
 
     _isRestoringAnchor = true;
-    if (_restoringAnchorTimer) {
-      clearTimeout(_restoringAnchorTimer);
-      _restoringAnchorTimer = null;
-    }
+    suppressAnchorCapture(1200);
+    _lastReadingSig = bookId + "::" + chIdx + "::" + postId + "::0";
 
     const doScroll = function() {
       const currentCard = document.querySelector('article.tweet-card[data-post-id="' + CSS.escape(postId) + '"]');
@@ -2263,13 +2324,14 @@
     };
 
     doScroll();
-    setTimeout(function() {
+    _restoringAnchorRetryTimer = setTimeout(function() {
+      _restoringAnchorRetryTimer = null;
       doScroll();
-      if (_restoringAnchorTimer) clearTimeout(_restoringAnchorTimer);
+      suppressAnchorCapture(700);
       _restoringAnchorTimer = setTimeout(function() {
         _isRestoringAnchor = false;
         _restoringAnchorTimer = null;
-      }, 150);
+      }, 500);
     }, 350);
 
     return true;
@@ -2279,6 +2341,8 @@
 
   let _readingAnchorScrollTimer = null;
   window.addEventListener("scroll", function () {
+    if (_isRestoringAnchor || Date.now() < _suppressAnchorUntil) return;
+    if (_lastUserGestureTs === 0 || Date.now() - _lastUserGestureTs > 5000) return;
     if (_readingAnchorScrollTimer) clearTimeout(_readingAnchorScrollTimer);
     _readingAnchorScrollTimer = setTimeout(function () {
       captureCurrentReadingAnchor();
@@ -3489,6 +3553,11 @@
         });
       }
       if (indexData.readingState && typeof indexData.readingState === "object") {
+        clearTimeout(_readingAnchorScrollTimer);
+        _readingAnchorScrollTimer = null;
+        clearTimeout(_readingSyncTimer);
+        _readingSyncTimer = null;
+        suppressAnchorCapture(2000);
         const localRS = loadReadingState() || { updatedAt: 0, activeBookId: "", activeChapterIdx: -1, chapters: {} };
         const remoteRS = indexData.readingState;
         remoteIsNewer = (remoteRS.updatedAt || 0) > (localRS.updatedAt || 0) + 1000;
@@ -3509,6 +3578,13 @@
           chapters: mergedChapters
         };
         saveReadingState(mergedRS);
+        if (remoteIsNewer && remoteRS.activeBookId && remoteRS.activeChapterIdx !== undefined) {
+          const rKey = remoteRS.activeBookId + "::" + remoteRS.activeChapterIdx;
+          const rEntry = mergedChapters[rKey];
+          if (rEntry && rEntry.postId) {
+            _lastReadingSig = remoteRS.activeBookId + "::" + remoteRS.activeChapterIdx + "::" + rEntry.postId + "::" + (rEntry.completed ? 1 : 0);
+          }
+        }
       }
       if (indexData.etaStats && typeof indexData.etaStats === "object") {
         try {
@@ -5494,12 +5570,14 @@
           if (typeof window._preserveScrollOnce === "number") {
             const py = window._preserveScrollOnce;
             window._preserveScrollOnce = null;
+            suppressAnchorCapture(700);
             window.scrollTo({ top: py, behavior: "instant" });
             return;
           }
           if (!pendingReturnTarget && !window._userClickedGoToTop) {
             const restored = restoreChapterReadingAnchor(state.currentBookId, state.selectedChapterIdx);
             if (!restored) {
+              suppressAnchorCapture(700);
               window.scrollTo({ top: 0, behavior: "instant" });
             }
           }
@@ -9983,7 +10061,17 @@
 
   // 離開分頁與切換自動補存未上傳佇列與錨點 (visibilitychange / pagehide / beforeunload)
   const flushOnLeave = function () {
-    captureCurrentReadingAnchor({ immediate: true });
+    if (_readingAnchorScrollTimer) {
+      clearTimeout(_readingAnchorScrollTimer);
+      _readingAnchorScrollTimer = null;
+      captureCurrentReadingAnchor({ immediate: true });
+    } else if (_readingSyncTimer) {
+      clearTimeout(_readingSyncTimer);
+      _readingSyncTimer = null;
+      if (typeof persistIndexOnly === "function") {
+        persistIndexOnly();
+      }
+    }
     flushBehaviorSignals({ immediate: true });
     if (
       DriveSync.dirtyIndex ||
@@ -10002,9 +10090,13 @@
         trySilentGDriveRenew({ notifyOnFail: false });
       } else {
         const now = Date.now();
-        if (!drivePullInFlight && activeGenTask === null && genQueue.length === 0 && (now - _lastAutoPullTime > 8000)) {
+        if (!drivePullInFlight && activeGenTask === null && genQueue.length === 0 && (now - _lastAutoPullTime > 10000)) {
           _lastAutoPullTime = now;
-          handleDrivePull({ silent: true });
+          if (typeof DriveSync.autoCheckRemoteOnBoot === "function") {
+            DriveSync.autoCheckRemoteOnBoot();
+          } else {
+            handleDrivePull({ silent: true });
+          }
         }
       }
     }
@@ -10013,7 +10105,6 @@
   window.addEventListener("beforeunload", flushOnLeave);
 
   async function handleAction(action, btn) {
-    captureCurrentReadingAnchor();
     const ds = btn ? btn.dataset : {};
 
     if (action === "open-drawer") openDrawer();
@@ -12078,7 +12169,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v143";
+     var APP_VER = "v144";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
