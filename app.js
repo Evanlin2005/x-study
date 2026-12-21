@@ -1613,11 +1613,30 @@
         this.setStatus("syncing");
         const res = await this.call("load_index");
         const remoteIdx = res && res.data;
-        if (
-          remoteIdx &&
-          remoteIdx.updatedAt &&
-          remoteIdx.updatedAt > (state.updatedAt || 0) + 1000
-        ) {
+        let needSync = false;
+        if (remoteIdx) {
+          if (remoteIdx.updatedAt && remoteIdx.updatedAt > (state.updatedAt || 0) + 1000) {
+            needSync = true;
+          } else if (remoteIdx.quizResults) {
+            const locQuiz = state.quizResults || {};
+            for (let pid in remoteIdx.quizResults) {
+              const remQr = remoteIdx.quizResults[pid];
+              const locQr = locQuiz[pid];
+              if (!locQr || (remQr && ((remQr.answered || 0) > (locQr.answered || 0) || (remQr.passed && !locQr.passed)))) {
+                needSync = true;
+                break;
+              }
+            }
+          }
+          if (!needSync && remoteIdx.readingState) {
+            const localRs = loadReadingState();
+            if (remoteIdx.readingState.updatedAt && remoteIdx.readingState.updatedAt > ((localRs && localRs.updatedAt) || 0) + 1000) {
+              needSync = true;
+            }
+          }
+        }
+
+        if (needSync) {
           const full = await this.call("load_all");
           await applyRestoredPayload(
             full.index || remoteIdx,
@@ -2626,6 +2645,7 @@
     state.selectedChapterIdx = t.chIdx;
     feedTailChapterIdx = t.chIdx;
     feedRenderSeq++;
+    window._userClickedGoToTop = true;
     if (typeof renderFeed === "function") renderFeed(true);
     if (typeof renderChaptersTab === "function") renderChaptersTab();
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -3078,7 +3098,7 @@
           }
         });
       }
-      if (indexData.currentBookId)
+      if (indexData.currentBookId && (!state.currentBookId || !state.books.some(function (b) { return b.id === state.currentBookId; })))
         state.currentBookId = indexData.currentBookId;
       if (indexData.darkMode !== undefined)
         state.darkMode = !!indexData.darkMode;
@@ -7803,6 +7823,9 @@
   window.findRecommendedReadyChapters = findRecommendedReadyChapters;
 
   async function jumpToBookChapter(bookId, chIdx) {
+    if (typeof captureCurrentReadingAnchor === "function") {
+      captureCurrentReadingAnchor();
+    }
     state.currentBookId = bookId;
     state.activeTab = "recommend";
     state.selectedChapterIdx = Number(chIdx);
@@ -7821,7 +7844,6 @@
     if (typeof updateHeader === "function") {
       updateHeader();
     }
-    window.scrollTo({ top: 0, behavior: "instant" });
   }
   window.jumpToBookChapter = jumpToBookChapter;
 
@@ -9729,7 +9751,11 @@
     } else if (action === "set-push-mode") setPushMode(ds.mode);
     else if (action === "set-push-freq") setPushFreq(parseInt(ds.freq, 10));
     else if (action === "switch-tab") {
-      state.activeTab = ds.tab === "mastered" ? "recommend" : ds.tab;
+      const _targetTab = ds.tab === "mastered" ? "recommend" : ds.tab;
+      if (state.activeTab === "recommend" && _targetTab !== "recommend") {
+        captureCurrentReadingAnchor();
+      }
+      state.activeTab = _targetTab;
       syncTabActiveUI();
       renderFeed(true);
       if (ds.tab === "chapters") {
@@ -9802,6 +9828,7 @@
         if (posts.length) {
           const lucky = posts[Math.floor(Math.random() * posts.length)];
           pinnedPostId = lucky.id;
+          window._userClickedGoToTop = true;
           renderFeed(true);
           window.scrollTo({ top: 0, behavior: "smooth" });
           showToast(
@@ -9970,7 +9997,6 @@
           renderedRounds = 1;
           renderChapterBar();
           renderFeed(true);
-          window.scrollTo({ top: 0, behavior: "auto" });
           setTimeout(function () {
             pregenNextChapterDeep(_b.id, state.selectedChapterIdx);
           }, 1500);
@@ -9981,6 +10007,7 @@
       if (_b && state.selectedChapterIdx >= 0)
         bumpChapterRound(_b.id, state.selectedChapterIdx);
       renderedRounds++;
+      window._userClickedGoToTop = true;
       renderFeed(true);
       window.scrollTo({ top: 0, behavior: "smooth" });
     } else if (action === "toggle-auto-next-ch") {
@@ -10361,7 +10388,6 @@
       closeModal("library-modal");
       renderChapterBar();
       renderFeed(true);
-      window.scrollTo({ top: 0, behavior: "smooth" });
       const curBook = getCurrentBook();
       if (curBook && state.selectedChapterIdx >= 0) {
         setTimeout(function () {
@@ -11431,6 +11457,19 @@
     }
     state.maskKeywords = false;
 
+    const _bootRS = loadReadingState();
+    if (_bootRS && _bootRS.activeBookId) {
+      const _bootBook = (state.books || []).find(function (b) {
+        return b.id === _bootRS.activeBookId;
+      });
+      if (_bootBook) {
+        state.currentBookId = _bootRS.activeBookId;
+        if (_bootRS.activeChapterIdx >= 0 && Array.isArray(_bootBook.chapters) && _bootRS.activeChapterIdx < _bootBook.chapters.length) {
+          state.selectedChapterIdx = _bootRS.activeChapterIdx;
+        }
+      }
+    }
+
     // Preload current book chapters
     await loadBookChapters(getCurrentBook());
 
@@ -11632,7 +11671,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v139";
+     var APP_VER = "v140";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
