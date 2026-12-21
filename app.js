@@ -1825,6 +1825,309 @@
     } catch (e) {}
   }
 
+  // N-2 行為訊號採集層 (xstudy_behavior_signals_v1)
+  let behaviorSignalsData = {
+    updatedAt: Date.now(),
+    posts: {},
+    dailyLog: {},
+    _todayDate: "",
+    _todayReadIds: {}
+  };
+
+  function getTodayKey() {
+    const d = new Date();
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return yyyy + '-' + mm + '-' + dd;
+  }
+
+  function loadBehaviorSignals() {
+    try {
+      const raw = localStorage.getItem("xstudy_behavior_signals_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          behaviorSignalsData.updatedAt = parsed.updatedAt || Date.now();
+          behaviorSignalsData.posts = parsed.posts || {};
+          behaviorSignalsData.dailyLog = parsed.dailyLog || {};
+        }
+      }
+    } catch (e) {}
+    const todayKey = getTodayKey();
+    if (behaviorSignalsData._todayDate !== todayKey) {
+      behaviorSignalsData._todayDate = todayKey;
+      behaviorSignalsData._todayReadIds = {};
+    }
+    if (!behaviorSignalsData.dailyLog[todayKey]) {
+      behaviorSignalsData.dailyLog[todayKey] = { read: 0, correct: 0 };
+    }
+  }
+
+  function serializeCleanBehaviorPosts(postsMap) {
+    const cleanPosts = {};
+    if (!postsMap || typeof postsMap !== "object") return cleanPosts;
+    Object.keys(postsMap).forEach(function (pid) {
+      const p = postsMap[pid];
+      if (!p || typeof p !== "object") return;
+      cleanPosts[pid] = {
+        dwellSec: Number(p.dwellSec) || 0,
+        revisitCount: Number(p.revisitCount) || 0,
+        interactCount: Number(p.interactCount) || 0,
+        wrongCount: Number(p.wrongCount) || 0,
+        readDone: Boolean(p.readDone),
+        lastSeenAt: Number(p.lastSeenAt) || 0,
+        bookId: p.bookId || "",
+        chIdx: p.chIdx !== undefined ? Number(p.chIdx) : 0
+      };
+    });
+    return cleanPosts;
+  }
+
+  function saveBehaviorSignals() {
+    try {
+      behaviorSignalsData.updatedAt = Date.now();
+      const clean = {
+        updatedAt: behaviorSignalsData.updatedAt,
+        posts: serializeCleanBehaviorPosts(behaviorSignalsData.posts),
+        dailyLog: behaviorSignalsData.dailyLog
+      };
+      localStorage.setItem("xstudy_behavior_signals_v1", JSON.stringify(clean));
+    } catch (e) {}
+  }
+
+  let behaviorSyncDebounceTimer = null;
+  function markBehaviorSignalModified() {
+    behaviorSignalsData.updatedAt = Date.now();
+    saveBehaviorSignals();
+    if (behaviorSyncDebounceTimer) clearTimeout(behaviorSyncDebounceTimer);
+    behaviorSyncDebounceTimer = setTimeout(function () {
+      if (typeof persistIndexOnly === "function") {
+        persistIndexOnly();
+      }
+    }, 4000);
+  }
+
+  function flushBehaviorSignals(opts) {
+    if (behaviorSyncDebounceTimer) {
+      clearTimeout(behaviorSyncDebounceTimer);
+      behaviorSyncDebounceTimer = null;
+    }
+    saveBehaviorSignals();
+    if (opts && opts.immediate && typeof persistIndexOnly === "function") {
+      persistIndexOnly();
+    }
+  }
+
+  function ensurePostSignal(postId, bookId, chIdx) {
+    if (!postId) return null;
+    if (!behaviorSignalsData.posts[postId]) {
+      behaviorSignalsData.posts[postId] = {
+        dwellSec: 0,
+        revisitCount: 0,
+        interactCount: 0,
+        wrongCount: 0,
+        readDone: false,
+        lastSeenAt: 0,
+        bookId: bookId || "",
+        chIdx: chIdx !== undefined ? Number(chIdx) : 0,
+        _inView: false,
+        _lastLeaveAt: 0,
+        _lastSeenIndex: 0,
+        _continuousDwell: 0,
+        _revisitPending: false
+      };
+    }
+    const p = behaviorSignalsData.posts[postId];
+    if (bookId && !p.bookId) p.bookId = bookId;
+    if (chIdx !== undefined && (p.chIdx === undefined || p.chIdx === 0)) p.chIdx = Number(chIdx);
+    return p;
+  }
+
+  function recordPostInteraction(pid) {
+    if (!pid) return;
+    const pSig = ensurePostSignal(pid);
+    if (pSig) {
+      pSig.interactCount = (pSig.interactCount || 0) + 1;
+      markBehaviorSignalModified();
+    }
+  }
+
+  function getPostIndexInFeed(postId) {
+    const cards = document.querySelectorAll("article.tweet-card[data-post-id]");
+    for (let i = 0; i < cards.length; i++) {
+      if (cards[i].getAttribute("data-post-id") === String(postId)) return i;
+    }
+    return 0;
+  }
+
+  let behaviorObserver = null;
+  function initBehaviorObserver() {
+    if (typeof IntersectionObserver === "undefined") return;
+    if (behaviorObserver) {
+      behaviorObserver.disconnect();
+    }
+    behaviorObserver = new IntersectionObserver(function (entries) {
+      const now = Date.now();
+      entries.forEach(function (entry) {
+        const card = entry.target;
+        const pid = card.getAttribute("data-post-id");
+        if (!pid) return;
+        const bookId = card.getAttribute("data-book-id") || state.currentBookId;
+        const chIdx = card.getAttribute("data-ch-idx") !== null ? parseInt(card.getAttribute("data-ch-idx"), 10) : state.selectedChapterIdx;
+        const p = ensurePostSignal(pid, bookId, chIdx);
+        if (!p) return;
+
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.55) {
+          if (!p._inView) {
+            p._inView = true;
+            p.lastSeenAt = now;
+            if (p._lastLeaveAt > 0) {
+              const leftDuration = (now - p._lastLeaveAt) / 1000;
+              const currentIdx = getPostIndexInFeed(pid);
+              const idxDiff = Math.abs(currentIdx - (p._lastSeenIndex || 0));
+              if (leftDuration >= 60 || idxDiff >= 2) {
+                p._revisitPending = true;
+              }
+            }
+            p._continuousDwell = 0;
+          }
+        } else {
+          if (p._inView) {
+            p._inView = false;
+            p._lastLeaveAt = now;
+            p._lastSeenIndex = getPostIndexInFeed(pid);
+            p._continuousDwell = 0;
+            p._revisitPending = false;
+          }
+        }
+      });
+    }, { threshold: [0.55] });
+
+    const cards = document.querySelectorAll("article.tweet-card[data-post-id]");
+    cards.forEach(function (card) {
+      behaviorObserver.observe(card);
+    });
+  }
+
+  let behaviorTimerInterval = null;
+  function startBehaviorTimer() {
+    if (behaviorTimerInterval) return;
+    behaviorTimerInterval = setInterval(function () {
+      if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+      let updated = false;
+      const todayKey = getTodayKey();
+      if (behaviorSignalsData._todayDate !== todayKey) {
+        behaviorSignalsData._todayDate = todayKey;
+        behaviorSignalsData._todayReadIds = {};
+        if (!behaviorSignalsData.dailyLog[todayKey]) {
+          behaviorSignalsData.dailyLog[todayKey] = { read: 0, correct: 0 };
+        }
+      }
+
+      Object.keys(behaviorSignalsData.posts).forEach(function (pid) {
+        const p = behaviorSignalsData.posts[pid];
+        if (p && p._inView) {
+          if (p._continuousDwell < 90) {
+            p._continuousDwell++;
+            p.dwellSec = (p.dwellSec || 0) + 1;
+            updated = true;
+          }
+          if (p._revisitPending && p._continuousDwell >= 3) {
+            p.revisitCount = (p.revisitCount || 0) + 1;
+            p._revisitPending = false;
+            updated = true;
+          }
+          if (p.dwellSec >= 4 && !p.readDone) {
+            p.readDone = true;
+            if (!behaviorSignalsData.dailyLog[todayKey]) {
+              behaviorSignalsData.dailyLog[todayKey] = { read: 0, correct: 0 };
+            }
+            if (!behaviorSignalsData._todayReadIds[pid]) {
+              behaviorSignalsData._todayReadIds[pid] = true;
+              behaviorSignalsData.dailyLog[todayKey].read = (behaviorSignalsData.dailyLog[todayKey].read || 0) + 1;
+            }
+            updated = true;
+          }
+        }
+      });
+
+      if (updated) {
+        markBehaviorSignalModified();
+      }
+    }, 1000);
+  }
+
+  window.getStudyStreakStats = function () {
+    loadBehaviorSignals();
+    const daily = behaviorSignalsData.dailyLog || {};
+    const todayKey = getTodayKey();
+    const todayData = daily[todayKey] || { read: 0, correct: 0 };
+    const todayQualified = (todayData.read >= 8 || todayData.correct >= 5);
+
+    let totalReadPosts = 0;
+    if (behaviorSignalsData.posts) {
+      Object.values(behaviorSignalsData.posts).forEach(function (p) {
+        if (p && p.readDone) totalReadPosts++;
+      });
+    }
+
+    function getDateKey(dObj) {
+      const yyyy = dObj.getFullYear();
+      const mm = String(dObj.getMonth() + 1).padStart(2, '0');
+      const dd = String(dObj.getDate()).padStart(2, '0');
+      return yyyy + '-' + mm + '-' + dd;
+    }
+
+    const todayObj = new Date();
+    const yesterdayObj = new Date();
+    yesterdayObj.setDate(todayObj.getDate() - 1);
+    const yesterdayKey = getDateKey(yesterdayObj);
+    const yesterdayData = daily[yesterdayKey] || { read: 0, correct: 0 };
+    const yesterdayQualified = (yesterdayData.read >= 8 || yesterdayData.correct >= 5);
+
+    let streakDays = 0;
+    let iterDate = new Date();
+
+    if (!todayQualified && yesterdayQualified) {
+      iterDate.setDate(iterDate.getDate() - 1);
+    } else if (!todayQualified && !yesterdayQualified) {
+      streakDays = 0;
+    }
+
+    if (todayQualified || yesterdayQualified) {
+      while (true) {
+        const k = getDateKey(iterDate);
+        const dayLog = daily[k];
+        if (dayLog && (dayLog.read >= 8 || dayLog.correct >= 5)) {
+          streakDays++;
+          iterDate.setDate(iterDate.getDate() - 1);
+        } else {
+          break;
+        }
+      }
+    }
+
+    return {
+      streakDays: streakDays,
+      totalReadPosts: totalReadPosts,
+      todayRead: todayData.read,
+      todayCorrect: todayData.correct,
+      todayQualified: todayQualified
+    };
+  };
+
+  function syncActiveChapterReadingState(bookId, chIdx) {
+    if (!bookId || chIdx < 0) return;
+    try {
+      const rs = loadReadingState() || { updatedAt: Date.now(), activeBookId: bookId, activeChapterIdx: Number(chIdx), chapters: {} };
+      rs.updatedAt = Date.now();
+      rs.activeBookId = bookId;
+      rs.activeChapterIdx = Number(chIdx);
+      saveReadingState(rs);
+    } catch (e) {}
+  }
+
   let _isRestoringAnchor = false;
   let _restoringAnchorTimer = null;
   let _readingSyncTimer = null;
@@ -1840,6 +2143,19 @@
 
     const cards = document.querySelectorAll('article.tweet-card[data-post-id]');
     if (!cards || cards.length === 0) return;
+
+    const currentBookPosts = getPostsForCurrentBook();
+    if (!currentBookPosts || currentBookPosts.length === 0) return;
+    const currentPostIds = new Set(currentBookPosts.map(function(p) { return p.id; }));
+    let hasMatchingCard = false;
+    for (let i = 0; i < cards.length; i++) {
+      const pid = cards[i].getAttribute("data-post-id");
+      if (currentPostIds.has(pid)) {
+        hasMatchingCard = true;
+        break;
+      }
+    }
+    if (!hasMatchingCard) return;
 
     let targetCard = null;
     let targetPostId = "";
@@ -2972,6 +3288,16 @@
       maxCombo: state.maxCombo,
       totalAnswered: state.totalAnswered,
       totalCorrect: state.totalCorrect,
+      behaviorSignals: (function () {
+        try {
+          loadBehaviorSignals();
+          return {
+            updatedAt: behaviorSignalsData.updatedAt || Date.now(),
+            posts: serializeCleanBehaviorPosts(behaviorSignalsData.posts),
+            dailyLog: behaviorSignalsData.dailyLog || {}
+          };
+        } catch (e) { return null; }
+      })(),
     };
   }
 
@@ -3168,10 +3494,19 @@
             }
           });
         }
+        const remoteActiveKey = (remoteRS.activeBookId || "") + "::" + (remoteRS.activeChapterIdx !== undefined ? remoteRS.activeChapterIdx : -1);
+        const rActiveCh = remoteRS.chapters && remoteRS.chapters[remoteActiveKey];
+        const localActiveKey = (localRS.activeBookId || "") + "::" + (localRS.activeChapterIdx !== undefined ? localRS.activeChapterIdx : -1);
+        const lActiveCh = localRS.chapters && localRS.chapters[localActiveKey];
+
+        const remoteLacksValidPost = !rActiveCh || !rActiveCh.postId || !String(rActiveCh.postId).trim();
+        const localHasNewerRecord = lActiveCh && lActiveCh.postId && (lActiveCh.updatedAt || 0) >= (rActiveCh ? (rActiveCh.updatedAt || 0) : 0);
+        const preserveLocalActive = remoteLacksValidPost || localHasNewerRecord;
+
         const mergedRS = {
           updatedAt: Math.max(localRS.updatedAt || 0, remoteRS.updatedAt || 0),
-          activeBookId: ((remoteRS.updatedAt || 0) > (localRS.updatedAt || 0)) ? (remoteRS.activeBookId || localRS.activeBookId) : (localRS.activeBookId || remoteRS.activeBookId),
-          activeChapterIdx: ((remoteRS.updatedAt || 0) > (localRS.updatedAt || 0)) ? (remoteRS.activeChapterIdx !== undefined ? remoteRS.activeChapterIdx : localRS.activeChapterIdx) : (localRS.activeChapterIdx !== undefined ? localRS.activeChapterIdx : remoteRS.activeChapterIdx),
+          activeBookId: preserveLocalActive ? (localRS.activeBookId || remoteRS.activeBookId) : (((remoteRS.updatedAt || 0) > (localRS.updatedAt || 0)) ? (remoteRS.activeBookId || localRS.activeBookId) : (localRS.activeBookId || remoteRS.activeBookId)),
+          activeChapterIdx: preserveLocalActive ? (localRS.activeChapterIdx !== undefined ? localRS.activeChapterIdx : remoteRS.activeChapterIdx) : (((remoteRS.updatedAt || 0) > (localRS.updatedAt || 0)) ? (remoteRS.activeChapterIdx !== undefined ? remoteRS.activeChapterIdx : localRS.activeChapterIdx) : (localRS.activeChapterIdx !== undefined ? localRS.activeChapterIdx : remoteRS.activeChapterIdx)),
           chapters: mergedChapters
         };
         saveReadingState(mergedRS);
@@ -3189,6 +3524,47 @@
             }
           });
           localStorage.setItem("xstudy_eta_stats_v1", JSON.stringify(localStats));
+        } catch (e) {}
+      }
+      if (indexData.behaviorSignals && typeof indexData.behaviorSignals === "object") {
+        try {
+          loadBehaviorSignals();
+          const remoteBS = indexData.behaviorSignals;
+          if (remoteBS.updatedAt && remoteBS.updatedAt > (behaviorSignalsData.updatedAt || 0)) {
+            behaviorSignalsData.updatedAt = remoteBS.updatedAt;
+          }
+          if (remoteBS.posts && typeof remoteBS.posts === "object") {
+            const cleanRemotePosts = serializeCleanBehaviorPosts(remoteBS.posts);
+            Object.keys(cleanRemotePosts).forEach(function (pid) {
+              const rP = cleanRemotePosts[pid];
+              if (!behaviorSignalsData.posts[pid]) {
+                behaviorSignalsData.posts[pid] = Object.assign({}, rP);
+              } else {
+                const lP = behaviorSignalsData.posts[pid];
+                lP.dwellSec = Math.max(lP.dwellSec || 0, rP.dwellSec || 0);
+                lP.revisitCount = Math.max(lP.revisitCount || 0, rP.revisitCount || 0);
+                lP.interactCount = Math.max(lP.interactCount || 0, rP.interactCount || 0);
+                lP.wrongCount = Math.max(lP.wrongCount || 0, rP.wrongCount || 0);
+                lP.readDone = Boolean(lP.readDone || rP.readDone);
+                lP.lastSeenAt = Math.max(lP.lastSeenAt || 0, rP.lastSeenAt || 0);
+                if (rP.bookId) lP.bookId = rP.bookId;
+                if (rP.chIdx !== undefined) lP.chIdx = rP.chIdx;
+              }
+            });
+          }
+          if (remoteBS.dailyLog && typeof remoteBS.dailyLog === "object") {
+            Object.keys(remoteBS.dailyLog).forEach(function (dateKey) {
+              const rD = remoteBS.dailyLog[dateKey];
+              if (!behaviorSignalsData.dailyLog[dateKey]) {
+                behaviorSignalsData.dailyLog[dateKey] = { read: Number(rD.read) || 0, correct: Number(rD.correct) || 0 };
+              } else {
+                const lD = behaviorSignalsData.dailyLog[dateKey];
+                lD.read = Math.max(lD.read || 0, Number(rD.read) || 0);
+                lD.correct = Math.max(lD.correct || 0, Number(rD.correct) || 0);
+              }
+            });
+          }
+          saveBehaviorSignals();
         } catch (e) {}
       }
       if (indexData.combo !== undefined) state.combo = indexData.combo;
@@ -5140,9 +5516,25 @@
         });
       });
     }
+    if (typeof initBehaviorObserver === "function") initBehaviorObserver();
   }
 
   function recordQuizAnswer(postId, correct, qi, oi) {
+    const pSig = ensurePostSignal(postId);
+    if (pSig) {
+      if (!correct) {
+        pSig.wrongCount = (pSig.wrongCount || 0) + 1;
+      }
+      markBehaviorSignalModified();
+    }
+    if (correct) {
+      const todayKey = getTodayKey();
+      if (!behaviorSignalsData.dailyLog[todayKey]) {
+        behaviorSignalsData.dailyLog[todayKey] = { read: 0, correct: 0 };
+      }
+      behaviorSignalsData.dailyLog[todayKey].correct = (behaviorSignalsData.dailyLog[todayKey].correct || 0) + 1;
+      markBehaviorSignalModified();
+    }
     state.totalAnswered++;
     if (correct) {
       state.totalCorrect++;
@@ -6207,6 +6599,7 @@
       captureCurrentReadingAnchor();
       state.selectedChapterIdx = parseInt(el.value, 10);
       state.activeTab = "recommend";
+      syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
       renderedRounds = 1;
       renderChapterBar();
       renderFeed(true);
@@ -7844,6 +8237,7 @@
     state.currentBookId = bookId;
     state.activeTab = "recommend";
     state.selectedChapterIdx = Number(chIdx);
+    syncActiveChapterReadingState(bookId, Number(chIdx));
     if (typeof ensureChapter === "function") {
       await ensureChapter(bookId, Number(chIdx));
     }
@@ -9599,6 +9993,7 @@
   // 離開分頁與切換自動補存未上傳佇列與錨點 (visibilitychange / pagehide / beforeunload)
   const flushOnLeave = function () {
     captureCurrentReadingAnchor({ immediate: true });
+    flushBehaviorSignals({ immediate: true });
     if (
       DriveSync.dirtyIndex ||
       Object.keys(DriveSync.dirtyBooks).length ||
@@ -10399,6 +10794,7 @@
       const parsed = parseInt(rawCh, 10);
       state.selectedChapterIdx = isNaN(parsed) ? 0 : parsed;
       state.activeTab = "recommend";
+      syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
       syncTabActiveUI();
       closeModal("library-modal");
       renderChapterBar();
@@ -10424,8 +10820,8 @@
         return cIdx === chIdx;
       }) : null;
       const cache = book ? chapterCache[chKey(book.id, chIdx)] : null;
-      const postCount = cache && Array.isArray(cache.posts) ? cache.posts.length : (ch ? (ch.postCount || 0) : 0);
-      if (postCount > 0) {
+      const posts = cache && Array.isArray(cache.posts) ? cache.posts : [];
+      if (Array.isArray(posts) && posts.length > 0) {
         if (!confirm("本章已有貼文，確定要重新生成覆蓋嗎？")) {
           return;
         }
@@ -11472,6 +11868,9 @@
     }
     state.maskKeywords = false;
 
+    loadBehaviorSignals();
+    startBehaviorTimer();
+
     const _bootRS = loadReadingState();
     if (_bootRS && _bootRS.activeBookId) {
       const _bootBook = (state.books || []).find(function (b) {
@@ -11686,7 +12085,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v141";
+     var APP_VER = "v142";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 

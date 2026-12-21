@@ -1,4 +1,4 @@
-// sw-v141
+// sw-v142
 self.addEventListener("install", function (event) {
   self.skipWaiting();
 });
