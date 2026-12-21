@@ -2121,10 +2121,18 @@
     if (!bookId || chIdx < 0) return;
     try {
       const rs = loadReadingState() || { updatedAt: Date.now(), activeBookId: bookId, activeChapterIdx: Number(chIdx), chapters: {} };
-      rs.updatedAt = Date.now();
-      rs.activeBookId = bookId;
-      rs.activeChapterIdx = Number(chIdx);
-      saveReadingState(rs);
+      if (rs.activeBookId !== bookId || Number(rs.activeChapterIdx) !== Number(chIdx)) {
+        rs.updatedAt = Date.now();
+        rs.activeBookId = bookId;
+        rs.activeChapterIdx = Number(chIdx);
+        saveReadingState(rs);
+        if (typeof isGDriveLoggedIn === "function" && isGDriveLoggedIn()) {
+          if (_readingSyncTimer) clearTimeout(_readingSyncTimer);
+          _readingSyncTimer = setTimeout(function () {
+            if (typeof persistIndexOnly === "function") persistIndexOnly();
+          }, 800);
+        }
+      }
     } catch (e) {}
   }
 
@@ -2136,7 +2144,7 @@
 
   function captureCurrentReadingAnchor(opts) {
     if (_isRestoringAnchor) return;
-    if (typeof state === "undefined" || !state || state.view !== "home" || state.activeTab !== "recommend" || state.selectedChapterIdx < 0) return;
+    if (typeof state === "undefined" || !state || state.activeTab !== "recommend" || state.selectedChapterIdx < 0) return;
     const bookId = state.currentBookId;
     const chIdx = state.selectedChapterIdx;
     if (!bookId) return;
@@ -3494,19 +3502,10 @@
             }
           });
         }
-        const remoteActiveKey = (remoteRS.activeBookId || "") + "::" + (remoteRS.activeChapterIdx !== undefined ? remoteRS.activeChapterIdx : -1);
-        const rActiveCh = remoteRS.chapters && remoteRS.chapters[remoteActiveKey];
-        const localActiveKey = (localRS.activeBookId || "") + "::" + (localRS.activeChapterIdx !== undefined ? localRS.activeChapterIdx : -1);
-        const lActiveCh = localRS.chapters && localRS.chapters[localActiveKey];
-
-        const remoteLacksValidPost = !rActiveCh || !rActiveCh.postId || !String(rActiveCh.postId).trim();
-        const localHasNewerRecord = lActiveCh && lActiveCh.postId && (lActiveCh.updatedAt || 0) >= (rActiveCh ? (rActiveCh.updatedAt || 0) : 0);
-        const preserveLocalActive = remoteLacksValidPost || localHasNewerRecord;
-
         const mergedRS = {
           updatedAt: Math.max(localRS.updatedAt || 0, remoteRS.updatedAt || 0),
-          activeBookId: preserveLocalActive ? (localRS.activeBookId || remoteRS.activeBookId) : (((remoteRS.updatedAt || 0) > (localRS.updatedAt || 0)) ? (remoteRS.activeBookId || localRS.activeBookId) : (localRS.activeBookId || remoteRS.activeBookId)),
-          activeChapterIdx: preserveLocalActive ? (localRS.activeChapterIdx !== undefined ? localRS.activeChapterIdx : remoteRS.activeChapterIdx) : (((remoteRS.updatedAt || 0) > (localRS.updatedAt || 0)) ? (remoteRS.activeChapterIdx !== undefined ? remoteRS.activeChapterIdx : localRS.activeChapterIdx) : (localRS.activeChapterIdx !== undefined ? localRS.activeChapterIdx : remoteRS.activeChapterIdx)),
+          activeBookId: remoteIsNewer ? (remoteRS.activeBookId || localRS.activeBookId) : (localRS.activeBookId || remoteRS.activeBookId),
+          activeChapterIdx: remoteIsNewer ? (remoteRS.activeChapterIdx !== undefined ? remoteRS.activeChapterIdx : localRS.activeChapterIdx) : (localRS.activeChapterIdx !== undefined ? localRS.activeChapterIdx : remoteRS.activeChapterIdx),
           chapters: mergedChapters
         };
         saveReadingState(mergedRS);
@@ -5196,7 +5195,7 @@
         cache && Array.isArray(cache.posts)
           ? cache.posts.length
           : c.postCount || 0;
-      return !(c.status === "ready" && postCount > 0);
+      return !(postCount > 0);
     }).length;
 
     const activeForThisBook = (activeGenTask && activeGenTask.bookId === book.id) ? 1 : 0;
@@ -5252,7 +5251,7 @@
             cache && Array.isArray(cache.posts)
               ? cache.posts.length
               : ch.postCount || 0;
-          const isReady = ch.status === "ready" && postCount > 0;
+          const isReady = postCount > 0;
           const isCurrent = state.selectedChapterIdx === chIdx;
 
           const isActiveTask = activeGenTask && activeGenTask.bookId === book.id && activeGenTask.chapterIdx === chIdx;
@@ -5490,14 +5489,6 @@
     updateHeader();
 
     if (reset && state.activeTab === "recommend" && state.selectedChapterIdx >= 0) {
-      try {
-        const rs = loadReadingState() || { updatedAt: Date.now(), activeBookId: state.currentBookId, activeChapterIdx: state.selectedChapterIdx, chapters: {} };
-        rs.updatedAt = Date.now();
-        rs.activeBookId = state.currentBookId;
-        rs.activeChapterIdx = state.selectedChapterIdx;
-        saveReadingState(rs);
-      } catch (e) {}
-
       requestAnimationFrame(function () {
         requestAnimationFrame(function () {
           if (typeof window._preserveScrollOnce === "number") {
@@ -10184,6 +10175,7 @@
       renderFeed(true);
       const curBook = getCurrentBook();
       if (curBook && state.selectedChapterIdx >= 0) {
+        syncActiveChapterReadingState(curBook.id, state.selectedChapterIdx);
         setTimeout(function () {
           pregenNextChapterDeep(curBook.id, state.selectedChapterIdx);
         }, 1500);
@@ -10407,6 +10399,7 @@
           renderedRounds = 1;
           renderChapterBar();
           renderFeed(true);
+          syncActiveChapterReadingState(_b.id, state.selectedChapterIdx);
           setTimeout(function () {
             pregenNextChapterDeep(_b.id, state.selectedChapterIdx);
           }, 1500);
@@ -12085,7 +12078,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v142";
+     var APP_VER = "v143";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
