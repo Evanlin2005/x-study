@@ -1,5 +1,26 @@
-# 專案規範
+# X-Study 推學 — 開發鐵律與防呆護欄（必讀）
 
-- 一律局部 SearchText 與小範圍 ReadFile，禁止整檔讀取 app.js
-- 未收到明確指令時，嚴禁執行 git status / git diff / git log / git push
-- 修改 JS 後只需跑 node --check 驗證語法即可結束
+## 1. 禁區與操作流程
+- **嚴禁整檔讀取 `app.js`**：一律先用局部 `SearchText` 與小範圍 `ReadFile` 定位行號後再局部修改。
+- **嚴禁在 CLI 內執行 `git`**（包含 `status / diff / log / add / commit / push`，全由使用者於終端機手動操作）。
+- **嚴禁更動 `DriveSync` 內部實作與除錯報告邏輯**（除非使用者明確指定）。
+- **只讀診斷禁止摘要省略**：凡要求印出程式碼片段，必須原樣附行號輸出。
+- **修改完必驗語法**：改 JS 後跑 `node --check app.js`（有改 `sw.js` 加跑 `node --check sw.js`）確認 Exit Code 0 即結束。
+- **版號同步與平板防快取**：升版須同步更新 `index.html`（`styles.css?v=`、`app.js?v=`）與 `app.js`（`APP_VER`）；有改 `sw.js` 須同步 `// sw-vXXX`，且對 `navigate`／`/`／`.html` 維持 `fetch(req, { cache: "no-cache" })` 搭離線 fallback。
+
+## 2. UI 視覺、縮放與防踩坑清單（1A 標準）
+- **CSS 必查舊補丁**：改樣式前先全檔搜尋該 selector，清掉後段殘留 `!important`；外層已 `translateX(-50%)` 置中時，動畫不可重複寫水平 `-50%`。
+- **頂部列護欄**：禁止在 `updateHeader()` 內呼叫 `showTopHeader()`。
+- **UI 統一風格與視覺鐵律（1A）**：維持 X 極簡黑白＋X 藍（`var(--xblue)`），禁用紫色系與花俏漸層；次要操作收進貼邊懸浮選單（`.x-popover-menu`），純圖示按鈕統一加 `data-tip`。所有介面按鈕、標題、選單、狀態列、空狀態與系統提示**嚴禁裝飾性 Emoji**（如 `⚠️✅⏳📋🔄💡✨🔥⚡📌` 等），一律用純文字或單色線條 SVG；僅保留個人頭像、資料夾自選圖示與選擇器、貼文 AI 角色頭像（勿誤刪 `showToast` 正規分類式與 `indexOf("🖼️")` 等程式邏輯）。
+- **10 檔縮放封頂（防 3.5x 疊加與頂部卡死）**：工具彈窗／抽屜／Toast 僅在 `body > #id` 頂層套用 `--ui-chrome-zoom`（封頂 `1.25x`），嚴禁在 `.modal-box` 或 `.book-card` 重複套 `zoom`；`.modal-backdrop, .dialog-backdrop` 維持 `align-items: flex-start !important; overflow-y: auto !important;` 搭 `.modal-box { margin: auto !important; }`；浮動定位（`.x-popover-menu`、`.x-longpress-tip`）設 `left/top` 前須除以自身 `zoom`。
+- **長按、手勢與互動規範**：
+  - 攔截放手誤觸的 `click` 監聽須掛在 **capture 階段（第三參數 `true`）**；長按目標為 `<button>` 時不可用 `e.target.closest("button")` 誤擋自身。
+  - 書名／章節卡長按改名固定 `1000ms`、位移 > `8px` 取消，彈窗／選單內點擊不受 `isLongPressTriggered` 攔截；按鈕長按氣泡獨立用 `isTipTriggered`（`500ms`、位移 > `8px` 取消）。
+  - 雙擊判定須分開記錄 `downX/Y`（防拖曳）與 `lastTapX/Y`（判雙擊）；燈箱縮放與滑動以 JS 接管，放大時停用左右滑返回；點 `.modal-backdrop` 灰區自動關閉（測驗與 Reels 除外）。
+- **事件與參數檢查**：呼叫 `handleAction` 須用 `(action字串, btn)` 簽名；動態按鈕須帶齊 `data-book-id`、`data-ch` 等必要屬性。
+
+## 3. 非同步、生成佇列、SSE 串流與 ETA 鐵律
+- **非同步狀態快照**：背景生成或換章在 `await` 前須記下 `(currentBookId, selectedChapterIdx, activeTab, feedRenderSeq)`，回來若已變更立刻中止，嚴禁寫回舊狀態。
+- **單一佇列與 SSE 串流**：所有章節生成一律走 `enqueueChapters` → `processGenQueue`（嚴格 FIFO，`priority: true` 插隊），嚴禁 `handleAutoNextChapter` 直呼 `generateChapterPosts`；章節串流走 `callGeminiPostsStream`（`:streamGenerateContent?alt=sse`）並標記 `data-stream-temp`，中途失敗必清半成品並顯示復原卡，整章完成才去標記落盤。
+- **錯誤隔離與自校 ETA**：單次請求逾時 `120000ms` 並以 `timedOut` 區分 `AbortError`；佇列層控重試（`noInternalRetry: true`）；單章失敗記 `redactGenSecret`＋`nextStep` 指引並續跑下章；`stopBookGeneration` 不波及其他書；每次佇列變動必呼叫 `saveGenQueueSnapshot()`；停止後 15 秒冷卻跳過 `pregenNextChapterDeep`；無 API Key 不得阻擋已生成章節的閱讀與自動換章。
+- **ETA 同步與防汙染**：依模型存 `xstudy_eta_stats_v1`（隨 `etaStats` 同步雲端），以 EWMA 校準 `msPerKChar` 與 `firstPostMs`，計時起點放重試迴圈內以排除 429 待機與中止樣本。

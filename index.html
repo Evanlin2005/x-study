@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>X-Study 推學 v6.0 — 全A旗艦即時同步與高畫質圖表版</title>
-  <link rel="stylesheet" href="styles.css?v=136">
+  <link rel="stylesheet" href="styles.css?v=137">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#1d9bf0">
@@ -127,8 +127,8 @@
         </button>
 
         <div class="header-right-group">
-          <button id="header-reels-pill" class="pill pill-purple" data-action="open-reels" type="button" title="切換 Reels 推題模式" style="display:none">⚡ Reels推題</button>
-          <button class="icon-btn" data-action="slot-refresh" type="button" title="拉霸重整洗牌" style="display:none">🎰</button>
+          <button id="header-reels-pill" class="pill pill-purple" data-action="open-reels" type="button" title="切換 Reels 推題模式" style="display:none">Reels推題</button>
+          <button class="icon-btn" data-action="slot-refresh" type="button" title="拉霸重整洗牌" style="display:none">洗牌</button>
         </div>
       </div>
 
@@ -149,7 +149,7 @@
     <div id="pull-indicator" class="pull-indicator" style="display:none">放開立即啟動考點拉霸機！</div>
 
     <div id="queue-bar" class="queue-bar hidden">
-      <div style="flex:1; min-width:0;">
+      <div data-action="open-gen-queue-modal" style="flex:1; min-width:0; cursor:pointer;" title="點擊開啟生成佇列管理">
         <div id="queue-status-text" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">背景生成中...</div>
         <div class="queue-progress-track"><div id="queue-progress-fill" class="queue-progress-fill"></div></div>
       </div>
@@ -162,7 +162,7 @@
       <div style="font-size:12px; font-weight:800; color:#fbbf24;">考點拉霸機洗牌中...</div>
       <div class="slot-reels">
         <div class="slot-reel spinning" id="reel-1">✦</div>
-        <div class="slot-reel spinning" id="reel-2">📚</div>
+        <div class="slot-reel spinning" id="reel-2">★</div>
         <div class="slot-reel spinning" id="reel-3">◆</div>
       </div>
       <div style="font-size:12px; color:#cbd5e1;">正在為你抽出置頂必考突擊題！</div>
@@ -211,7 +211,7 @@
       </div>
       <div id="drawer-name" style="font-size:16px; font-weight:800;">林羿帆</div>
       <div id="drawer-handle" style="font-size:13px; color:var(--text-muted);">@yifan_dent</div>
-      <div id="drawer-bio" style="font-size:12.5px; color:var(--text-2); margin-top:6px;">把滑推特的時間拿來刷期末共筆 🔥</div>
+      <div id="drawer-bio" style="font-size:12.5px; color:var(--text-2); margin-top:6px;">把滑推特的時間拿來刷期末共筆</div>
       <div style="display:flex; gap:12px; margin-top:10px; font-size:12px; color:var(--text-muted);">
         <span><b style="color:var(--text);" id="dm-mastered">0</b> 已掌握</span>
         <span><b style="color:var(--text);" id="dm-combo">0</b> 最高連勝</span>
@@ -248,7 +248,7 @@
     </div>
   </div>
 
-  <!-- ================= 彈窗：📚 教材庫與自訂資料夾 ================= -->
+  <!-- ================= 彈窗：教材庫與自訂資料夾 ================= -->
   <div id="library-modal" class="modal-backdrop hidden">
     <div class="modal-box">
       <div class="modal-header">
@@ -261,7 +261,7 @@
       <div class="modal-body">
         <div class="folder-bar" id="lib-folder-bar"></div>
         <div id="lib-folder-actions" class="hidden" style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 12px; border-radius:12px; background:var(--surface); border:1px solid var(--border-strong);">
-          <span id="lib-active-folder-label" style="font-size:13px; font-weight:800;">📁 資料夾</span>
+          <span id="lib-active-folder-label" style="font-size:13px; font-weight:800;">資料夾</span>
           <div style="display:flex; gap:6px;">
             <button class="btn btn-ghost" style="min-height:30px; padding:4px 9px; font-size:12px;" data-action="open-rename-folder" type="button">重新命名</button>
             <button class="btn btn-danger" style="min-height:30px; padding:4px 9px; font-size:12px;" data-action="open-delete-folder" type="button">刪除資料夾</button>
@@ -313,8 +313,8 @@
             <label class="field-label" for="upload-image-mode">圖表擷取策略</label>
             <select id="upload-image-mode" class="select-box">
               <option value="smart" selected>智慧偵測存圖（推薦）</option>
-              <option value="all">🖼️ 全部頁面高畫質存圖</option>
-              <option value="none">📝 僅純文字（不存圖）</option>
+              <option value="all">全部頁面高畫質存圖</option>
+              <option value="none">僅純文字（不存圖）</option>
             </select>
           </div>
         </div>
@@ -324,28 +324,28 @@
         <div id="upload-staged-area" class="hidden" style="display:flex; flex-direction:column; gap:10px;"></div>
 
         <div id="upload-action-btns" class="hidden">
-          <button class="btn btn-primary btn-full" data-action="upload-commit-save" type="button">📚 確認建立教材並存入書庫</button>
+          <button class="btn btn-primary btn-full" data-action="upload-commit-save" type="button">確認建立教材並存入書庫</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- ================= 彈窗：👤 個人檔案與戰績 ================= -->
+  <!-- ================= 彈窗：個人檔案與戰績 ================= -->
   <div id="profile-modal" class="modal-backdrop hidden">
     <div class="modal-box">
       <div class="modal-header">
-        <h2 class="modal-title">👤 個人檔案與戰績</h2>
+        <h2 class="modal-title">個人檔案與戰績</h2>
         <button class="modal-close" data-action="close-modal" data-target="profile-modal" type="button">✕</button>
       </div>
       <div class="modal-body" id="profile-body"></div>
     </div>
   </div>
 
-  <!-- ================= 彈窗：✏️ 編輯個人資料 ================= -->
+  <!-- ================= 彈窗：編輯個人資料 ================= -->
   <div id="edit-profile-modal" class="modal-backdrop hidden">
     <div class="modal-box">
       <div class="modal-header">
-        <h2 class="modal-title">✏️ 編輯個人資料</h2>
+        <h2 class="modal-title">編輯個人資料</h2>
         <button class="modal-close" data-action="close-modal" data-target="edit-profile-modal" type="button">✕</button>
       </div>
       <div class="modal-body">
@@ -367,7 +367,7 @@
         <div><label class="field-label" for="ep-name">顯示名稱</label><input id="ep-name" class="input-box" type="text" /></div>
         <div><label class="field-label" for="ep-handle">帳號 (@handle)</label><input id="ep-handle" class="input-box" type="text" /></div>
         <div><label class="field-label" for="ep-bio">學習簡介</label><input id="ep-bio" class="input-box" type="text" /></div>
-        <button class="btn btn-primary btn-full" data-action="save-profile" type="button">💾 儲存個人資料</button>
+        <button class="btn btn-primary btn-full" data-action="save-profile" type="button">儲存個人資料</button>
       </div>
     </div>
   </div>
@@ -386,7 +386,7 @@
         <div class="sub-tabs" id="settings-sub-tabs">
           <button class="sub-tab active" data-action="switch-stab" data-stab="general" type="button">一般</button>
           <button class="sub-tab" data-action="switch-stab" data-stab="cloud" type="button">雲端同步</button>
-          <button class="sub-tab" data-action="switch-stab" data-stab="backup" type="button" style="display:none">💾 備份與轉移</button>
+          <button class="sub-tab" data-action="switch-stab" data-stab="backup" type="button" style="display:none">備份與轉移</button>
           <button class="sub-tab" data-action="switch-stab" data-stab="faq" type="button">FAQ</button>
         </div>
       </div>
@@ -471,7 +471,7 @@
               <button class="btn btn-ghost" style="text-align:left; justify-content:flex-start; padding:10px;" data-action="set-push-mode" data-mode="off" type="button">
                 <div>
                   <div style="font-weight:800; font-size:13px; color:var(--text);">僅留言區自由模式</div>
-                  <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">不自動插播測驗，想刷題時再點推文下方的「💬 測驗」按鈕。</div>
+                  <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">不自動插播測驗，想刷題時再點推文下方的「測驗」按鈕。</div>
                 </div>
               </button>
             </div>
@@ -493,24 +493,24 @@
             <div id="selftest-report" class="hidden" style="font-size:12px; line-height:1.6; padding:12px; border-radius:12px; background:var(--surface); border:1px solid var(--border-strong); margin-top:8px;"></div>
           </div>
 
-          <button class="btn btn-ghost btn-full" data-action="open-gen-error-modal" type="button" style="margin-bottom:8px;">📋 查看生成報錯診斷紀錄</button>
+          <button class="btn btn-ghost btn-full" data-action="open-gen-error-modal" type="button" style="margin-bottom:8px;">查看生成報錯診斷紀錄</button>
           <button class="btn btn-danger btn-full" data-action="open-reset-dialog" type="button">重置本機快取</button>
         </div>
 
         <!-- (b)「雲端同步」（連線狀態、一鍵連線包、可收合的 4 步驟精靈） -->
         <div id="stab-cloud" class="stab-panel hidden" style="display:flex; flex-direction:column; gap:12px;">
           <div class="step-card" style="background:var(--xblue-soft); border-color:var(--xblue); font-size:13.5px; line-height:1.6; font-weight:700; color:var(--text);">
-            ☁️ 怎麼用？登入 Google 帳號綁定 Google Drive 後，你的教材、生成好的貼文、收藏與回饋都會自動備份到自己的雲端硬碟；換裝置或清快取也不會弄丟資料，平常只需按一次『立即同步』即可。
+            怎麼用？登入 Google 帳號綁定 Google Drive 後，你的教材、生成好的貼文、收藏與回饋都會自動備份到自己的雲端硬碟；換裝置或清快取也不會弄丟資料，平常只需按一次『立即同步』即可。
           </div>
           <!-- 最上方：連線狀態與快速配置 -->
           <div class="step-card" style="border-color:var(--xblue);">
             <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
               <div style="font-weight:800; font-size:14px;">雲端硬碟連線狀態</div>
-              <div id="cloud-status-badge" style="font-size:13px; font-weight:800; color:var(--text-muted);">⚪ 尚未連線</div>
+              <div id="cloud-status-badge" style="font-size:13px; font-weight:800; color:var(--text-muted);">尚未連線</div>
             </div>
 
             <div class="info-callout" style="font-size:12.5px; line-height:1.6; margin-bottom:12px; background:var(--surface); border-color:var(--border-strong);">
-              📌 <b>3 步白話防呆同步指引：</b><br>
+              <b>3 步白話防呆同步指引：</b><br>
               1. 點擊「登入 Google 同步」<br>
               2. 選擇你的 Google 帳號並點選允許存取雲端硬碟<br>
               3. 連線成功後即可自動背景同步，換裝置登入同帳號就能還原資料
@@ -545,8 +545,8 @@
             <button class="btn btn-emerald btn-full" data-action="drive-connect" type="button" style="margin-bottom:8px;">登入 Google 同步</button>
 
             <div class="grid-2" style="margin-bottom:8px; display:none;">
-              <button class="btn btn-primary" data-action="copy-sync-package" type="button">📋 一鍵複製連線包</button>
-              <button class="btn btn-ghost" data-action="paste-sync-package" type="button">📥 貼上連線包還原</button>
+              <button class="btn btn-primary" data-action="copy-sync-package" type="button">一鍵複製連線包</button>
+              <button class="btn btn-ghost" data-action="paste-sync-package" type="button">貼上連線包還原</button>
             </div>
 
             <div class="grid-2">
@@ -560,7 +560,7 @@
           <!-- 可折疊的 4 步驟 Google Apps Script 部署精靈 -->
           <details id="gas-wizard-details" class="step-card" open style="display:none; padding:14px;">
             <summary style="font-weight:800; font-size:13.5px; cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; user-select:none;">
-              <span>🛠️ 超防呆 4 步驟 Google Apps Script 部署精靈（首次設定看這裡）</span>
+              <span>超防呆 4 步驟 Google Apps Script 部署精靈（首次設定看這裡）</span>
               <span style="font-size:12px; color:var(--xblue); font-weight:700;">▼ 展開 / 收合</span>
             </summary>
 
@@ -569,7 +569,7 @@
                 <div class="step-header"><span class="step-num">1</span><span>複製最新版 Code.gs 橋接程式碼</span></div>
                 <div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">程式碼內建 <code>save_index / save_book / delete_book / load_all / archive_html</code> 五種覆寫協定。</div>
                 <div style="display:flex; gap:8px;">
-                  <button class="btn btn-primary" style="flex:1;" data-action="copy-gas" type="button">📋 一鍵複製完整程式碼</button>
+                  <button class="btn btn-primary" style="flex:1;" data-action="copy-gas" type="button">一鍵複製完整程式碼</button>
                   <button class="btn btn-ghost" data-action="toggle-gas" type="button">展開預覽</button>
                 </div>
                 <pre id="gas-code-box" class="code-pre hidden" style="margin-top:8px;"></pre>
@@ -578,11 +578,11 @@
               <div class="step-card" style="background:var(--bg);">
                 <div class="step-header"><span class="step-num">2</span><span>覆蓋空白編輯器並存檔</span></div>
                 <div class="warn-callout">
-                  <b>⚠️ 防呆提醒（看到 <code>function myFunction() {}</code> 時）：</b><br>
+                  <b>防呆提醒（看到 <code>function myFunction() {}</code> 時）：</b><br>
                   點下方按鈕開啟新專案後，畫面預設會有 <code>function myFunction() {}</code>。<br>
-                  請務必先點進編輯區 → 按 <b>Ctrl+A（全選）→ Delete（清空刪除乾淨）</b> → 按 <b>Ctrl+V 貼上</b>剛剛複製的程式碼 → 按上方 <b>💾 磁片圖示（或 Ctrl+S）</b>存檔！
+                  請務必先點進編輯區 → 按 <b>Ctrl+A（全選）→ Delete（清空刪除乾淨）</b> → 按 <b>Ctrl+V 貼上</b>剛剛複製的程式碼 → 按上方 <b>存檔圖示（或 Ctrl+S）</b>存檔！
                 </div>
-                <a class="btn btn-ghost btn-full" href="https://script.new" target="_blank" rel="noopener">🔗 開啟 Google Apps Script (script.new)</a>
+                <a class="btn btn-ghost btn-full" href="https://script.new" target="_blank" rel="noopener">開啟 Google Apps Script (script.new)</a>
               </div>
 
               <div class="step-card" style="background:var(--bg);">
@@ -598,7 +598,7 @@
               <div class="step-card" style="background:var(--bg);">
                 <div class="step-header"><span class="step-num">4</span><span>通過 Google 未驗證警告並貼回網址</span></div>
                 <div class="warn-callout">
-                  <b>⚠️ 看到「授予存取權」與紅色驚嘆號警告時怎麼辦？</b><br>
+                  <b>看到「授予存取權」與紅色驚嘆號警告時怎麼辦？</b><br>
                   按下藍色「<b>授予存取權</b>」並選擇你的 Google 帳號後，會跳出「<b>Google 尚未驗證這個應用程式</b>」（因為這是你自己的私人腳本，未公開向 Google 審核）。<br>
                   請點左下角「<b>進階</b>」→ 點最下方「<b>前往『未命名的專案』(不安全)</b>」→ 點「<b>允許</b>」，即可複製結尾為 <code>/exec</code> 的網址貼回上方輸入欄！
                 </div>
@@ -607,21 +607,21 @@
           </details>
         </div>
 
-        <!-- (c)「💾 備份與轉移」（匯出／匯入設定與版本封存） -->
+        <!-- (c)「備份與轉移」（匯出／匯入設定與版本封存） -->
         <div id="stab-backup" class="stab-panel hidden" style="display:none; flex-direction:column; gap:12px;">
           <div class="step-card">
-            <div style="font-weight:800; font-size:14px;">📦 保留本版獨立 HTML（v6.0 全A旗艦版）</div>
+            <div style="font-weight:800; font-size:14px;">保留本版獨立 HTML（v6.0 全A旗艦版）</div>
             <div style="font-size:12.5px; color:var(--text-2); line-height:1.6; margin-bottom:8px;">Canvas 改版時不會保留舊版。你可以下載本版獨立 HTML 留存，或封存到 Google 雲端硬碟 <code>Versions</code> 資料夾（同版本號自動覆寫不重複）。</div>
-            <button class="btn btn-primary btn-full" data-action="download-html" type="button" style="margin-bottom:8px;">📥 下載本版獨立 HTML (X-Study_v6.0.html)</button>
-            <button class="btn btn-emerald btn-full" data-action="archive-html-drive" type="button">☁️ 封存本版 HTML 至 Google 雲端硬碟</button>
+            <button class="btn btn-primary btn-full" data-action="download-html" type="button" style="margin-bottom:8px;">下載本版獨立 HTML (X-Study_v6.0.html)</button>
+            <button class="btn btn-emerald btn-full" data-action="archive-html-drive" type="button">封存本版 HTML 至 Google 雲端硬碟</button>
           </div>
 
           <div class="step-card">
-            <div style="font-weight:800; font-size:14px; margin-bottom:4px;">💾 資料備份與還原（相容 Schema v3 ~ v6）</div>
+            <div style="font-weight:800; font-size:14px; margin-bottom:4px;">資料備份與還原（相容 Schema v3 ~ v6）</div>
             <div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">手動匯出包含教材、進度、資料夾分類的 JSON 備份檔，或在離線狀態下匯入復原：</div>
             <div class="grid-2" style="margin-bottom:8px;">
-              <button class="btn btn-ghost" data-action="export-json-full" type="button">💾 含高畫質圖完整備份</button>
-              <button class="btn btn-ghost" data-action="export-json-lite" type="button">📝 純文字輕量備份</button>
+              <button class="btn btn-ghost" data-action="export-json-full" type="button">含高畫質圖完整備份</button>
+              <button class="btn btn-ghost" data-action="export-json-lite" type="button">純文字輕量備份</button>
             </div>
             <button class="btn btn-purple btn-full" data-action="trigger-import-json" type="button">匯入 JSON 備份檔</button>
             <input id="lib-import-input" type="file" accept=".json" class="hidden" />
@@ -639,7 +639,7 @@
             </summary>
             <div class="faq-body">
               瀏覽器的本機快取 (localStorage / IndexedDB) 是嚴格依據<b>「網址域名 (Domain / Origin)」</b>各自獨立隔離儲存的。如果你每次都在不同的暫時性網址（例如臨時預覽網址）打開，瀏覽器會視為全新的網站而找不到舊設定。<br><br>
-              <b>💡 永久免重綁秘訣：</b>只要將本專案部署到固定的靜態網址（例如你的 <b>GitHub Pages</b>、Vercel 或私人固定網域），只要網址固定不變，在該網址<b>綁定一次</b>後，瀏覽器就會永久儲存網址與密鑰。每次打開該網頁，系統就會在背景自動連線並同步最新進度，完全免手動重綁！
+              <b>永久免重綁秘訣：</b>只要將本專案部署到固定的靜態網址（例如你的 <b>GitHub Pages</b>、Vercel 或私人固定網域），只要網址固定不變，在該網址<b>綁定一次</b>後，瀏覽器就會永久儲存網址與密鑰。每次打開該網頁，系統就會在背景自動連線並同步最新進度，完全免手動重綁！
             </div>
           </details>
 
@@ -650,9 +650,9 @@
             </summary>
             <div class="faq-body">
               你的所有教材、進度、資料夾分類都已經即時儲存在你自己的 Google 雲端硬碟「<b>X-Study_推學教材庫</b>」中，<b>完全不需要重新建立 Google Apps Script 專案！</b><br><br>
-              <b>📱 3 秒同步步驟：</b><br>
-              1. 在舊裝置的「雲端同步」分頁點「<b>📋 一鍵複製連線包</b>」。<br>
-              2. 在新手機或電腦開啟網頁，點「<b>📥 貼上連線包還原</b>」並貼上。<br>
+              <b>3 秒同步步驟：</b><br>
+              1. 在舊裝置的「雲端同步」分頁點「<b>一鍵複製連線包</b>」。<br>
+              2. 在新手機或電腦開啟網頁，點「<b>貼上連線包還原</b>」並貼上。<br>
               3. 按下確定後，系統會自動連線並從雲端拉取，短短 3 秒內所有教材、筆記與刷題戰績就會完整出現在新裝置上！
             </div>
           </details>
@@ -666,7 +666,7 @@
               <ul>
                 <li><b>一般</b>：調整深色/淺色護眼模式、關鍵字塗黑遮蔽、Reels 突擊測驗頻率與全螢幕鎖定閘門模式、自訂 Gemini API Key，以及執行一鍵「系統自我健檢」。</li>
                 <li><b>雲端同步</b>：查看目前雲端連線狀態、複製/貼上快速連線包、手動全量上傳/拉取資料，以及內建超防呆 4 步驟 Google Apps Script 部署精靈。</li>
-                <li><b>💾 備份與轉移</b>：下載獨立單檔 HTML 版本、封存 HTML 至雲端硬碟 Versions 目錄、匯出/匯入 JSON 備份檔（支援含圖或純文字），以及重置本機快取。</li>
+                <li><b>備份與轉移</b>：下載獨立單檔 HTML 版本、封存 HTML 至雲端硬碟 Versions 目錄、匯出/匯入 JSON 備份檔（支援含圖或純文字），以及重置本機快取。</li>
                 <li><b>FAQ</b>：各種常見疑問、多裝置同步密技與障礙排查指南。</li>
               </ul>
             </div>
@@ -686,7 +686,7 @@
                 <li><b>4 檔（大章，約 3200 字）</b>：適合論述型教材、法條解析或厚重理論。</li>
                 <li><b>5 檔（僅目錄大綱切分，不限字數）</b>：僅依照原始 PDF 的大綱目錄切分，不依字數細切。</li>
               </ul>
-              💡 上傳預覽時可隨時滑動「1～5 檔精細度滑桿」，章節切分會即時重新計算，確認滿意再存入書庫！
+              上傳預覽時可隨時滑動「1～5 檔精細度滑桿」，章節切分會即時重新計算，確認滿意再存入書庫！
             </div>
           </details>
 
@@ -697,8 +697,8 @@
             </summary>
             <div class="faq-body">
               <ul>
-                <li><b>❤️ 按讚 / 🔁 複習 / 💬 通關</b>：代表你已經精讀或掌握的重點！點頂部導覽列的「<b>背過的 / 已掌握</b>」分頁，就能集中複習所有被你標記為精熟的推文。</li>
-                <li><b>🔖 書籤</b>：點推文右下角的「<b>🔖 書籤</b>」後，切換到頂部導覽列的「<b>書籤</b>」分頁，即可隨時調出你珍藏的重要考點與必考圖表。</li>
+                <li><b>按讚 / 複習 / 通關</b>：代表你已經精讀或掌握的重點！點頂部導覽列的「<b>背過的 / 已掌握</b>」分頁，就能集中複習所有被你標記為精熟的推文。</li>
+                <li><b>書籤</b>：點推文右下角的「<b>書籤</b>」後，切換到頂部導覽列的「<b>書籤</b>」分頁，即可隨時調出你珍藏的重要考點與必考圖表。</li>
               </ul>
             </div>
           </details>
@@ -713,7 +713,7 @@
               1. <b>檢查「誰可以存取」權限</b>：在 Google Apps Script 部署作業中，「誰可以存取」<b>務必選擇「所有人 (Anyone)」</b>。如果誤選為「僅限自己」，網頁存取會被 Google 登入轉向阻擋。<br>
               2. <b>檢查自訂密鑰是否一致</b>：網頁端「自訂連線密鑰」必須與 Code.gs 第 2 行的 <code>SECRET_KEY</code> 完全一模一樣。<br>
               3. <b>檢查網址結尾</b>：網址結尾必須是 <code>/exec</code>，不能是 <code>/dev</code>（測試版網址無法給外部網頁呼叫）。<br><br>
-              💡 若有修改 Code.gs 程式碼，請務必點「<b>管理部署作業 → 編輯 (鉛筆) → 版本選『新版本』</b>」後按部署，修改才會真正生效！
+              若有修改 Code.gs 程式碼，請務必點「<b>管理部署作業 → 編輯 (鉛筆) → 版本選『新版本』</b>」後按部署，修改才會真正生效！
             </div>
           </details>
 
@@ -746,7 +746,7 @@
             </summary>
             <div class="faq-body">
               點擊推文中的「<b>展開</b>」按鈕，可以深入閱讀該則貼文的詳細延伸內容（如考試陷阱、核心觀念補充或圖表解析）。<br><br>
-              <b>💡 隨點隨生：</b>即使該則貼文原本沒有預先生成深讀資料，直接點擊「展開」也會由 AI 現場即時補生成並自動快取儲存至教材中，下次再滑到就能直接秒開閱讀！
+              <b>隨點隨生：</b>即使該則貼文原本沒有預先生成深讀資料，直接點擊「展開」也會由 AI 現場即時補生成並自動快取儲存至教材中，下次再滑到就能直接秒開閱讀！
             </div>
           </details>
 
@@ -772,7 +772,7 @@
       <div class="modal-header" style="border-bottom: 1px solid var(--border);">
         <h2 class="modal-title">小測驗</h2>
         <div style="display:flex; align-items:center; gap:8px;">
-          <button class="pill pill-blue" data-action="toggle-mask" type="button" style="display:none">🙈 遮住關鍵字</button>
+          <button class="pill pill-blue" data-action="toggle-mask" type="button" style="display:none">遮住關鍵字</button>
           <button class="modal-close" data-action="close-modal" data-target="quiz-modal" type="button">✕</button>
         </div>
       </div>
@@ -799,12 +799,12 @@
             <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">滑時間軸時，每隔 N 篇貼文直接穿插一張深色 Reels 測驗卡，免點留言區直接作答拿 Combo。</div>
           </button>
           <button class="quiz-opt" data-action="set-push-mode" data-mode="gate" type="button">
-            <div style="font-weight:800;">🔒 強制鎖定推題（防逃避閘門）</div>
+            <div style="font-weight:800;">強制鎖定推題（防逃避閘門）</div>
             <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">每往下滑過 N 篇貼文，強制跳出全螢幕測驗畫面蓋住頁面，必須答題後才解鎖繼續滑！</div>
           </button>
           <button class="quiz-opt" data-action="set-push-mode" data-mode="off" type="button">
-            <div style="font-weight:800;">💬 僅留言區（自由模式）</div>
-            <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">時間軸不主動插題，完全由你自由點擊貼文下方的「💬 測驗」按鈕作答。</div>
+            <div style="font-weight:800;">僅留言區（自由模式）</div>
+            <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">時間軸不主動插題，完全由你自由點擊貼文下方的「測驗」按鈕作答。</div>
           </button>
         </div>
 
@@ -821,7 +821,7 @@
     </div>
   </div>
 
-  <!-- ================= 全螢幕：🔒 防逃避強制推題閘門 ================= -->
+  <!-- ================= 全螢幕：防逃避強制推題閘門 ================= -->
   <div id="forced-gate" class="gate-backdrop hidden">
     <div class="gate-card" id="forced-gate-content"></div>
   </div>
@@ -842,24 +842,39 @@
     </div>
   </div>
 
-  <!-- ================= 彈窗：生成報錯診斷 ================= -->
+  <!-- ================= 彈窗：生成佇列與診斷 ================= -->
   <div id="gen-error-modal" class="modal-backdrop hidden">
     <div class="modal-box" style="max-width:580px; display:flex; flex-direction:column; max-height:90vh; overflow:hidden;">
       <div class="modal-header" style="flex-shrink:0;">
-        <h2 class="modal-title">生成報錯診斷</h2>
+        <h2 class="modal-title" id="gen-panel-modal-title">生成佇列與診斷</h2>
         <button class="modal-close" data-action="close-modal" data-target="gen-error-modal" type="button">✕</button>
       </div>
-      <div class="modal-body" style="flex:1; overflow-y:auto; min-height:0; display:flex; flex-direction:column; gap:12px; padding:16px;">
-        <div style="font-size:12.5px; color:var(--text-muted); line-height:1.5;">
-          記錄最近 15 筆 AI 生成錯誤與診斷資訊（API Key、模型、網路狀態與錯誤訊息）。可點擊下方按鈕複製完整診斷報告回報或一鍵重試失敗章節。
-        </div>
-        <div>
-          <textarea id="gen-error-textarea" readonly rows="10" style="width:100%; font-family:monospace; font-size:12px; line-height:1.45; padding:10px; border-radius:10px; border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text); resize:vertical;"></textarea>
-        </div>
-        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
-          <button class="btn btn-primary" data-action="copy-gen-error-log" type="button">複製診斷報告</button>
-          <button class="btn btn-emerald" data-action="retry-failed-gen" type="button">重試失敗章節</button>
-          <button class="btn btn-ghost" data-action="clear-gen-error-log" type="button">清空紀錄</button>
+      <div class="gen-panel-tabs" style="flex-shrink:0;">
+        <button type="button" class="gen-panel-tab active" data-action="switch-gen-panel-tab" data-tab="queue">
+          <span>生成佇列</span>
+          <span id="gen-tab-queue-count" class="gen-tab-badge">0</span>
+        </button>
+        <button type="button" class="gen-panel-tab" data-action="switch-gen-panel-tab" data-tab="errors">
+          <span>報錯診斷</span>
+          <span id="gen-tab-err-count" class="gen-tab-badge">0</span>
+        </button>
+      </div>
+      <div class="modal-body" style="flex:1; overflow-y:auto; min-height:0; display:flex; flex-direction:column; padding:14px 16px;">
+        <!-- 頁籤一：生成佇列 -->
+        <div id="gen-panel-queue" style="display:flex; flex-direction:column; gap:12px;"></div>
+        <!-- 頁籤二：報錯診斷 -->
+        <div id="gen-panel-errors" class="hidden" style="display:none; flex-direction:column; gap:12px;">
+          <div style="font-size:12.5px; color:var(--text-muted); line-height:1.5;">
+            記錄最近 15 筆 AI 生成錯誤與診斷資訊（API Key、模型、網路狀態與錯誤訊息）。可點擊下方按鈕複製完整診斷報告回報或一鍵重試失敗章節。
+          </div>
+          <div>
+            <textarea id="gen-error-textarea" readonly rows="10" style="width:100%; font-family:monospace; font-size:12px; line-height:1.45; padding:10px; border-radius:10px; border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text); resize:vertical;"></textarea>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+            <button class="btn btn-primary" data-action="copy-gen-error-log" type="button">複製診斷報告</button>
+            <button class="btn btn-emerald" data-action="retry-failed-gen" type="button">重試失敗章節</button>
+            <button class="btn btn-ghost" data-action="clear-gen-error-log" type="button">清空紀錄</button>
+          </div>
         </div>
       </div>
     </div>
@@ -877,6 +892,6 @@
     }
   </script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script src="app.js?v=136"></script>
+  <script src="app.js?v=137"></script>
 </body>
 </html>
