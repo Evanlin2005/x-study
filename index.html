@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>X-Study 推學 v6.0 — 全A旗艦即時同步與高畫質圖表版</title>
-  <link rel="stylesheet" href="styles.css?v=145">
+  <link rel="stylesheet" href="styles.css?v=147">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#1d9bf0">
@@ -387,6 +387,7 @@
           <button class="sub-tab active" data-action="switch-stab" data-stab="general" type="button">一般</button>
           <button class="sub-tab" data-action="switch-stab" data-stab="cloud" type="button">雲端同步</button>
           <button class="sub-tab" data-action="switch-stab" data-stab="backup" type="button" style="display:none">備份與轉移</button>
+          <button class="sub-tab" data-action="switch-stab" data-stab="queue" type="button">佇列 <span id="stab-queue-badge" class="pill pill-sync" style="display:none;margin-left:4px;padding:0 6px;font-size:11px;">0</span></button>
           <button class="sub-tab" data-action="switch-stab" data-stab="faq" type="button">FAQ</button>
         </div>
       </div>
@@ -631,6 +632,7 @@
         </div>
 
         <!-- (d)「FAQ」 -->
+        <div id="stab-queue" class="stab-panel hidden" style="display:flex; flex-direction:column; gap:12px;"><div id="settings-queue-container"></div></div>
         <div id="stab-faq" class="stab-panel hidden" style="display:flex; flex-direction:column; gap:10px;">
           <details class="faq-card" open>
             <summary class="faq-summary">
@@ -892,6 +894,6 @@
     }
   </script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script src="app.js?v=145"></script>
+  <script src="app.js?v=147"></script>
 </body>
 </html>
