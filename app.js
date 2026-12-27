@@ -5488,8 +5488,8 @@
   }
   function buildRoundDividerHTML(roundNum, book) {
     const curIdx = state.selectedChapterIdx;
-    const nextIdx = curIdx + 1;
-    const nextCh = (book && book.chapters && nextIdx < book.chapters.length) ? book.chapters[nextIdx] : null;
+    const nextInfo = getNextChapterInfo(book, curIdx, false);
+    const nextCh = nextInfo ? nextInfo.ch : null;
     const autoOn = localStorage.getItem("xstudy_auto_next_ch") === "1";
     const totalCh = book && Array.isArray(book.chapters) ? book.chapters.length : 0;
     const readyCount = totalCh > 0 ? book.chapters.filter(function (c, idx) {
@@ -5683,7 +5683,9 @@
 
   async function prefetchNextChapterIfNeeded(book, curChIdx, triggerGen) {
     if (!book || !Array.isArray(book.chapters) || book.chapters.length <= 1) return;
-    const nextIdx = (curChIdx + 1) % book.chapters.length;
+    const nextInfo = getNextChapterInfo(book, curChIdx, true);
+    if (!nextInfo) return;
+    const nextIdx = nextInfo.chIdx;
     const nextKey = chKey(book.id, nextIdx);
     const nextCache = chapterCache[nextKey];
     const hasPosts = nextCache && Array.isArray(nextCache.posts) && nextCache.posts.length > 0;
@@ -5715,12 +5717,12 @@
 
   function syncHeaderChapterUI(chIdx) {
     const book = getCurrentBook();
-    if (!book || !book.chapters || chIdx < 0 || chIdx >= book.chapters.length) return;
+    if (!book || !Array.isArray(book.chapters) || findChapterPosByIdx(book, chIdx) < 0) return;
     state.selectedChapterIdx = chIdx;
     document.querySelectorAll(".quick-ch-select").forEach(function (sel) {
       if (sel.value !== String(chIdx)) sel.value = String(chIdx);
     });
-    const hasNext = chIdx < book.chapters.length - 1;
+    const hasNext = !!getNextChapterInfo(book, chIdx, false);
     document.querySelectorAll('button[data-action="next-chapter"]').forEach(function (btn) {
       if (btn.disabled === hasNext) btn.disabled = !hasNext;
     });
@@ -10365,18 +10367,27 @@
     const snapTab = state.activeTab;
     const snapRenderSeq = feedRenderSeq;
 
-    const totalCh = _curB.chapters.length;
+    const totalCh = Array.isArray(_curB.chapters) ? _curB.chapters.length : 0;
     let nextIdx;
+    let nextCh = null;
     let isSameChapterNewRound = false;
 
-    if (totalCh === 1) {
-      nextIdx = 0;
+    if (totalCh === 0) {
+      window._isAutoGeneratingNextChapter = false;
+      return false;
+    } else if (totalCh === 1) {
+      nextCh = _curB.chapters[0];
+      nextIdx = getChapterIdx(nextCh, 0);
       isSameChapterNewRound = true;
     } else {
-      nextIdx = (feedTailChapterIdx + 1) % totalCh;
+      const nextInfo = getNextChapterInfo(_curB, feedTailChapterIdx, true);
+      if (!nextInfo) {
+        window._isAutoGeneratingNextChapter = false;
+        return false;
+      }
+      nextIdx = nextInfo.chIdx;
+      nextCh = nextInfo.ch;
     }
-
-    const nextCh = _curB.chapters[nextIdx];
     const nextKey = chKey(_curB.id, nextIdx);
     let nextCache = chapterCache[nextKey];
     let hasNextPosts = nextCache && Array.isArray(nextCache.posts) && nextCache.posts.length > 0;
@@ -10406,7 +10417,7 @@
           renderedRounds++;
         }
         if (feed) {
-          const dividerText = isSameChapterNewRound ? "第 " + renderedRounds + " 輪複習開始" : "下一章 ・ " + escapeHtml(nextCh.title || '第 ' + (nextIdx + 1) + ' 章');
+          const dividerText = isSameChapterNewRound ? "第 " + renderedRounds + " 輪複習開始" : "下一章 ・ " + escapeHtml((nextCh && nextCh.title) || ('第 ' + (Number(nextIdx) + 1) + ' 章'));
           const dividerHtml = '<div class="chapter-transition-divider" data-chapter-idx="' + nextIdx + '">' + dividerText + '</div>';
           let postsHtml = [];
           nextCache.posts.forEach(function (p, i) {
@@ -11919,10 +11930,12 @@
     } else if (action === "next-chapter") {
       const _b = getCurrentBook();
       if (_b && _b.chapters && _b.chapters.length) {
-        const _ni =
-          state.selectedChapterIdx < 0 ? 0 : state.selectedChapterIdx + 1;
-        if (_ni < _b.chapters.length) {
-          state.selectedChapterIdx = _ni;
+        const _nextInfo =
+          state.selectedChapterIdx < 0
+            ? { ch: _b.chapters[0], chIdx: getChapterIdx(_b.chapters[0], 0) }
+            : getNextChapterInfo(_b, state.selectedChapterIdx, false);
+        if (_nextInfo && _nextInfo.ch) {
+          state.selectedChapterIdx = _nextInfo.chIdx;
           state.activeTab = "recommend";
           renderedRounds = 1;
           renderChapterBar();
