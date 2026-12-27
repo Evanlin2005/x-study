@@ -140,7 +140,7 @@ function createEnv() {
       documentElement: Object.assign(makeEl("html"), { style: { setProperty() {} } }),
       body: makeEl("body"),
       getElementById: getEl,
-      querySelector: () => null,
+      querySelector: (sel) => { if (sel && sel.includes("drive-health-check")) { const b = getEl("__btn_health"); if (!b.style) b.style = {}; if (!b.textContent) b.textContent = "開始健檢"; return b; } return null; },
       querySelectorAll: () => [],
       createElement: (tag) => Object.assign(makeEl("tmp"), { tagName: String(tag || "DIV").toUpperCase() }),
       createDocumentFragment: () => makeEl("frag"),
@@ -848,7 +848,7 @@ function createEnv() {
         return { ok: true, json: async () => ({ files: list }) };
       }
       if (u.includes("/files/fld_1?fields=id,trashed")) return { ok: true, json: async () => ({ id: "fld_1", trashed: false }) };
-      if (u.includes("'fld_1' in parents and name =")) return { ok: true, json: async () => ({ files: u.includes("settings_index.json") ? [{ id: "f_idx1" }] : [] }) };
+      if (u.includes("'fld_1' in parents and name =")) return { ok: true, json: async () => ({ files: (u.includes("index.json") || u.includes("settings_index.json")) ? [{ id: "f_idx1" }] : [] }) };
       if (u.includes("'fld_1' in parents")) return { ok: true, json: async () => ({ files: [
         { id: "f_idx1", name: "settings_index.json", size: "300", mimeType: "application/json" },
         { id: "f_b1", name: "book_bk1.json", size: "500", mimeType: "application/json" }
@@ -875,7 +875,7 @@ function createEnv() {
     assert(okRes.ok && okRes.mergedCount === 1 && fld2Trashed, "成功補搬 1 本缺漏書後才移棄舊資料夾");
     assert(writtenFiles.some((b) => b.includes("book_bk2.json")) && writtenFiles.some((b) => b.includes("book_bk2_imgs.json")), "須補搬缺漏書文字與圖片檔");
     assert(!writtenFiles.some((b) => b.includes('"name":"book_bk1.json"')), "不可覆蓋主資料夾已存在的 book_bk1.json");
-    assert(writtenFiles.some((b) => b.includes("settings_index.json") && b.includes("bk2") && b.includes("f_bio")), "總目錄須補齊新書與自訂資料夾");
+    assert(writtenFiles.some((b) => b.includes("index.json") && b.includes("bk2") && b.includes("f_bio")), "總目錄須寫入 index.json 並補齊新書與自訂資料夾");
   });
 
   await runTest("E4. 禁棄主資料夾、改連資料夾持久化、操作卡符 1A 且補齊 3 條規則", async () => {
@@ -912,6 +912,77 @@ function createEnv() {
     assert(swRes.ok && swRes.activeFolderId === "fld_2", "應可安全改連至目標資料夾");
     assert(String(lsMap.get("xstudy_drive_preferred_folder_id") || "").includes("fld_2"), "偏好資料夾 ID 須持久化防重整跳回");
     assert(geminiMdSrc.includes("每批全綠燈本機小 commit 紀律") && geminiMdSrc.includes("悲觀 ETA 1.35x 體驗原則") && geminiMdSrc.includes("大檔容量防呆規範"), "GEMINI.md 須收錄新補寫 3 條規則");
+  });
+
+  await runTest("E5. 健檢優先辨識真實總目錄 index.json，並正確讀出書單與 rev", async () => {
+    const env = createEnv();
+    const { api } = env;
+    api.DriveSync.cfg.connected = true;
+    api.DriveSync.cfg.folderName = "X-Study_推學教材庫";
+    api.DriveSync.localBaseRev = 12;
+    api.setGDriveLoggedIn(true);
+    env.setMockFetch(async (url) => {
+      const u = decodeURIComponent(String(url));
+      if (u.includes("mimeType = 'application/vnd.google-apps.folder'")) return { ok: true, json: async () => ({ files: [{ id: "fld_1", name: "X-Study_推學教材庫", createdTime: "2026-12-20T00:00:00Z" }] }) };
+      if (u.includes("/files/fld_1?fields=id,trashed")) return { ok: true, json: async () => ({ id: "fld_1", trashed: false }) };
+      if (u.includes("'fld_1' in parents")) return { ok: true, json: async () => ({ files: [
+        { id: "f_idx", name: "index.json", size: "500", mimeType: "application/json" },
+        { id: "f_b1", name: "book_bk1.json", size: "900", mimeType: "application/json" },
+        { id: "f_b1_img", name: "book_bk1_imgs.json", size: "1500", mimeType: "application/json" }
+      ] }) };
+      if (u.includes("/files/f_idx?alt=media")) return { ok: true, text: async () => JSON.stringify({ syncRev: 12, books: [{ id: "bk1", title: "生化原文書", chapters: [{ imageCount: 3 }] }] }) };
+      return { ok: true, json: async () => ({ files: [] }), text: async () => "{}" };
+    });
+    const rep = await api.runDriveFolderHealthCheck({ silent: true });
+    assert(rep.summary.indexedBooks === 1, "須從 index.json 讀出 1 本教材");
+    assert(rep.checks.find((c) => c.title === "雙機同步與版次狀態").detail.includes("rev 12"), "須讀出 index.json 的 rev 12");
+    assert(rep.checks.find((c) => c.title === "孤兒殘留檔檢查").level === "ok", "有 index.json 時不應誤報總目錄缺失");
+  });
+
+  await runTest("E6. 總目錄確實缺失時，文圖成對與雙機同步必亮警告不得誤亮正常", async () => {
+    const env = createEnv();
+    const { api } = env;
+    api.DriveSync.cfg.connected = true;
+    api.DriveSync.cfg.folderName = "X-Study_推學教材庫";
+    api.setGDriveLoggedIn(true);
+    env.setMockFetch(async (url) => {
+      const u = decodeURIComponent(String(url));
+      if (u.includes("mimeType = 'application/vnd.google-apps.folder'")) return { ok: true, json: async () => ({ files: [{ id: "fld_1", name: "X-Study_推學教材庫", createdTime: "2026-12-20T00:00:00Z" }] }) };
+      if (u.includes("/files/fld_1?fields=id,trashed")) return { ok: true, json: async () => ({ id: "fld_1", trashed: false }) };
+      if (u.includes("'fld_1' in parents")) return { ok: true, json: async () => ({ files: [{ id: "f_b1", name: "book_bk1.json", size: "900", mimeType: "application/json" }] }) };
+      return { ok: true, json: async () => ({ files: [] }), text: async () => "{}" };
+    });
+    const rep = await api.runDriveFolderHealthCheck({ silent: true });
+    assert(rep.checks.find((c) => c.title === "文／圖成對與失聯檢查").level === "warn", "總目錄缺失時 Check 3 必亮警告");
+    assert(rep.checks.find((c) => c.title === "雙機同步與版次狀態").level === "warn", "總目錄缺失時 Check 6 必亮警告");
+  });
+
+  await runTest("E7. 開始健檢防連點重入、執行中鎖定按鈕顯示進度，結束自動還原", async () => {
+    const env = createEnv();
+    const { api, getEl } = env;
+    api.DriveSync.cfg.connected = true;
+    api.DriveSync.cfg.folderName = "X-Study_推學教材庫";
+    api.setGDriveLoggedIn(true);
+    let scanCalls = 0;
+    env.setMockFetch(async (url) => {
+      const u = decodeURIComponent(String(url));
+      if (u.includes("mimeType = 'application/vnd.google-apps.folder'")) {
+        if (u.includes("modifiedTime")) scanCalls++;
+        await new Promise((r) => setTimeout(r, 35));
+        return { ok: true, json: async () => ({ files: [{ id: "fld_1", name: "X-Study_推學教材庫", createdTime: "2026-12-20T00:00:00Z" }] }) };
+      }
+      if (u.includes("/files/fld_1?fields=id,trashed")) return { ok: true, json: async () => ({ id: "fld_1", trashed: false }) };
+      return { ok: true, json: async () => ({ files: [] }), text: async () => "{}" };
+    });
+    const p1 = api.runDriveFolderHealthCheck();
+    const btn = getEl("__btn_health");
+    assert(btn.disabled === true && btn.textContent === "掃描中...", "掃描中按鈕須鎖定並改字");
+    assert(String(getEl("drive-health-report").innerHTML || "").includes("正在執行雲端健檢"), "報告區須即時顯示進行中與步驟");
+    const p2 = api.runDriveFolderHealthCheck();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert(scanCalls === 1 && r1 === r2, "連按兩次只可執行一次掃描");
+    assert(btn.disabled === false && btn.textContent === "開始健檢", "掃描結束按鈕須自動還原");
+    assert(geminiMdSrc.includes("網頁單輪改碼 150 行上限") && geminiMdSrc.includes("分檔架構時間戳盲點"), "GEMINI.md 須補齊 2 條新規則");
   });
 
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);
