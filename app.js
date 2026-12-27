@@ -2380,7 +2380,8 @@
     try {
       const bookName = book ? (book.title || book.id) : (task ? task.bookId : "未知教材");
       const chIdx = task ? task.chapterIdx : 0;
-      const chTitle = book && book.chapters && book.chapters[chIdx] ? (book.chapters[chIdx].title || ("第 " + (chIdx + 1) + " 章")) : ("第 " + (chIdx + 1) + " 章");
+      const chObj = findChapterByIdx(book, chIdx);
+      const chTitle = chObj && chObj.title ? chObj.title : ("第 " + (Number(chIdx) + 1) + " 章");
       const netStatus = (typeof navigator !== "undefined" && navigator.onLine === false) ? "離線" : "線上";
       const model = state.customModel || localStorage.getItem("xstudy_gemini_model") || "gemini-3.8-flash";
       const timeStr = new Date().toISOString();
@@ -2519,14 +2520,22 @@
   let isQueueDragging = false;
   function findChapterByIdx(book, chIdx) {
     if (!book || !Array.isArray(book.chapters)) return null;
+    if (chIdx === undefined || chIdx === null || (typeof chIdx === "string" && chIdx.trim() === "")) return null;
     const target = Number(chIdx);
+    if (!Number.isFinite(target) || target < 0) return null;
+    const parseChNum = function (v) {
+      if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) return NaN;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : NaN;
+    };
     const found = book.chapters.find(function (c, i) {
-      const ci = (c && c.index !== undefined && c.index !== null)
-        ? Number(c.index)
-        : ((c && c.idx !== undefined && c.idx !== null) ? Number(c.idx) : i);
+      if (!c) return false;
+      let ci = parseChNum(c.index);
+      if (isNaN(ci)) ci = parseChNum(c.idx);
+      if (isNaN(ci)) ci = i;
       return ci === target;
     });
-    return found || book.chapters[target] || null;
+    return found || null;
   }
   let activeGenTask = null;
   let genAbortRequested = false;
@@ -2760,7 +2769,7 @@
     }
     const b = state.books.find(function (x) { return String(x.id) === String(activeGenTask.bookId); });
     const bTitle = b ? (b.title || b.id) : activeGenTask.bookId;
-    const ch = b && b.chapters && b.chapters[activeGenTask.chapterIdx];
+    const ch = findChapterByIdx(b, activeGenTask.chapterIdx);
     const chTitle = ch ? (ch.title || ("第 " + (Number(activeGenTask.chapterIdx) + 1) + " 章")) : ("第 " + (Number(activeGenTask.chapterIdx) + 1) + " 章");
     if (activeGenAbortCtrl) {
       try { activeGenAbortCtrl.abort(); } catch (e) {}
@@ -2823,16 +2832,17 @@
 
   function removeSelectedQueueItems() {
     if (queueSelectedKeys.size === 0) return;
-    const count = queueSelectedKeys.size;
+    const prevLen = genQueue.length;
     genQueue = genQueue.filter(function (t) {
       const k = t.bookId + "__" + t.chapterIdx;
       return !queueSelectedKeys.has(k);
     });
+    const removedCount = prevLen - genQueue.length;
     isQueueMultiSelect = false;
     queueSelectedKeys.clear();
     saveGenQueueSnapshot();
     refreshGenerationUI();
-    showToast("已移除所選 " + count + " 項章節");
+    showToast(removedCount > 0 ? ("已移除所選 " + removedCount + " 項章節") : "所選章節已不在排隊清單中");
   }
 
   function renderGenRecoveryCard(bookId, chIdx, errInfo) {
@@ -2853,7 +2863,7 @@
     sentinel.title = "";
 
     const b = state.books.find(function (x) { return String(x.id) === String(bookId); });
-    const ch = b && b.chapters && b.chapters[chIdx];
+    const ch = findChapterByIdx(b, chIdx);
     const chTitle = ch ? (ch.title || ("第 " + (Number(chIdx) + 1) + " 章")) : ("第 " + (Number(chIdx) + 1) + " 章");
     const label = (errInfo && errInfo.label) || "生成中斷";
     const nextStep = (errInfo && errInfo.nextStep) || "可點擊重試本章，或開啟診斷欄複製報告排查";
