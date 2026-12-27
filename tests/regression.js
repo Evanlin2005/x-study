@@ -11,6 +11,7 @@ const swSrc = fs.readFileSync(path.join(ROOT, "sw.js"), "utf8");
 const cssSrc = fs.readFileSync(path.join(ROOT, "styles.css"), "utf8");
 const geminiMdSrc = fs.readFileSync(path.join(ROOT, "GEMINI.md"), "utf8");
 
+const VERBOSE = process.argv.includes("--verbose");
 let passed = 0;
 let failed = 0;
 
@@ -18,7 +19,7 @@ async function runTest(name, fn) {
   try {
     await fn();
     passed++;
-    console.log("  [PASS]", name);
+    if (VERBOSE) console.log("  [PASS]", name);
   } catch (err) {
     failed++;
     console.error("  [FAIL]", name, "->", err && err.stack ? err.stack : err);
@@ -175,7 +176,7 @@ function createEnv() {
       deleteBookCompletely, loadReadingState, saveReadingState,
       applyRestoredPayload, detectSyncRegression, saveTimeMachineSnapshot,
       loadTimeMachineSnapshots, restoreTimeMachineSnapshot, renderTimeMachineUI,
-      buildSettingsIndex, getSyncAppVerNum, updateHeader, renderFeed, renderLibraryView, checkForAppUpdate, showAppUpdateBanner, dismissAppUpdateBanner, applyAppUpdate, estimateChapterMs, estimateWaitForTarget, buildDriveReadmeText, syncDriveReadmeFile, runDriveFolderHealthCheck, get activeGenStartedAt() { return activeGenStartedAt; }, set activeGenStartedAt(v) { activeGenStartedAt = v; }, get activeGenFirstPostEmitted() { return activeGenFirstPostEmitted; }, set activeGenFirstPostEmitted(v) { activeGenFirstPostEmitted = v; },
+      buildSettingsIndex, getSyncAppVerNum, updateHeader, renderFeed, renderLibraryView, checkForAppUpdate, showAppUpdateBanner, dismissAppUpdateBanner, applyAppUpdate, estimateChapterMs, estimateWaitForTarget, buildDriveReadmeText, syncDriveReadmeFile, runDriveFolderHealthCheck, runDriveQuickCleanup, switchActiveDriveFolder, trashDuplicateDriveFolder, mergeAndTrashDuplicateDriveFolder, pickBestDuplicateFile, get activeGenStartedAt() { return activeGenStartedAt; }, set activeGenStartedAt(v) { activeGenStartedAt = v; }, get activeGenFirstPostEmitted() { return activeGenFirstPostEmitted; }, set activeGenFirstPostEmitted(v) { activeGenFirstPostEmitted = v; },
       setGDriveLoggedIn(ok) {
         gdriveAccessToken = ok ? "tok_test" : "";
         gdriveTokenExpiresAt = ok ? Date.now() + 3600000 : 0;
@@ -727,6 +728,190 @@ function createEnv() {
     const conceptsSrc = fs.readFileSync(path.join(ROOT, "CONCEPTS.md"), "utf8");
     assert(conceptsSrc.includes("15. **") && conceptsSrc.includes("16. **"));
     assert(htmlSrc.includes('id="drive-health-box"'));
+  });
+
+  // -------------------- Batch E: 雲端整理工具與同名資料夾收整 --------------------
+  await runTest("E1. 一鍵清理只進垃圾桶（禁 DELETE）、留高 rev 總目錄、護本機書並自動存時光機", async () => {
+    const env = createEnv();
+    const { api } = env;
+    api.DriveSync.cfg.connected = true;
+    api.DriveSync.cfg.folderName = "X-Study_推學教材庫";
+    api.setGDriveLoggedIn(true);
+    api.state.books = [{ id: "bk_local", title: "本機新建書", chapters: [] }];
+
+    let files = [
+      { id: "f_idx_new", name: "settings_index.json", size: "500", mimeType: "application/json" },
+      { id: "f_idx_old", name: "settings_index.json", size: "600", mimeType: "application/json" },
+      { id: "f_b1", name: "book_bk1.json", size: "1000", mimeType: "application/json" },
+      { id: "f_zero", name: "book_zero.json", size: "0", mimeType: "application/json" },
+      { id: "f_local", name: "book_bk_local.json", size: "800", mimeType: "application/json" },
+      { id: "f_orphan", name: "book_old_deleted.json", size: "900", mimeType: "application/json" }
+    ];
+    const reqLog = [];
+    env.setMockFetch(async (url, opt) => {
+      const u = decodeURIComponent(String(url));
+      const method = (opt && opt.method) || "GET";
+      reqLog.push({ method, u, body: opt && opt.body });
+      if (method === "PATCH" && u.includes("/drive/v3/files/") && !u.includes("uploadType=multipart")) {
+        const fid = u.split("/drive/v3/files/")[1].split("?")[0];
+        const parsed = JSON.parse(opt.body || "{}");
+        assert(parsed.trashed === true, "整理動作必須送 trashed:true");
+        files = files.filter((f) => f.id !== fid);
+        return { ok: true, json: async () => ({ id: fid, trashed: true }) };
+      }
+      if (u.includes("mimeType = 'application/vnd.google-apps.folder'")) {
+        return { ok: true, json: async () => ({ files: [{ id: "fld_1", name: "X-Study_推學教材庫", createdTime: "2026-12-20T00:00:00Z" }] }) };
+      }
+      if (u.includes("/files/fld_1?fields=id,trashed")) return { ok: true, json: async () => ({ id: "fld_1", trashed: false }) };
+      if (u.includes("'fld_1' in parents and trashed = false")) return { ok: true, json: async () => ({ files: files.slice() }) };
+      if (u.includes("/files/f_idx_new?alt=media")) return { ok: true, text: async () => JSON.stringify({ syncRev: 8, books: [{ id: "bk1", title: "書1", chapters: [] }] }) };
+      if (u.includes("/files/f_idx_old?alt=media")) return { ok: true, text: async () => JSON.stringify({ syncRev: 3, books: [] }) };
+      return { ok: true, json: async () => ({ id: "ok", files: [] }), text: async () => "{}" };
+    });
+
+    await api.runDriveFolderHealthCheck({ silent: true });
+    const r1 = await api.runDriveQuickCleanup({ silent: true });
+    assert(r1.ok && r1.trashedCount === 2, "首輪應清掉舊總目錄與 0KB 空檔，暫鎖孤兒檔");
+    assert(files.some((f) => f.id === "f_idx_new"), "須保留高 rev 總目錄");
+    assert(!files.some((f) => f.id === "f_idx_old") && !files.some((f) => f.id === "f_zero"), "舊副本與空檔須進垃圾桶");
+    assert(files.some((f) => f.id === "f_orphan"), "總目錄重複期間不得動孤兒檔");
+
+    const r2 = await api.runDriveQuickCleanup({ silent: true });
+    assert(r2.ok && r2.trashedCount === 1, "總目錄唯一後應清掉真正孤兒檔");
+    assert(!files.some((f) => f.id === "f_orphan"), "孤兒檔須已移至垃圾桶");
+    assert(files.some((f) => f.id === "f_local"), "本機書櫃仍存在的書檔絕不可誤清");
+    assert(reqLog.every((r) => r.method !== "DELETE"), "雲端整理嚴禁送出永久 DELETE");
+    const snaps = await api.loadTimeMachineSnapshots();
+    assert(snaps.length >= 1, "整理前須自動建立本機時光機備份");
+  });
+
+  await runTest("E2. 總目錄損毀或本機未上載時鎖定孤兒清理，防誤判正常書", async () => {
+    const env = createEnv();
+    const { api } = env;
+    api.DriveSync.cfg.connected = true;
+    api.DriveSync.cfg.folderName = "X-Study_推學教材庫";
+    api.setGDriveLoggedIn(true);
+    let idxBody = "{broken_json";
+    env.setMockFetch(async (url) => {
+      const u = decodeURIComponent(String(url));
+      if (u.includes("mimeType = 'application/vnd.google-apps.folder'")) {
+        return { ok: true, json: async () => ({ files: [{ id: "fld_1", name: "X-Study_推學教材庫", createdTime: "2026-12-20T00:00:00Z" }] }) };
+      }
+      if (u.includes("/files/fld_1?fields=id,trashed")) return { ok: true, json: async () => ({ id: "fld_1", trashed: false }) };
+      if (u.includes("'fld_1' in parents")) {
+        return { ok: true, json: async () => ({ files: [
+          { id: "f_idx", name: "settings_index.json", size: "120", mimeType: "application/json" },
+          { id: "f_b1", name: "book_bk1.json", size: "1200", mimeType: "application/json" }
+        ] }) };
+      }
+      if (u.includes("/files/f_idx?alt=media")) return { ok: true, text: async () => idxBody };
+      return { ok: true, json: async () => ({ files: [] }), text: async () => "{}" };
+    });
+
+    const rep1 = await api.runDriveFolderHealthCheck({ silent: true });
+    assert(rep1.summary.orphanFiles === 0 && rep1.cleanupPlan.orphanSafeToClean === false, "總目錄損毀時不得誤報孤兒檔");
+
+    idxBody = JSON.stringify({ syncRev: 2, books: [] });
+    api.DriveSync.dirtyIndex = true;
+    const rep2 = await api.runDriveFolderHealthCheck({ silent: true });
+    assert(rep2.cleanupPlan.orphanSafeToClean === false && rep2.cleanupPlan.totalSafeTrashCount === 0, "本機未上載時須鎖定孤兒清理");
+  });
+
+  await runTest("E3. 同名資料夾合併只補缺不蓋舊；中途失敗絕不移棄來源資料夾", async () => {
+    const env = createEnv();
+    const { api } = env;
+    api.DriveSync.cfg.connected = true;
+    api.DriveSync.cfg.folderName = "X-Study_推學教材庫";
+    api.setGDriveLoggedIn(true);
+
+    let failBk2Read = true;
+    let fld2Trashed = false;
+    const writtenFiles = [];
+    const idx1 = { syncRev: 5, folders: [], books: [{ id: "bk1", title: "主書1", chapters: [] }] };
+    const idx2 = { syncRev: 4, folders: [{ id: "f_bio", name: "生化" }], books: [{ id: "bk1", title: "舊版書1", chapters: [] }, { id: "bk2", title: "缺漏書2", folderId: "f_bio", chapters: [] }] };
+
+    env.setMockFetch(async (url, opt) => {
+      const u = decodeURIComponent(String(url));
+      const method = (opt && opt.method) || "GET";
+      if (method === "PATCH" && u.includes("/drive/v3/files/fld_2") && !u.includes("uploadType=multipart")) {
+        assert(JSON.parse(opt.body || "{}").trashed === true, "舊資料夾只可移至垃圾桶");
+        fld2Trashed = true;
+        return { ok: true, json: async () => ({ id: "fld_2", trashed: true }) };
+      }
+      if (u.includes("uploadType=multipart")) {
+        writtenFiles.push(String(opt && opt.body || ""));
+        return { ok: true, json: async () => ({ id: "new_f" }) };
+      }
+      if (u.includes("mimeType = 'application/vnd.google-apps.folder'")) {
+        const list = [{ id: "fld_1", name: "X-Study_推學教材庫", createdTime: "2026-12-18T00:00:00Z" }];
+        if (!fld2Trashed) list.push({ id: "fld_2", name: "X-Study_推學教材庫", createdTime: "2026-12-20T00:00:00Z" });
+        return { ok: true, json: async () => ({ files: list }) };
+      }
+      if (u.includes("/files/fld_1?fields=id,trashed")) return { ok: true, json: async () => ({ id: "fld_1", trashed: false }) };
+      if (u.includes("'fld_1' in parents and name =")) return { ok: true, json: async () => ({ files: u.includes("settings_index.json") ? [{ id: "f_idx1" }] : [] }) };
+      if (u.includes("'fld_1' in parents")) return { ok: true, json: async () => ({ files: [
+        { id: "f_idx1", name: "settings_index.json", size: "300", mimeType: "application/json" },
+        { id: "f_b1", name: "book_bk1.json", size: "500", mimeType: "application/json" }
+      ] }) };
+      if (u.includes("'fld_2' in parents")) return { ok: true, json: async () => ({ files: [
+        { id: "f_idx2", name: "settings_index.json", size: "320", mimeType: "application/json" },
+        { id: "f_b1_old", name: "book_bk1.json", size: "400", mimeType: "application/json" },
+        { id: "f_b2", name: "book_bk2.json", size: "600", mimeType: "application/json" },
+        { id: "f_b2_img", name: "book_bk2_imgs.json", size: "800", mimeType: "application/json" }
+      ] }) };
+      if (u.includes("/files/f_idx1?alt=media")) return { ok: true, text: async () => JSON.stringify(idx1) };
+      if (u.includes("/files/f_idx2?alt=media")) return { ok: true, text: async () => JSON.stringify(idx2) };
+      if (u.includes("/files/f_b2?alt=media")) return failBk2Read ? { ok: false, status: 500 } : { ok: true, text: async () => JSON.stringify({ id: "bk2", title: "缺漏書2" }) };
+      if (u.includes("/files/f_b2_img?alt=media")) return { ok: true, text: async () => JSON.stringify({ pages: [] }) };
+      return { ok: true, json: async () => ({ files: [] }), text: async () => "{}" };
+    });
+
+    await api.runDriveFolderHealthCheck({ silent: true });
+    const failRes = await api.mergeAndTrashDuplicateDriveFolder("fld_2", { silent: true });
+    assert(!failRes.ok && failRes.abortedSafely && !fld2Trashed, "中途失敗必中止且不可移棄舊資料夾");
+
+    failBk2Read = false;
+    const okRes = await api.mergeAndTrashDuplicateDriveFolder("fld_2", { silent: true });
+    assert(okRes.ok && okRes.mergedCount === 1 && fld2Trashed, "成功補搬 1 本缺漏書後才移棄舊資料夾");
+    assert(writtenFiles.some((b) => b.includes("book_bk2.json")) && writtenFiles.some((b) => b.includes("book_bk2_imgs.json")), "須補搬缺漏書文字與圖片檔");
+    assert(!writtenFiles.some((b) => b.includes('"name":"book_bk1.json"')), "不可覆蓋主資料夾已存在的 book_bk1.json");
+    assert(writtenFiles.some((b) => b.includes("settings_index.json") && b.includes("bk2") && b.includes("f_bio")), "總目錄須補齊新書與自訂資料夾");
+  });
+
+  await runTest("E4. 禁棄主資料夾、改連資料夾持久化、操作卡符 1A 且補齊 3 條規則", async () => {
+    const env = createEnv();
+    const { api, lsMap, getEl } = env;
+    api.DriveSync.cfg.connected = true;
+    api.DriveSync.cfg.folderName = "X-Study_推學教材庫";
+    api.setGDriveLoggedIn(true);
+    env.setMockFetch(async (url) => {
+      const u = decodeURIComponent(String(url));
+      if (u.includes("mimeType = 'application/vnd.google-apps.folder'")) {
+        return { ok: true, json: async () => ({ files: [
+          { id: "fld_1", name: "X-Study_推學教材庫", createdTime: "2026-12-18T00:00:00Z" },
+          { id: "fld_2", name: "X-Study_推學教材庫", createdTime: "2026-12-20T00:00:00Z" }
+        ] }) };
+      }
+      if (u.includes("/files/fld_1?fields=id,trashed")) return { ok: true, json: async () => ({ id: "fld_1", trashed: false }) };
+      if (u.includes("/files/fld_2?fields=id,trashed")) return { ok: true, json: async () => ({ id: "fld_2", trashed: false }) };
+      if (u.includes("'fld_1' in parents")) return { ok: true, json: async () => ({ files: [] }) };
+      if (u.includes("'fld_2' in parents")) return { ok: true, json: async () => ({ files: [{ id: "f_idx2", name: "settings_index.json", size: "200", mimeType: "application/json" }] }) };
+      if (u.includes("/files/f_idx2?alt=media")) return { ok: true, text: async () => JSON.stringify({ syncRev: 9, books: [{ id: "bk9", title: "新書", chapters: [] }] }) };
+      return { ok: true, json: async () => ({ files: [] }), text: async () => "{}" };
+    });
+
+    await api.runDriveFolderHealthCheck({ silent: true });
+    const htmlOut = getEl("drive-health-report").innerHTML;
+    assert(htmlOut.includes("drive-folder-merge-trash") && htmlOut.includes("drive-folder-switch"), "須渲染資料夾合併與切換操作卡");
+    assert(!/[⏳✅⚠️❌🔥✨🗑️☁️]/.test(htmlOut), "操作卡不可含裝飾 Emoji");
+
+    const denyActive = await api.trashDuplicateDriveFolder("fld_1", { silent: true });
+    assert(!denyActive.ok && denyActive.reason === "cannot_trash_active", "不可直接丟棄連線中主資料夾");
+
+    const swRes = await api.switchActiveDriveFolder("fld_2", { silent: true });
+    assert(swRes.ok && swRes.activeFolderId === "fld_2", "應可安全改連至目標資料夾");
+    assert(String(lsMap.get("xstudy_drive_preferred_folder_id") || "").includes("fld_2"), "偏好資料夾 ID 須持久化防重整跳回");
+    assert(geminiMdSrc.includes("每批全綠燈本機小 commit 紀律") && geminiMdSrc.includes("悲觀 ETA 1.35x 體驗原則") && geminiMdSrc.includes("大檔容量防呆規範"), "GEMINI.md 須收錄新補寫 3 條規則");
   });
 
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);

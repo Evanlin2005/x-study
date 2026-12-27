@@ -12864,7 +12864,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v149";
+     var APP_VER = "v150";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
@@ -14575,8 +14575,8 @@
   }
 
   function getSyncAppVerNum() {
-    if (typeof window !== "undefined" && window.__XSTUDY_VER_NUM__) return Number(window.__XSTUDY_VER_NUM__) || 149;
-    return 149;
+    if (typeof window !== "undefined" && window.__XSTUDY_VER_NUM__) return Number(window.__XSTUDY_VER_NUM__) || 150;
+    return 150;
   }
 
   function detectSyncRegression(remoteIdx) {
