@@ -6050,10 +6050,20 @@
     const list = document.getElementById("library-list");
     if (!folderBar || !list) return;
 
+    const folderMap = Object.create(null);
+    (state.folders || []).forEach(function (f) {
+      if (f && f.id) folderMap[f.id] = f;
+    });
+    const folderCounts = Object.create(null);
+    let uncatCount = 0;
+    (state.books || []).forEach(function (b) {
+      if (b && b.folderId && folderMap[b.folderId]) {
+        folderCounts[b.folderId] = (folderCounts[b.folderId] || 0) + 1;
+      } else {
+        uncatCount++;
+      }
+    });
     const totalCount = state.books.length;
-    const uncatCount = state.books.filter(function (b) {
-      return !b.folderId || !getFolderById(b.folderId);
-    }).length;
 
     let fHtml =
       '<button class="folder-pill ' +
@@ -6068,9 +6078,7 @@
       uncatCount +
       ")</button>";
     (state.folders || []).forEach(function (f) {
-      const cnt = state.books.filter(function (b) {
-        return b.folderId === f.id;
-      }).length;
+      const cnt = folderCounts[f.id] || 0;
       fHtml +=
         '<button class="folder-pill ' +
         (state.libFolderFilter === f.id ? "active" : "") +
@@ -6135,11 +6143,17 @@
       };
     };
 
+    const bookStatsMap = Object.create(null);
+    const getCachedBookStats = function (b) {
+      if (!bookStatsMap[b.id]) bookStatsMap[b.id] = getBookChapterStats(b);
+      return bookStatsMap[b.id];
+    };
+
     const filtered = state.books.filter(function (b) {
       if (
         state.libFolderFilter === "uncategorized" &&
         b.folderId &&
-        getFolderById(b.folderId)
+        folderMap[b.folderId]
       )
         return false;
       if (
@@ -6148,7 +6162,7 @@
         b.folderId !== state.libFolderFilter
       )
         return false;
-      const stats = getBookChapterStats(b);
+      const stats = getCachedBookStats(b);
       if (state.libStatusFilter === "ready" && stats.readyCount === 0)
         return false;
       if (
@@ -6171,9 +6185,16 @@
       return;
     }
 
+    const queueCountByBook = Object.create(null);
+    (genQueue || []).forEach(function (item) {
+      if (item && item.bookId) {
+        queueCountByBook[item.bookId] = (queueCountByBook[item.bookId] || 0) + 1;
+      }
+    });
+
     list.innerHTML = filtered
       .map(function (b) {
-        const stats = getBookChapterStats(b);
+        const stats = getCachedBookStats(b);
         const readyCount = stats.readyCount;
         const totalCh = stats.totalCh;
         const totalTweets = stats.totalTweets;
@@ -6181,7 +6202,7 @@
         const isCurrent = b.id === state.currentBookId;
 
         const activeForThisBook = (activeGenTask && activeGenTask.bookId === b.id) ? 1 : 0;
-        const queueForThisBook = genQueue.filter(function (item) { return item.bookId === b.id; }).length;
+        const queueForThisBook = queueCountByBook[b.id] || 0;
         const pendingInQueueForBook = activeForThisBook + queueForThisBook;
 
         let bookActionHTML = "";
@@ -11544,6 +11565,13 @@
         showToast("已將該章節置頂插隊");
       }
     } else if (action === "queue-clear-all") {
+      if (!genQueue.length) {
+        showToast("待生成佇列目前為空");
+        return;
+      }
+      if (!confirm("確定要清空待生成佇列中的 " + genQueue.length + " 個章節嗎？\n（不影響已生成的貼文與正在執行中的章節）")) {
+        return;
+      }
       genQueue.length = 0; settingsQueueShowAll = false; saveGenQueueSnapshot(); refreshGenerationUI(); renderSettingsQueueTab();
       showToast("已清空待生成佇列");
     } else if (action === "queue-show-all") {
@@ -12196,21 +12224,30 @@
           : ds.chIdx !== undefined
             ? ds.chIdx
             : ds.index;
-      const book = getCurrentBook();
-      const bookId = book ? book.id : state.currentBookId;
+      const targetBookId = ds.bookId || (getCurrentBook() ? getCurrentBook().id : state.currentBookId);
+      const book = (state.books || []).find(function (x) {
+        return String(x.id) === String(targetBookId);
+      }) || getCurrentBook();
+      const bookId = book ? book.id : targetBookId;
       const chIdx = parseInt(rawCh, 10);
-      const ch = book && book.chapters ? book.chapters.find(function (c, idx) {
+      if (!book || isNaN(chIdx)) return;
+      const ch = book.chapters ? book.chapters.find(function (c, idx) {
         const cIdx = c.index !== undefined && c.index !== null ? c.index : (c.idx !== undefined && c.idx !== null ? c.idx : idx);
-        return cIdx === chIdx;
+        return Number(cIdx) === chIdx;
       }) : null;
-      const cache = book ? chapterCache[chKey(book.id, chIdx)] : null;
+      const cache = chapterCache[chKey(book.id, chIdx)] || null;
       const posts = cache && Array.isArray(cache.posts) ? cache.posts : [];
-      if (Array.isArray(posts) && posts.length > 0) {
+      const hasExistingPosts = (Array.isArray(posts) && posts.length > 0) || (!cache && Number((ch && ch.postCount) || 0) > 0);
+      if (hasExistingPosts) {
         if (!confirm("本章已有貼文，確定要重新生成覆蓋嗎？")) {
           return;
         }
         if (cache) cache.posts = [];
-        if (ch) ch.postCount = 0;
+        if (ch) {
+          ch.postCount = 0;
+          if (ch.status === "ready") ch.status = "pending";
+        }
+        persistIndexOnly();
       }
       enqueueChapters(bookId, [Number(chIdx)]);
       showToast("已加入生成佇列");
@@ -13479,7 +13516,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v155";
+     var APP_VER = "v156";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
@@ -15388,7 +15425,7 @@
 
   function getSyncAppVerNum() {
     if (typeof window !== "undefined" && window.__XSTUDY_VER_NUM__) return Number(window.__XSTUDY_VER_NUM__) || 151;
-    return 155;
+    return 156;
   }
 
   function detectSyncRegression(remoteIdx) {
