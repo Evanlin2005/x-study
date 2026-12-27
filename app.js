@@ -4249,6 +4249,76 @@
     return refinedChapters;
   }
 
+  function splitPagesIntoExactChapters(pages, targetCount) {
+    if (!Array.isArray(pages) || !pages.length) return [];
+    const cleaned =
+      typeof cleanRepeatedPageArtifacts === "function"
+        ? cleanRepeatedPageArtifacts(pages)
+        : pages.slice();
+    const totalPages = cleaned.length;
+    const count = Math.max(1, Math.min(totalPages, parseInt(targetCount, 10) || 1));
+    const totalChars = cleaned.reduce(function (acc, pg) {
+      return acc + Math.max(1, (pg && pg.text ? pg.text.length : 0));
+    }, 0);
+    const targetPerCh = totalChars / count;
+    const result = [];
+    let cursor = 0;
+    for (let c = 0; c < count; c++) {
+      let endIdx = cursor;
+      const maxEnd = totalPages - (count - c);
+      if (c === count - 1) {
+        endIdx = totalPages - 1;
+      } else {
+        let accChars = Math.max(1, (cleaned[cursor] && cleaned[cursor].text ? cleaned[cursor].text.length : 0));
+        while (endIdx < maxEnd && accChars < targetPerCh) {
+          const nextChars = Math.max(1, (cleaned[endIdx + 1] && cleaned[endIdx + 1].text ? cleaned[endIdx + 1].text.length : 0));
+          if (Math.abs(accChars + nextChars - targetPerCh) <= Math.abs(accChars - targetPerCh)) {
+            endIdx++;
+            accChars += nextChars;
+          } else {
+            break;
+          }
+        }
+      }
+      const slice = cleaned.slice(cursor, endIdx + 1);
+      const startP = slice[0].pageNum || cursor + 1;
+      const endP = slice[slice.length - 1].pageNum || endIdx + 1;
+      const sliceText = slice
+        .map(function (p) {
+          return "=== [PAGE " + (p.pageNum || 1) + "] ===\n" + (p.text || "");
+        })
+        .join("\n\n")
+        .trim();
+      const visualPages = slice
+        .filter(function (pg) { return pg.hasVisual && !pg.isScanned; })
+        .map(function (pg) { return pg.pageNum; })
+        .filter(function (v, i, a) { return a.indexOf(v) === i; });
+      const scannedPages = slice
+        .filter(function (pg) { return pg.isScanned; })
+        .map(function (pg) { return pg.pageNum; })
+        .filter(function (v, i, a) { return a.indexOf(v) === i; });
+      let title = "第 " + (c + 1) + " 章（P." + startP + (endP > startP ? "-" + endP : "") + "）";
+      if (slice[0] && Array.isArray(slice[0].lines)) {
+        const firstLine = slice[0].lines.find(function (ln) {
+          const s = ln ? String(ln).trim() : "";
+          return s.length >= 2 && s.length <= 42 && !/^\d+$/.test(s);
+        });
+        if (firstLine) title = String(firstLine).trim().replace(/^#+\s*/, "");
+      }
+      result.push({
+        title: title,
+        startPage: startP,
+        endPage: endP,
+        rawText: sliceText,
+        charCount: sliceText.length,
+        visualPages: visualPages,
+        scannedPages: scannedPages,
+      });
+      cursor = endIdx + 1;
+    }
+    return result;
+  }
+
   function selectChapterImagePages(ch, data, rawText) {
     const startP = parseInt(ch && ch.startPage, 10) || 1;
     const endP = parseInt(ch && ch.endPage, 10) || startP;
@@ -6067,16 +6137,22 @@
   function openRenameFolderDialog() {
     const folder = getFolderById(state.libFolderFilter);
     if (!folder) return;
+    aiFolderEmojiCache = [];
+    aiFolderEmojiIdx = 0;
+    aiFolderLastPromptName = "";
     openCustomDialog(
       [
         '<div style="font-size:16px; font-weight:800;">重新命名資料夾</div>',
-        '<div class="grid-2">',
+        '<div class="grid-2" style="align-items:end;">',
         '  <div><label class="field-label" for="dlg-rn-icon">資料夾圖示</label><input id="dlg-rn-icon" class="input-box" type="text" maxlength="4" value="' +
           escapeHtml(folder.icon) +
           '" /></div>',
         '  <div><label class="field-label" for="dlg-rn-name">新名稱</label><input id="dlg-rn-name" class="input-box" type="text" value="' +
           escapeHtml(folder.name) +
           '" /></div>',
+        "</div>",
+        '<div style="display:flex; gap:8px; margin:10px 0;">',
+        '  <button class="btn btn-ghost" style="font-size:12px; padding:4px 8px;" data-action="ai-folder-emoji" data-name-id="dlg-rn-name" data-icon-id="dlg-rn-icon" type="button">AI 選 Emoji</button>',
         "</div>",
         '<div class="grid-2">',
         '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
@@ -6343,10 +6419,20 @@
         document.getElementById("upload-folder-select").value) ||
       "";
 
-    for (let fi = 0; fi < files.length; fi++) {
-      const file = files[fi];
-      const fileKey = file.name + "_" + file.size + "_" + fi;
-      fileProgressMap[fileKey] = "" + file.name + "：正在解析檔案並自動識別實質章節...";
+    const fileList = Array.from(files || []);
+    const fileKeys = fileList.map(function (file, fi) {
+      const fk = file.name + "_" + file.size + "_" + fi;
+      fileProgressMap[fk] = file.name + "：排隊準備解析中...";
+      return fk;
+    });
+    renderParseStatus();
+
+    const CONCURRENCY = 2;
+    let nextFileIdx = 0;
+    async function parseOneFile(fi) {
+      const file = fileList[fi];
+      const fileKey = fileKeys[fi];
+      fileProgressMap[fileKey] = file.name + "：正在解析檔案並自動識別實質章節...";
       renderParseStatus();
 
       const ext = file.name.split(".").pop().toLowerCase();
@@ -6541,9 +6627,24 @@
         fileProgressMap[fileKey] = file.name + "：解析失敗：" + err.message;
         renderParseStatus();
         showToast("" + file.name + " 解析失敗：" + err.message);
+      } finally {
+        renderStagedUploads();
       }
     }
 
+    const workers = [];
+    const workerCount = Math.min(CONCURRENCY, fileList.length);
+    for (let w = 0; w < workerCount; w++) {
+      workers.push(
+        (async function () {
+          while (nextFileIdx < fileList.length) {
+            const idx = nextFileIdx++;
+            await parseOneFile(idx);
+          }
+        })(),
+      );
+    }
+    await Promise.all(workers);
     renderStagedUploads();
   }
 
@@ -6590,26 +6691,14 @@
         });
         const imgCount = Object.keys(item.pageImages || {}).length;
         const isPriority = !!item.isPriorityRead;
+        const isExpanded = item._expanded !== undefined ? !!item._expanded : stagedUploads.length <= 1;
+        const maxExactCh = Math.max(1, (item.pages && item.pages.length) || item.chapters.length || 1);
         const priorityBtnHtml = isPriority
           ? '<button type="button" data-action="toggle-priority-read" data-sidx="' + sIdx + '" style="background:var(--xblue); color:#fff; border-radius:999px; padding:2px 8px; font-size:11.5px; font-weight:700;">優先閱讀</button>'
           : '<button type="button" data-action="toggle-priority-read" data-sidx="' + sIdx + '" style="border:1px solid var(--border); background:transparent; color:var(--text-muted); border-radius:999px; padding:2px 8px; font-size:11.5px; font-weight:700;">設為優先</button>';
-        return [
-          '<div class="step-card">',
-          '  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">',
-          '    <div style="font-weight:800; font-size:14px;">' +
-            escapeHtml(item.fileName) +
-            "（共識別 " +
-            item.chapters.length +
-            " 章）</div>",
-          '    <div style="display:flex; align-items:center; gap:6px;">',
-          priorityBtnHtml,
-          '      <button type="button" data-action="rm-staged" data-sidx="' +
-            sIdx +
-            '" style="color:var(--rose); font-size:12px; font-weight:800;">移除</button>',
-          '    </div>',
-          "  </div>",
+        const detailsHtml = !isExpanded ? "" : [
           dupBook
-            ? '  <div style="font-size:12px; padding:6px 10px; border-radius:10px; background:var(--amber-soft); color:#b45309; font-weight:700;">書庫已存在相同內容的教材「' +
+            ? '  <div style="font-size:12px; padding:6px 10px; border-radius:10px; background:var(--amber-soft); color:#b45309; font-weight:700; margin-top:8px;">書庫已存在相同內容的教材「' +
               escapeHtml(dupBook.title) +
               "」，儲存時將詢問覆蓋或另存</div>"
             : "",
@@ -6621,6 +6710,13 @@
           '    <button type="button" class="btn btn-ghost" style="padding:4px 8px; font-size:11.5px; color:var(--xblue); white-space:nowrap;" data-action="inline-new-folder" data-sidx="' + sIdx + '">+ 新增資料夾</button>',
           '  </div>',
           '  <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:4px;">🖼️ 圖片模式: ' + escapeHtml(item.imageMode) + ' | 已擷取高畫質圖表: ' + imgCount + ' 張</div>',
+          '  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin:8px 0 4px;">',
+          '    <span style="font-size:11.5px; color:var(--text-muted);">直接指定切成幾章（1–' + maxExactCh + '）：</span>',
+          '    <div style="display:flex; align-items:center; gap:6px;">',
+          '      <input type="number" min="1" max="' + maxExactCh + '" value="' + item.chapters.length + '" data-action="change-staged-chapter-count" data-sidx="' + sIdx + '" class="input-box" style="width:72px; min-height:30px; padding:2px 8px; font-size:12.5px; text-align:center;" />',
+          '      <span style="font-size:11.5px; color:var(--text-muted);">章</span>',
+          '    </div>',
+          '  </div>',
           '  <div style="font-size:11.5px; color:var(--text-muted); margin-top:6px; margin-bottom:2px;">章節切割精細度：</div>',
           '  <div style="display:flex; align-items:center; gap:8px; margin-bottom:2px;">',
           '    <input type="range" min="1" max="5" step="1" value="' +
@@ -6663,6 +6759,23 @@
             })
             .join(""),
           "  </div>",
+        ].join("");
+        return [
+          '<div class="step-card" data-staged-card="' + sIdx + '">',
+          '  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">',
+          '    <button type="button" data-action="toggle-staged-expand" data-sidx="' + sIdx + '" style="flex:1; min-width:0; display:flex; align-items:center; gap:6px; background:transparent; border:none; padding:0; text-align:left; cursor:pointer; color:var(--text-1); font-weight:800; font-size:14px;">',
+          '      <span style="font-size:11px; color:var(--text-muted); flex-shrink:0;">' + (isExpanded ? "▾" : "▸") + "</span>",
+          '      <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escapeHtml(item.fileName) + "</span>",
+          '      <span style="font-size:11.5px; font-weight:700; color:var(--xblue); flex-shrink:0;">（' + item.chapters.length + ' 章）</span>',
+          "    </button>",
+          '    <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">',
+          priorityBtnHtml,
+          '      <button type="button" data-action="rm-staged" data-sidx="' +
+            sIdx +
+            '" style="color:var(--rose); font-size:12px; font-weight:800;">移除</button>',
+          "    </div>",
+          "  </div>",
+          detailsHtml,
           "</div>",
         ].join("");
       })
@@ -6670,9 +6783,19 @@
   }
 
   // --- Staged Uploads Persistence ---
-  async function commitStagedUploads(triggerGen) {
+  async function commitStagedUploads(btn) {
     if (!stagedUploads.length) return;
-    showToast("正在存入書庫並持久化...");
+    return runWithBusyButton(
+      "upload-commit-save",
+      {
+        btn: btn,
+        selector: '[data-action="upload-commit-save"]',
+        busyLabel: "存入書庫中...",
+        busyToast: "正在存入教材至書庫，請稍候...",
+      },
+      async function () {
+        if (!stagedUploads.length) return { ok: false };
+        showToast("正在存入書庫並持久化...");
     let priorityItem = null;
     stagedUploads.forEach(function (item) {
       if (item.isPriorityRead) priorityItem = item;
@@ -6809,7 +6932,27 @@
         enqueueChapters(b.id, chIndices);
       }
     }
-    showToast("教材儲存與前 2 章排隊生成完畢！");
+    if (priorityBooks.length > 0) {
+      const pBook = priorityBooks[0];
+      state.currentBookId = pBook.id;
+      const firstCh = pBook.chapters && pBook.chapters[0];
+      state.selectedChapterIdx =
+        firstCh && firstCh.index !== undefined && firstCh.index !== null
+          ? firstCh.index
+          : 0;
+      state.activeTab = "recommend";
+      persistIndexOnly();
+      if (typeof closeModal === "function") closeModal("library-modal");
+      if (typeof updateHeader === "function") updateHeader();
+      if (typeof renderChapterBar === "function") renderChapterBar();
+      if (typeof renderFeed === "function") renderFeed(true);
+      showToast("已建立教材並切換至優先閱讀「" + pBook.title + "」");
+    } else {
+      showToast("教材儲存與前 2 章排隊生成完畢！");
+    }
+    return { ok: true, count: createdBooks.length };
+      },
+    );
   }
 
   // --- Global Event Delegation ---
@@ -6828,6 +6971,19 @@
       const sIdx = parseInt(el.dataset.sidx, 10);
       if (stagedUploads[sIdx]) {
         stagedUploads[sIdx].folderId = el.value;
+      }
+    } else if (action === "change-staged-chapter-count") {
+      const sIdx = parseInt(el.dataset.sidx, 10);
+      const item = stagedUploads[sIdx];
+      if (item && Array.isArray(item.pages) && item.pages.length) {
+        const maxCh = Math.max(1, item.pages.length);
+        const reqVal = parseInt(el.value, 10);
+        const clamped = Math.max(1, Math.min(maxCh, isNaN(reqVal) ? item.chapters.length : reqVal));
+        item.exactChapterCount = clamped;
+        item.chapters = splitPagesIntoExactChapters(item.pages, clamped);
+        item._expanded = true;
+        renderStagedUploads();
+        showToast("已重新切分為 " + item.chapters.length + " 章");
       }
     } else if (
       el &&
@@ -10553,6 +10709,8 @@
     if (!confirm(confirmMsg)) return;
 
     resplittingBookIds.add(bookKey);
+    if (typeof closeModal === "function") closeModal("chapter-adjust-modal");
+    showToast("已轉入背景重新切章，可繼續閱讀其他內容");
     const resplitAbortCtrl = new AbortController();
     window.__activeResplitTask = {
       bookId: bookKey,
@@ -11968,8 +12126,16 @@
         chs.splice(c, 1);
         renderStagedUploads();
       }
+    } else if (action === "toggle-staged-expand") {
+      const sIdx = parseInt(ds.sidx, 10);
+      const item = stagedUploads[sIdx];
+      if (item) {
+        const cur = item._expanded !== undefined ? !!item._expanded : stagedUploads.length <= 1;
+        item._expanded = !cur;
+        renderStagedUploads();
+      }
     } else if (action === "upload-commit-save" || action === "upload-commit-gen") {
-      commitStagedUploads();
+      commitStagedUploads(btn);
     }
     else if (action === "pick-upload-files") {
       const input = document.createElement("input");
@@ -11999,13 +12165,15 @@
         showToast("請輸入資料夾名稱");
       }
     } else if (action === "ai-folder-emoji") {
-      const nameIn = document.getElementById("new-folder-name");
+      const nameId = (ds && ds.nameId) || "new-folder-name";
+      const iconId = (ds && ds.iconId) || "new-folder-icon";
+      const nameIn = document.getElementById(nameId);
       const name = nameIn ? nameIn.value.trim() : "";
       if (!name) {
         showToast("請先輸入資料夾名稱");
         return;
       }
-      const iconIn = document.getElementById("new-folder-icon");
+      const iconIn = document.getElementById(iconId);
       if (aiFolderEmojiCache.length > 0 && aiFolderLastPromptName === name) {
         aiFolderEmojiIdx = (aiFolderEmojiIdx + 1) % aiFolderEmojiCache.length;
         if (iconIn && aiFolderEmojiCache.length) {
@@ -12018,12 +12186,17 @@
         return;
       }
       const oldBtnText = btn ? btn.textContent : "AI 選 Emoji";
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = "生成中...";
-      }
-      try {
-        aiFolderLastPromptName = name;
+      const busyRes = await runWithBusyButton(
+        "ai-folder-emoji",
+        {
+          btn: btn,
+          busyLabel: "AI 挑選中",
+          busyToast: "AI 正在選取適合的圖示，請稍候...",
+          preserveTextOnFinish: true,
+        },
+        async function () {
+          try {
+            aiFolderLastPromptName = name;
         showToast("AI 正在選取適合的圖示...");
         const schema = {
           type: "OBJECT",
@@ -12049,21 +12222,23 @@
           iconIn.value = aiFolderEmojiCache[aiFolderEmojiIdx];
           showToast("已套用 Emoji：" + aiFolderEmojiCache[aiFolderEmojiIdx]);
         }
-      } catch (err) {
-        console.warn("AI Emoji failed:", err);
-        showToast("AI 生成失敗，已使用預設 Emoji");
-        if (!aiFolderEmojiCache.length) {
-          aiFolderEmojiCache = ["📁", "📚", "⭐", "💡", "🎯"];
-        }
-        aiFolderEmojiIdx = 0;
-        if (iconIn) {
-          iconIn.value = aiFolderEmojiCache[0];
-        }
-      } finally {
-        if (btn && btn.isConnected) {
-          btn.disabled = false;
-          btn.textContent = aiFolderEmojiCache.length > 0 ? "換下一個 (1/" + aiFolderEmojiCache.length + ")" : oldBtnText;
-        }
+          } catch (err) {
+            console.warn("AI Emoji failed:", err);
+            showToast("AI 生成失敗，已使用預設 Emoji");
+            if (!aiFolderEmojiCache.length) {
+              aiFolderEmojiCache = ["📁", "📚", "⭐", "💡", "🎯"];
+            }
+            aiFolderEmojiIdx = 0;
+            if (iconIn) {
+              iconIn.value = aiFolderEmojiCache[0];
+            }
+          }
+          return { ok: true };
+        },
+      );
+      if (busyRes && busyRes.busy) return;
+      if (btn && btn.isConnected) {
+        btn.textContent = aiFolderEmojiCache.length > 0 ? "換下一個 (1/" + aiFolderEmojiCache.length + ")" : oldBtnText;
       }
     } else if (action === "ai-book-title") {
       const bookId = ds.bookId;
@@ -12082,12 +12257,17 @@
         return;
       }
       const oldBtnText = btn ? btn.textContent : "AI 命名";
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = "生成中...";
-      }
-      try {
-        aiBookLastId = bookId;
+      const busyRes = await runWithBusyButton(
+        "ai-book-title",
+        {
+          btn: btn,
+          busyLabel: "AI 命名中",
+          busyToast: "AI 正在閱讀教材發想書名，請稍候...",
+          preserveTextOnFinish: true,
+        },
+        async function () {
+          try {
+            aiBookLastId = bookId;
         showToast("AI 正在完整閱讀教材並發想書名...");
         const chapters = book.chapters || [];
         let fullContentParts = [];
@@ -12143,21 +12323,23 @@
           titleIn.value = aiBookTitleCache[aiBookTitleIdx];
           showToast("已套用書名：" + aiBookTitleCache[aiBookTitleIdx]);
         }
-      } catch (err) {
-        console.warn("AI Naming failed:", err);
-        showToast("AI 發想失敗，已使用預設書名");
-        if (!aiBookTitleCache.length) {
-          aiBookTitleCache = [book.title, book.title + "精選", "AI 智慧教材: " + book.title, "核心概念: " + book.title, "速學精華: " + book.title];
-        }
-        aiBookTitleIdx = 0;
-        if (titleIn) {
-          titleIn.value = aiBookTitleCache[0];
-        }
-      } finally {
-        if (btn && btn.isConnected) {
-          btn.disabled = false;
-          btn.textContent = aiBookTitleCache.length > 0 ? "換下一個 (1/" + aiBookTitleCache.length + ")" : oldBtnText;
-        }
+          } catch (err) {
+            console.warn("AI Naming failed:", err);
+            showToast("AI 發想失敗，已使用預設書名");
+            if (!aiBookTitleCache.length) {
+              aiBookTitleCache = [book.title, book.title + "精選", "AI 智慧教材: " + book.title, "核心概念: " + book.title, "速學精華: " + book.title];
+            }
+            aiBookTitleIdx = 0;
+            if (titleIn) {
+              titleIn.value = aiBookTitleCache[0];
+            }
+          }
+          return { ok: true };
+        },
+      );
+      if (busyRes && busyRes.busy) return;
+      if (btn && btn.isConnected) {
+        btn.textContent = aiBookTitleCache.length > 0 ? "換下一個 (1/" + aiBookTitleCache.length + ")" : oldBtnText;
       }
     } else if (action === "confirm-rename-book") {
       const bookId = ds.bookId;
@@ -12201,12 +12383,17 @@
         return;
       }
       const oldBtnText = btn ? btn.textContent : "AI 命名";
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = "生成中...";
-      }
-      try {
-        aiChLastKey = cacheKey;
+      const busyRes = await runWithBusyButton(
+        "ai-ch-title",
+        {
+          btn: btn,
+          busyLabel: "AI 命名中",
+          busyToast: "AI 正在發想章節標題，請稍候...",
+          preserveTextOnFinish: true,
+        },
+        async function () {
+          try {
+            aiChLastKey = cacheKey;
         showToast("AI 正在閱讀本章內容並發想標題...");
         const chData = await ensureChapter(bookId, chIdx);
         const rawText = chData && chData.rawText ? String(chData.rawText).slice(0, 2500) : "";
@@ -12235,21 +12422,23 @@
           titleIn.value = aiChTitleCache[aiChTitleIdx];
           showToast("已套用章節名：" + aiChTitleCache[aiChTitleIdx]);
         }
-      } catch (err) {
-        console.warn("AI Chapter Naming failed:", err);
-        showToast("AI 發想失敗，已使用預設章節名");
-        if (!aiChTitleCache.length) {
-          aiChTitleCache = [ch.title, "核心精華", "重點解析"];
-        }
-        aiChTitleIdx = 0;
-        if (titleIn) {
-          titleIn.value = aiChTitleCache[0];
-        }
-      } finally {
-        if (btn && btn.isConnected) {
-          btn.disabled = false;
-          btn.textContent = aiChTitleCache.length > 0 ? "AI 命名 (1/" + aiChTitleCache.length + ")" : oldBtnText;
-        }
+          } catch (err) {
+            console.warn("AI Chapter Naming failed:", err);
+            showToast("AI 發想失敗，已使用預設章節名");
+            if (!aiChTitleCache.length) {
+              aiChTitleCache = [ch.title, "核心精華", "重點解析"];
+            }
+            aiChTitleIdx = 0;
+            if (titleIn) {
+              titleIn.value = aiChTitleCache[0];
+            }
+          }
+          return { ok: true };
+        },
+      );
+      if (busyRes && busyRes.busy) return;
+      if (btn && btn.isConnected) {
+        btn.textContent = aiChTitleCache.length > 0 ? "AI 命名 (1/" + aiChTitleCache.length + ")" : oldBtnText;
       }
     } else if (action === "confirm-rename-ch") {
       const bookId = ds.bookId;
