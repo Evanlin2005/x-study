@@ -140,7 +140,7 @@ function createEnv() {
       documentElement: Object.assign(makeEl("html"), { style: { setProperty() {} } }),
       body: makeEl("body"),
       getElementById: getEl,
-      querySelector: (sel) => { if (sel && sel.includes("drive-health-check")) { const b = getEl("__btn_health"); if (!b.style) b.style = {}; if (!b.textContent) b.textContent = "開始健檢"; return b; } return null; },
+      querySelector: (sel) => { if (sel && sel.includes("drive-health-check")) { const b = getEl("__btn_health"); if (!b.style) b.style = {}; if (!b.textContent) b.textContent = "開始健檢"; return b; } if (sel && sel.includes("drive-cleanup-all")) { const b = getEl("__btn_cleanup"); if (!b.style) b.style = {}; if (!b.textContent) b.textContent = "一鍵清理 1 個異常檔"; return b; } return null; },
       querySelectorAll: () => [],
       createElement: (tag) => Object.assign(makeEl("tmp"), { tagName: String(tag || "DIV").toUpperCase() }),
       createDocumentFragment: () => makeEl("frag"),
@@ -172,7 +172,7 @@ function createEnv() {
       set genFailedTasks(v) { genFailedTasks = v; },
       DriveSync, PersistentDB, persistIndexOnly, findChapterByIdx,
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
-      renderSettingsQueueTab, executeChapterResplit, abortActiveResplit,
+      switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
       deleteBookCompletely, loadReadingState, saveReadingState,
       applyRestoredPayload, detectSyncRegression, saveTimeMachineSnapshot,
       loadTimeMachineSnapshots, restoreTimeMachineSnapshot, renderTimeMachineUI,
@@ -983,6 +983,141 @@ function createEnv() {
     assert(scanCalls === 1 && r1 === r2, "連按兩次只可執行一次掃描");
     assert(btn.disabled === false && btn.textContent === "開始健檢", "掃描結束按鈕須自動還原");
     assert(geminiMdSrc.includes("網頁單輪改碼 150 行上限") && geminiMdSrc.includes("分檔架構時間戳盲點"), "GEMINI.md 須補齊 2 條新規則");
+  });
+
+
+  await runTest("E8. 設定→佇列切頁解除 hidden 不再空白，且 500 筆佇列線性高速渲染", async () => {
+    const env = createEnv();
+    const { api, getEl } = env;
+    const chs = Array.from({ length: 500 }, (_, i) => ({ idx: i, title: "第 " + (i + 1) + " 章", rawText: "x".repeat(400) }));
+    api.state.books = [{ id: "b_big", title: "生化大書", chapters: chs }];
+    api.genQueue = chs.map((c) => ({ bookId: "b_big", chapterIdx: c.idx }));
+    const t0 = Date.now();
+    api.switchStab("queue");
+    const elapsed = Date.now() - t0;
+    assert(getEl("stab-queue").classList.contains("hidden") === false, "切到佇列頁時 stab-queue 不可維持 hidden");
+    assert(getEl("stab-cloud").classList.contains("hidden") === true, "其他設定分頁應正確隱藏");
+    const html = String(getEl("settings-queue-container").innerHTML || "");
+    assert(html.includes("待處理佇列（500）") && html.includes("預計 "), "應完整渲染 500 筆佇列與預估時間");
+    assert(elapsed < 500, "500 筆佇列渲染應維持線性高速，實際耗時 " + elapsed + "ms");
+  });
+
+  await runTest("E9. 一鍵清理執行中鎖定按鈕改字、顯示逐筆進度與防重入，結束自動還原", async () => {
+    const env = createEnv();
+    const { api, getEl } = env;
+    api.DriveSync.cfg.connected = true;
+    api.DriveSync.cfg.folderName = "X-Study_推學教材庫";
+    api.setGDriveLoggedIn(true);
+    let sawStep2 = false;
+    env.setMockFetch(async (url, opt) => {
+      const u = decodeURIComponent(String(url));
+      if (opt && opt.method === "PATCH" && u.includes("/files/f_b1_old")) {
+        sawStep2 = String(getEl("drive-health-report").innerHTML || "").includes("步驟 2/3：移至垃圾桶（1/1）");
+        await new Promise((r) => setTimeout(r, 25));
+        return { ok: true, json: async () => ({ id: "f_b1_old", trashed: true }) };
+      }
+      if (u.includes("mimeType = 'application/vnd.google-apps.folder'")) {
+        return { ok: true, json: async () => ({ files: [{ id: "fld_1", name: "X-Study_推學教材庫", createdTime: "2026-12-20T00:00:00Z" }] }) };
+      }
+      if (u.includes("/files/fld_1?fields=id,trashed")) return { ok: true, json: async () => ({ id: "fld_1", trashed: false }) };
+      if (u.includes("'fld_1' in parents")) {
+        return { ok: true, json: async () => ({ files: [
+          { id: "f_idx", name: "index.json", size: "120", modifiedTime: "2026-12-27T10:00:00Z", mimeType: "application/json" },
+          { id: "f_b1_new", name: "book_b1.json", size: "1000", modifiedTime: "2026-12-27T10:00:00Z", mimeType: "application/json" },
+          { id: "f_b1_old", name: "book_b1.json", size: "900", modifiedTime: "2026-12-26T10:00:00Z", mimeType: "application/json" }
+        ] }) };
+      }
+      if (u.includes("/files/f_idx") && u.includes("alt=media")) {
+        return { ok: true, text: async () => JSON.stringify({ syncRev: 2, books: [{ id: "b1", title: "測試書" }], folders: [] }) };
+      }
+      return { ok: true, json: async () => ({ id: "f_ok", files: [] }), text: async () => "{}" };
+    });
+    await api.runDriveFolderHealthCheck({ silent: true });
+    const p1 = api.runDriveQuickCleanup({ skipConfirm: true });
+    const btn = getEl("__btn_cleanup");
+    assert(btn.disabled === true && btn.textContent === "清理中...", "清理中按鈕須鎖定改字");
+    assert(String(getEl("drive-health-report").innerHTML || "").includes("正在一鍵安全清理雲端異常檔"), "應即時顯示清理進度");
+    const busyRes = await api.runDriveQuickCleanup({ skipConfirm: true, silent: true });
+    assert(busyRes.busy === true, "清理進行中連點須被防重入鎖擋下");
+    const res = await p1;
+    assert(res.ok === true && res.trashedCount === 1 && sawStep2, "應成功移至垃圾桶並顯示步驟 2/3 逐筆進度");
+    assert(btn.disabled === false && btn.textContent === "一鍵清理 1 個異常檔", "清理結束按鈕須自動還原");
+  });
+
+
+  await runTest("E10. 500 筆佇列預設只顯示前 50 筆，可一鍵展開全部與收合", async () => {
+    const env = createEnv();
+    const { api, getEl } = env;
+    const chs = Array.from({ length: 500 }, (_, i) => ({ idx: i, title: "第 " + (i + 1) + " 章", rawText: "x".repeat(200) }));
+    api.state.books = [{ id: "b_500", title: "大部頭生化", chapters: chs }];
+    api.genQueue = chs.map((c) => ({ bookId: "b_500", chapterIdx: c.idx }));
+    api.switchStab("queue");
+    const h1 = String(getEl("settings-queue-container").innerHTML || "");
+    const c1 = (h1.match(/class="queue-drag-row"/g) || []).length;
+    assert(c1 === 50 && h1.includes("展開全部（還有 450 筆待處理）"), "預設應只渲染 50 筆並顯示展開按鈕，實際=" + c1);
+
+    api.handleAction("queue-show-all", { dataset: {} });
+    const h2 = String(getEl("settings-queue-container").innerHTML || "");
+    const c2 = (h2.match(/class="queue-drag-row"/g) || []).length;
+    assert(c2 === 500 && h2.includes("收合為只顯示前 50 筆"), "展開後應渲染全部 500 筆，實際=" + c2);
+
+    api.handleAction("queue-collapse-list", { dataset: {} });
+    const h3 = String(getEl("settings-queue-container").innerHTML || "");
+    const c3 = (h3.match(/class="queue-drag-row"/g) || []).length;
+    assert(c3 === 50, "收合後應回到只顯示 50 筆，實際=" + c3);
+  });
+
+  await runTest("E11. 封死未載入已生成章節誤判重複排隊，且「全部生成」必彈確認窗防誤觸", async () => {
+    const env = createEnv();
+    const { api } = env;
+    api.setMockGenerate(async () => { await new Promise((r) => setTimeout(r, 40)); return false; });
+    api.state.books = [{
+      id: "bk_meta",
+      title: "生化測試書",
+      chapters: [
+        { idx: 0, title: "已有貼文但缺 status", postCount: 6 },
+        { idx: 1, title: "已有貼文且 status=pending", status: "pending", postCount: 8 },
+        { idx: 2, title: "真正未生成章節", postCount: 0 }
+      ]
+    }];
+
+    // 1. 直接 enqueue 未點開但 postCount > 0 的章節，絕不可誤排入佇列
+    api.enqueueChapters("bk_meta", [0, 1], { silent: true });
+    assert(api.genQueue.length === 0 && !api.activeGenTask, "未載入快取但 postCount>0 的已生成章節不可重複排隊");
+
+    // 2. 「全部生成」按取消：必觸發確認窗且絕不排隊
+    env.setConfirmResult(false);
+    const rCancel = await api.generateAllPendingChapters(null, { silent: true });
+    assert(env.getConfirmCalls() === 1 && rCancel.cancelled === true && api.genQueue.length === 0 && !api.activeGenTask, "全部生成按取消時不可排隊");
+
+    // 3. 「全部生成」按確定：僅排入真正未生成的第 2 章，不重跑第 0、1 章
+    env.setConfirmResult(true);
+    const rOk = await api.generateAllPendingChapters(null, { silent: true });
+    assert(rOk.ok === true && rOk.bookCount === 1 && rOk.chapterCount === 1, "僅應排入 1 章真正未生成章節，實際=" + rOk.chapterCount);
+    const picked = api.activeGenTask || api.genQueue[0];
+    assert(picked && Number(picked.chapterIdx) === 2 && api.genQueue.length === 0, "實際排入的應為第 2 章且不重複排入舊章節");
+    api.handleAction("queue-stop-all", { dataset: {} });
+  });
+
+  await runTest("E12. 見微知著通則：index.html 全部設定頁籤切換後皆必顯示對應面板且不可空白", async () => {
+    const env = createEnv();
+    const { api, getEl } = env;
+    const htmlSrc = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+    const tabs = [];
+    const re = /data-action="switch-stab"[^>]*data-stab="([^"]+)"/g;
+    let m;
+    while ((m = re.exec(htmlSrc)) !== null) tabs.push(m[1]);
+    assert(tabs.length >= 4, "應解析到所有設定分頁頁籤，實際=" + tabs.length);
+    tabs.forEach((tab) => {
+      assert(htmlSrc.includes(`id="stab-${tab}"`), "index.html 缺少對應面板 #stab-" + tab);
+      api.switchStab(tab);
+      assert(getEl("stab-" + tab).classList.contains("hidden") === false, "切到分頁 " + tab + " 時 #stab-" + tab + " 不可維持 hidden");
+      tabs.forEach((other) => {
+        if (other !== tab) {
+          assert(getEl("stab-" + other).classList.contains("hidden") === true, "切到 " + tab + " 時其他分頁 #stab-" + other + " 應隱藏");
+        }
+      });
+    });
   });
 
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);

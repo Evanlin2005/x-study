@@ -6915,7 +6915,7 @@
       queue: "queue",
       faq: "faq",
     };
-    const activeTab = map[target] || "general";
+    const activeTab = map[target] || (target && document.getElementById("stab-" + target) ? target : "general");
     document
       .querySelectorAll("#settings-sub-tabs .sub-tab")
       .forEach(function (btn) {
@@ -6924,11 +6924,20 @@
           (map[btn.dataset.stab] || btn.dataset.stab) === activeTab,
         );
       });
-    const panels = ["general", "cloud", "backup", "faq"];
-    panels.forEach(function (p) {
-      const el = document.getElementById("stab-" + p);
+    const seenPanels = new Set();
+    document.querySelectorAll(".stab-panel").forEach(function (el) {
+      if (!el || !el.id) return;
+      seenPanels.add(el.id);
+      el.classList.toggle("hidden", el.id !== "stab-" + activeTab);
+    });
+    ["general", "cloud", "queue", "backup", "faq"].forEach(function (p) {
+      const pid = "stab-" + p;
+      if (seenPanels.has(pid)) return;
+      const el = document.getElementById(pid);
       if (el) el.classList.toggle("hidden", p !== activeTab);
     });
+    const activeEl = document.getElementById("stab-" + activeTab);
+    if (activeEl && !seenPanels.has(activeEl.id)) activeEl.classList.remove("hidden");
     if (activeTab === "queue" && typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
     if (activeTab === "cloud" && typeof renderTimeMachineUI === "function") renderTimeMachineUI();
   }
@@ -8818,7 +8827,11 @@
 
       const k = chKey(b.id, actualChIdx);
       const cache = chapterCache[k];
-      const hasPosts = cache && Array.isArray(cache.posts) && cache.posts.length > 0;
+      const _hasKey = !!(state.customApiKey && state.customApiKey.trim());
+      const _onlyRawCache = !!(_hasKey && cache && Array.isArray(cache.posts) && cache.posts.length > 0 && cache.posts.every(function (p) { return p && p.handle === "@textbook"; }));
+      const cacheHasPosts = !!(cache && Array.isArray(cache.posts) && cache.posts.length > 0 && !_onlyRawCache);
+      const metaHasPosts = !cache && Number(ch.postCount || 0) > 0;
+      const hasPosts = !opts.force && (cacheHasPosts || metaHasPosts);
       const isActive = activeGenTask && String(activeGenTask.bookId) === String(b.id) && Number(activeGenTask.chapterIdx) === actualChIdx;
       const existIdx = genQueue.findIndex(function (item) { return String(item.bookId) === String(b.id) && Number(item.chapterIdx) === actualChIdx; });
 
@@ -9890,13 +9903,10 @@
   }
   window.showTopHeader = showTopHeader;
 
-  async function generatePendingChaptersForBook(bookId, btn) {
-    const b = state.books.find(function (x) {
-      return x.id === bookId;
-    });
-    if (!b || !Array.isArray(b.chapters)) return;
-
+  function collectPendingChaptersForBook(b) {
     const targets = [];
+    if (!b || !Array.isArray(b.chapters)) return targets;
+    const _hasKey = !!(state.customApiKey && state.customApiKey.trim());
     b.chapters.forEach(function (ch, idx) {
       const cIdx =
         ch.index !== undefined && ch.index !== null
@@ -9916,8 +9926,7 @@
                 ) === -1
               );
             }).length
-          : ch.postCount || 0;
-      const _hasKey = !!(state.customApiKey && state.customApiKey.trim());
+          : Number(ch.postCount || 0);
       const _onlyRaw =
         _hasKey &&
         cached &&
@@ -9926,20 +9935,56 @@
         cached.posts.every(function (p) {
           return p && p.handle === "@textbook";
         });
-      if (ch.status !== "ready" || validCount === 0 || _onlyRaw)
-        targets.push(cIdx);
+      if (validCount === 0 || _onlyRaw) targets.push(cIdx);
     });
-
-    if (targets.length > 0) {
-      enqueueChapters(b.id, targets);
-    } else {
-      showToast("沒有可生成的新章節（請確認教材含有文字或已填入 Gemini API Key）");
-    }
+    return targets;
   }
-  async function generateAllPendingChapters(btn) {
-    for (let i = 0; i < state.books.length; i++) {
-      await generatePendingChaptersForBook(state.books[i].id, btn);
+  async function generatePendingChaptersForBook(bookId, btn, opts) {
+    opts = opts || {};
+    const b = state.books.find(function (x) {
+      return String(x.id) === String(bookId);
+    });
+    if (!b || !Array.isArray(b.chapters)) return { ok: false, count: 0 };
+    const targets = collectPendingChaptersForBook(b);
+    if (targets.length === 0) {
+      if (!opts.silent) showToast("沒有可生成的新章節（請確認教材含有文字或已填入 Gemini API Key）");
+      return { ok: true, count: 0 };
     }
+    if (!opts.skipConfirm && targets.length > 5) {
+      if (!confirm("確定要將《" + (b.title || "此教材") + "》共 " + targets.length + " 個未生成章節加入背景生成佇列嗎？")) {
+        return { ok: false, cancelled: true, count: 0 };
+      }
+    }
+    enqueueChapters(b.id, targets, { silent: !!opts.silent });
+    return { ok: true, count: targets.length };
+  }
+  async function generateAllPendingChapters(btn, opts) {
+    opts = opts || {};
+    const bookPlans = [];
+    let totalChapters = 0;
+    for (let i = 0; i < state.books.length; i++) {
+      const b = state.books[i];
+      const targets = collectPendingChaptersForBook(b);
+      if (targets.length > 0) {
+        bookPlans.push({ book: b, targets: targets });
+        totalChapters += targets.length;
+      }
+    }
+    if (totalChapters === 0) {
+      if (!opts.silent) showToast("所有教材章節皆已生成完畢，無須重複排隊");
+      return { ok: true, bookCount: 0, chapterCount: 0 };
+    }
+    if (!opts.skipConfirm) {
+      const msg = "確定要將全書櫃 " + bookPlans.length + " 本教材、共 " + totalChapters + " 個未生成章節加入背景生成佇列嗎？\n\n（會消耗 Gemini API 額度；若僅想閱讀特定內容，建議進入該教材單章生成）";
+      if (!confirm(msg)) {
+        return { ok: false, cancelled: true, bookCount: 0, chapterCount: 0 };
+      }
+    }
+    bookPlans.forEach(function (plan) {
+      enqueueChapters(plan.book.id, plan.targets, { silent: true });
+    });
+    if (!opts.silent) showToast("已將 " + bookPlans.length + " 本教材、共 " + totalChapters + " 章加入生成佇列");
+    return { ok: true, bookCount: bookPlans.length, chapterCount: totalChapters };
   }
 
   const resplittingBookIds = new Set();
@@ -10941,8 +10986,12 @@
         saveGenQueueSnapshot(); refreshGenerationUI(); renderSettingsQueueTab();
       }
     } else if (action === "queue-clear-all") {
-      genQueue.length = 0; saveGenQueueSnapshot(); refreshGenerationUI(); renderSettingsQueueTab();
+      genQueue.length = 0; settingsQueueShowAll = false; saveGenQueueSnapshot(); refreshGenerationUI(); renderSettingsQueueTab();
       showToast("已清空待生成佇列");
+    } else if (action === "queue-show-all") {
+      settingsQueueShowAll = true; renderSettingsQueueTab();
+    } else if (action === "queue-collapse-list") {
+      settingsQueueShowAll = false; renderSettingsQueueTab();
     } else if (action === "queue-resume-all") { resumeGenQueue(); }
     else if (action === "abort-resplit-task") { abortActiveResplit(); }
     else if (action === "queue-clear-errors") {
@@ -11604,42 +11653,13 @@
         return String(x.id) === String(bookId);
       });
       if (b && Array.isArray(b.chapters)) {
-        const pendingIndices = [];
-        b.chapters.forEach(function (ch, idx) {
-          const cIdx =
-            ch.index !== undefined && ch.index !== null
-              ? ch.index
-              : ch.idx !== undefined && ch.idx !== null
-                ? ch.idx
-                : idx;
-          const cached = chapterCache[chKey(b.id, cIdx)];
-          const validCount =
-            cached && Array.isArray(cached.posts)
-              ? cached.posts.filter(function (p) {
-                  return (
-                    p &&
-                    p.text &&
-                    p.text.indexOf(
-                      "此單元著重於基本觀念的掌握與題型判斷，複習時請特別留意專有名詞定義與標準流程！",
-                    ) === -1
-                  );
-                }).length
-              : ch.postCount || 0;
-          const _hasKey = !!(state.customApiKey && state.customApiKey.trim());
-          const _onlyRaw =
-            _hasKey &&
-            cached &&
-            Array.isArray(cached.posts) &&
-            cached.posts.length > 0 &&
-            cached.posts.every(function (p) {
-              return p && p.handle === "@textbook";
-            });
-          if (ch.status !== "ready" || validCount === 0 || _onlyRaw)
-            pendingIndices.push(cIdx);
-        });
+        const pendingIndices = collectPendingChaptersForBook(b);
         if (pendingIndices.length > 0) {
+          if (pendingIndices.length > 5 && !confirm("確定要將《" + (b.title || "此教材") + "》共 " + pendingIndices.length + " 個未生成章節加入背景生成佇列嗎？")) {
+            return;
+          }
           enqueueChapters(b.id, pendingIndices);
-          showToast("已加入生成佇列");
+          showToast("已將 " + pendingIndices.length + " 章加入生成佇列");
         } else {
           showToast("沒有可生成的新章節（請確認教材含有文字或已填入 Gemini API Key）");
         }
@@ -12864,7 +12884,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v151";
+     var APP_VER = "v152";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
@@ -13458,6 +13478,7 @@
     return true;
   }
 
+  let settingsQueueShowAll = false;
   function renderSettingsQueueTab() {
     const host = document.getElementById("settings-queue-container");
     if (!host) return;
@@ -13492,17 +13513,36 @@
     if (genQueue.length === 0) {
       parts.push('<div style="font-size:13px;color:var(--muted);padding:12px;text-align:center;border:1px dashed var(--border);border-radius:10px;">目前無待處理章節</div>');
     } else {
+      const bookMap = {};
+      (Array.isArray(state.books) ? state.books : []).forEach(function (x) { if (x) bookMap[String(x.id)] = x; });
+      let cumMs = 0;
+      if (activeGenTask && typeof estimateChapterMs === "function") {
+        const ab = bookMap[String(activeGenTask.bookId)];
+        const aEst = ab ? estimateChapterMs(ab, activeGenTask.chapterIdx) : 18000;
+        const aElapsed = activeGenStartedAt > 0 ? Math.max(0, Date.now() - activeGenStartedAt) : 0;
+        cumMs = Math.max(5000, aEst - aElapsed);
+      }
+      const QUEUE_PREVIEW_LIMIT = 50;
+      if (genQueue.length <= QUEUE_PREVIEW_LIMIT) settingsQueueShowAll = false;
+      const visibleCount = settingsQueueShowAll ? genQueue.length : Math.min(genQueue.length, QUEUE_PREVIEW_LIMIT);
       parts.push('<div id="settings-queue-list" style="display:flex;flex-direction:column;gap:6px;">');
-      genQueue.forEach(function (item, idx) {
-        const b = state.books.find(function (x) { return String(x.id) === String(item.bookId); });
+      for (let idx = 0; idx < visibleCount; idx++) {
+        const item = genQueue[idx];
+        const b = bookMap[String(item.bookId)];
         const bTitle = b ? (b.title || b.id) : item.bookId;
         const ch = findChapterByIdx(b, item.chapterIdx);
         const chTitle = ch ? (ch.title || ("第 " + (Number(item.chapterIdx) + 1) + " 章")) : ("第 " + (Number(item.chapterIdx) + 1) + " 章");
-        const qw = typeof estimateWaitForTarget === "function" ? estimateWaitForTarget(item.bookId, item.chapterIdx) : null;
-        const qEtaTxt = qw && qw.fullRemainingMs > 0 ? (" · 預計 " + formatDurationShort(qw.fullRemainingMs) + " 後完成") : "";
+        const itemMs = typeof estimateChapterMs === "function" ? (b ? estimateChapterMs(b, item.chapterIdx) : 18000) : 0;
+        cumMs += itemMs;
+        const qEtaTxt = cumMs > 0 ? (" · 預計 " + formatDurationShort(cumMs) + " 後完成") : "";
         parts.push('<div class="queue-drag-row" data-qidx="' + idx + '" style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--bg);user-select:none;"><span class="queue-drag-handle" data-qidx="' + idx + '" title="拖曳調整順序" style="cursor:grab;touch-action:none;color:var(--muted);display:inline-flex;align-items:center;padding:4px 2px;flex-shrink:0;">' + gripSvg + '</span><div style="flex:1;min-width:0;"><div style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(bTitle) + '</div><div style="font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(chTitle + qEtaTxt) + '</div></div>' + (idx > 0 ? '<button type="button" class="btn btn-ghost" style="padding:2px 6px;font-size:11.5px;color:var(--xblue);flex-shrink:0;" data-action="queue-move-top" data-qidx="' + idx + '">置頂</button>' : '') + '<button type="button" class="btn btn-ghost" style="padding:2px 6px;font-size:11.5px;color:var(--muted);flex-shrink:0;" data-action="queue-remove-item" data-qidx="' + idx + '">移除</button></div>');
-      });
+      }
       parts.push('</div>');
+      if (!settingsQueueShowAll && genQueue.length > QUEUE_PREVIEW_LIMIT) {
+        parts.push('<button type="button" class="btn btn-ghost" style="width:100%;padding:8px;font-size:12.5px;margin-top:4px;border:1px dashed var(--border);" data-action="queue-show-all">展開全部（還有 ' + (genQueue.length - QUEUE_PREVIEW_LIMIT) + ' 筆待處理）</button>');
+      } else if (settingsQueueShowAll && genQueue.length > QUEUE_PREVIEW_LIMIT) {
+        parts.push('<button type="button" class="btn btn-ghost" style="width:100%;padding:8px;font-size:12.5px;margin-top:4px;border:1px dashed var(--border);" data-action="queue-collapse-list">收合為只顯示前 50 筆</button>');
+      }
     }
 
     const errs = Array.isArray(genErrorLogs) ? genErrorLogs : [];
@@ -14193,6 +14233,40 @@
 
   let _driveCleanupBusy = false;
 
+  function startDriveOpProgress(title, btnSelector, busyLabel, opts) {
+    opts = opts || {};
+    if (opts.silent || typeof document === "undefined") {
+      return { update: function () {}, stop: function () {} };
+    }
+    const reportEl = document.getElementById("drive-health-report");
+    const btn = (btnSelector && document.querySelector) ? document.querySelector(btnSelector) : null;
+    const origText = btn ? btn.textContent : "";
+    const startedAt = Date.now();
+    let phase = "準備執行中...";
+    let stopped = false;
+    if (btn) { btn.disabled = true; btn.style.opacity = "0.6"; if (busyLabel) btn.textContent = busyLabel; }
+    const paint = function (txt) {
+      if (txt) phase = txt;
+      if (stopped || !reportEl) return;
+      const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+      reportEl.innerHTML = "<div style=\"padding:10px 12px; border:1px solid var(--border); border-left:3px solid var(--xblue); border-radius:8px; background:var(--bg-soft); color:var(--text);\">" +
+        "<div style=\"font-weight:700; font-size:12.5px; color:var(--xblue);\">" + escapeHtml(title) + "（已耗時 " + sec + " 秒）</div>" +
+        "<div style=\"font-size:12px; color:var(--text-muted); margin-top:4px;\">" + escapeHtml(phase) + "</div>" +
+      "</div>";
+    };
+    paint(phase);
+    const timer = setInterval(function () { paint(); }, 1000);
+    return {
+      update: function (txt) { paint(txt); },
+      stop: function () {
+        if (stopped) return;
+        stopped = true;
+        clearInterval(timer);
+        if (btn) { btn.disabled = false; btn.style.opacity = ""; btn.textContent = origText; }
+      }
+    };
+  }
+
   async function runDriveQuickCleanup(opts) {
     opts = opts || {};
     if (_driveCleanupBusy) {
@@ -14238,12 +14312,15 @@
     }
 
     _driveCleanupBusy = true;
+    const opProg = startDriveOpProgress("正在一鍵安全清理雲端異常檔", "[data-action=\"drive-cleanup-all\"]", "清理中...", opts);
     try {
+      opProg.update("步驟 1/3：建立本機時光機安全備份...");
       await saveTimeMachineSnapshot("雲端一鍵清理前備份", { force: true });
       const trashed = [];
       const failed = [];
       for (let i = 0; i < targets.length; i++) {
         const item = targets[i];
+        opProg.update("步驟 2/3：移至垃圾桶（" + (i + 1) + "/" + targets.length + "）：" + item.name);
         try {
           await trashGDriveFileById(item.id);
           trashed.push(item);
@@ -14253,8 +14330,10 @@
       }
 
       if (trashed.length > 0) {
+        opProg.update("步驟 3/3：更新雲端中文說明檔並重新健檢...");
         await syncDriveReadmeFile(null, { force: true, silent: true }).catch(function () {});
       }
+      opProg.stop();
       await runDriveFolderHealthCheck({ silent: !!opts.silent });
 
       if (failed.length > 0) {
@@ -14264,6 +14343,7 @@
       }
       return { ok: failed.length === 0, trashedCount: trashed.length, failedCount: failed.length, trashed: trashed, failed: failed };
     } finally {
+      opProg.stop();
       _driveCleanupBusy = false;
     }
   }
@@ -14303,17 +14383,22 @@
     }
 
     _driveCleanupBusy = true;
+    const opProg = startDriveOpProgress("正在切換連線雲端資料夾", '[data-action="drive-folder-switch"][data-folder-id="' + target.id + '"]', "切換中...", opts);
     try {
+      opProg.update("步驟 1/2：建立本機時光機安全備份...");
       await saveTimeMachineSnapshot("切換雲端資料夾前備份", { force: true });
+      opProg.update("步驟 2/2：切換連線目標並重新健檢...");
       setPreferredDriveFolderId(report.folderName, target.id);
       cachedFolderId = target.id;
       cachedFolderName = report.folderName;
       DriveSync.localBaseRev = 0;
       DriveSync.hydrated = false;
+      opProg.stop();
       await runDriveFolderHealthCheck({ silent: !!opts.silent });
       if (!opts.silent) showToast("已改連至目標資料夾（" + target.bookCount + " 本書、rev " + target.syncRev + "），確認後可點「立即下載」");
       return { ok: true, activeFolderId: target.id };
     } finally {
+      opProg.stop();
       _driveCleanupBusy = false;
     }
   }
@@ -14359,12 +14444,17 @@
     }
 
     _driveCleanupBusy = true;
+    const opProg = startDriveOpProgress("正在將重複資料夾移至垃圾桶", '[data-action="drive-folder-trash"][data-folder-id="' + target.id + '"]', "移至垃圾桶...", opts);
     try {
+      opProg.update("步驟 1/3：建立本機時光機安全備份...");
       await saveTimeMachineSnapshot("移棄重複雲端資料夾前備份", { force: true });
+      opProg.update("步驟 2/3：將重複資料夾移至 Google 雲端垃圾桶...");
       await trashGDriveFileById(target.id);
+      opProg.update("步驟 3/3：重新執行雲端健檢...");
       if (getPreferredDriveFolderId(report.folderName) === target.id) {
         setPreferredDriveFolderId(report.folderName, "");
       }
+      opProg.stop();
       await runDriveFolderHealthCheck({ silent: !!opts.silent });
       if (!opts.silent) showToast("已將重複資料夾移至 Google 雲端垃圾桶（30 天內可還原）");
       return { ok: true, trashedFolderId: target.id };
@@ -14372,6 +14462,7 @@
       if (!opts.silent) showToast("移至垃圾桶失敗：" + ((err && err.message) || String(err)));
       return { ok: false, error: (err && err.message) || String(err) };
     } finally {
+      opProg.stop();
       _driveCleanupBusy = false;
     }
   }
@@ -14445,7 +14536,9 @@
     }
 
     _driveCleanupBusy = true;
+    const opProg = startDriveOpProgress("正在合併缺漏教材並收整舊資料夾", '[data-action="drive-folder-merge-trash"][data-folder-id="' + sourceFolder.id + '"]', "合併中...", opts);
     try {
+      opProg.update("步驟 1/4：建立本機時光機安全備份...");
       await saveTimeMachineSnapshot("合併重複雲端資料夾前備份", { force: true });
 
       const srcIdx = sourceFolder.indexData || { books: [], folders: [] };
@@ -14472,6 +14565,7 @@
       const copiedBooks = [];
       for (let i = 0; i < missingBooks.length; i++) {
         const mb = missingBooks[i];
+        opProg.update("步驟 2/4：補搬缺漏教材（" + (i + 1) + "/" + missingBooks.length + "）：" + (mb.title || mb.id));
         const bid = String(mb.id);
         if (activeBookIdSet.has(bid)) continue;
         const srcMeta = srcBookMap[bid];
@@ -14514,6 +14608,7 @@
         });
       }
 
+      opProg.update("步驟 3/4：寫回合併後總目錄並將舊資料夾移至垃圾桶...");
       // 只有當確實有補搬書時才寫回新總目錄
       if (copiedBooks.length > 0) {
         const nextRev = Math.max(
@@ -14534,7 +14629,9 @@
         setPreferredDriveFolderId(report.folderName, "");
       }
 
+      opProg.update("步驟 4/4：更新中文說明檔並重新健檢...");
       await syncDriveReadmeFile(baseIdx, { force: true, silent: true }).catch(function () {});
+      opProg.stop();
       await runDriveFolderHealthCheck({ silent: !!opts.silent });
 
       if (copiedBooks.length > 0) {
@@ -14547,6 +14644,7 @@
       if (!opts.silent) showToast("合併已安全中止（舊資料夾完整保留未動）：" + ((err && err.message) || String(err)));
       return { ok: false, abortedSafely: true, error: (err && err.message) || String(err) };
     } finally {
+      opProg.stop();
       _driveCleanupBusy = false;
     }
   }
@@ -14638,7 +14736,7 @@
 
   function getSyncAppVerNum() {
     if (typeof window !== "undefined" && window.__XSTUDY_VER_NUM__) return Number(window.__XSTUDY_VER_NUM__) || 151;
-    return 151;
+    return 152;
   }
 
   function detectSyncRegression(remoteIdx) {
