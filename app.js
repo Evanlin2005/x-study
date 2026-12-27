@@ -1003,13 +1003,56 @@
     return { ok: true };
   }
 
+  const PREFERRED_DRIVE_FOLDER_KEY = "xstudy_drive_preferred_folder_id";
   let cachedFolderId = null;
   let cachedFolderName = "";
   let gdriveFolderPromise = null;
   let gdriveFolderPromiseName = "";
 
+  function getPreferredDriveFolderId(folderName) {
+    try {
+      const raw = localStorage.getItem(PREFERRED_DRIVE_FOLDER_KEY);
+      if (!raw) return "";
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.name === folderName && parsed.id) return String(parsed.id);
+    } catch (e) {}
+    return "";
+  }
+
+  function setPreferredDriveFolderId(folderName, folderId) {
+    try {
+      if (!folderId) {
+        localStorage.removeItem(PREFERRED_DRIVE_FOLDER_KEY);
+      } else {
+        localStorage.setItem(PREFERRED_DRIVE_FOLDER_KEY, JSON.stringify({ name: String(folderName || ""), id: String(folderId) }));
+      }
+    } catch (e) {}
+  }
+
+  function resetDriveFolderCache() {
+    cachedFolderId = null;
+    cachedFolderName = "";
+  }
+
   async function ensureGDriveFolder(folderName) {
     const name = (folderName || "X-Study_推學教材庫").trim();
+    if (!cachedFolderId) {
+      const prefId = getPreferredDriveFolderId(name);
+      if (prefId) {
+        try {
+          const pRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files/${prefId}?fields=id,trashed`);
+          if (pRes.ok) {
+            const pData = await pRes.json();
+            if (pData && pData.trashed !== true) {
+              cachedFolderId = prefId;
+              cachedFolderName = name;
+              return cachedFolderId;
+            }
+          }
+        } catch (e) {}
+        setPreferredDriveFolderId(name, "");
+      }
+    }
     if (cachedFolderId && cachedFolderName === name) {
       try {
         const checkRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files/${cachedFolderId}?fields=id,trashed`);
@@ -1139,6 +1182,20 @@
       throw new Error("刪除雲端檔案失敗");
     }
     return { ok: true };
+  }
+
+  async function trashGDriveFileById(fileId) {
+    if (!fileId) return { ok: false, error: "缺少檔案 ID" };
+    const res = await fetchGDrive(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trashed: true })
+    });
+    if (!res.ok && res.status !== 404) {
+      const errText = await res.text().catch(function () { return ""; });
+      throw new Error("移至雲端垃圾桶失敗（HTTP " + res.status + "）" + (errText ? ("：" + errText.slice(0, 120)) : ""));
+    }
+    return { ok: true, trashed: true, fileId: fileId };
   }
 
   const DriveSync = {
@@ -10684,6 +10741,10 @@
     else if (action === "dismiss-app-update") dismissAppUpdateBanner();
     else if (action === "drive-health-check") runDriveFolderHealthCheck();
     else if (action === "drive-update-readme") syncDriveReadmeFile(null, { force: true });
+    else if (action === "drive-cleanup-all") runDriveQuickCleanup();
+    else if (action === "drive-folder-switch") switchActiveDriveFolder(ds.folderId);
+    else if (action === "drive-folder-trash") trashDuplicateDriveFolder(ds.folderId);
+    else if (action === "drive-folder-merge-trash") mergeAndTrashDuplicateDriveFolder(ds.folderId);
     else if (action === "close-drawer") closeDrawer();
     else if (action === "open-modal") openModal(ds.target);
     else if (action === "close-modal") closeModal(ds.target);
@@ -14068,6 +14129,366 @@
     return report;
   }
 
+  let _driveCleanupBusy = false;
+
+  async function runDriveQuickCleanup(opts) {
+    opts = opts || {};
+    if (_driveCleanupBusy) {
+      if (!opts.silent) showToast("雲端整理進行中，請稍候完成...");
+      return { ok: false, busy: true };
+    }
+    if (!isGDriveLoggedIn()) {
+      if (!opts.silent) showToast("請先登入 Google 雲端後再執行整理");
+      return { ok: false, reason: "not_logged_in" };
+    }
+    const report = _lastDriveHealthReport || await runDriveFolderHealthCheck({ silent: true });
+    const plan = report && report.cleanupPlan;
+    if (!plan) {
+      if (!opts.silent) showToast("請先執行一次雲端健檢");
+      return { ok: false, reason: "no_plan" };
+    }
+    const targets = Array.isArray(plan.uniqueSafeTrashFiles) ? plan.uniqueSafeTrashFiles : [];
+    if (!targets.length) {
+      if (plan.orphanLockedReason && Array.isArray(plan.orphanFiles) && plan.orphanFiles.length > 0) {
+        if (!opts.silent) showToast("目前沒有可自動清理項目（" + plan.orphanLockedReason + "）");
+      } else {
+        if (!opts.silent) showToast("雲端很乾淨，沒有需要清理的異常檔案");
+      }
+      return { ok: true, trashedCount: 0, skipped: true };
+    }
+
+    const dupTrashCnt = (plan.duplicateGroups || []).reduce(function (s, g) { return s + ((g.trash && g.trash.length) || 0); }, 0);
+    const zeroCnt = (plan.zeroFiles || []).length;
+    const orphanCnt = plan.orphanSafeToClean ? (plan.orphanFiles || []).length : 0;
+    const previewNames = targets.slice(0, 8).map(function (t) { return "・" + t.name + "（" + t.reason + "）"; }).join("\n");
+    const moreLine = targets.length > 8 ? ("\n...等共 " + targets.length + " 個檔案") : "";
+    const lockNote = (!plan.orphanSafeToClean && (plan.orphanFiles || []).length > 0)
+      ? ("\n\n註：" + plan.orphanLockedReason + "，本次不會動到孤兒檔。")
+      : "";
+
+    const msg =
+      "確定要將以下 " + targets.length + " 個異常檔案移至 Google 雲端垃圾桶嗎？（30 天內隨時可於 Google 雲端垃圾桶還原，絕不永久刪除）\n\n" +
+      "分類摘要：0 位元組空檔 " + zeroCnt + " 個、重複舊副本 " + dupTrashCnt + " 個、安全孤兒檔 " + orphanCnt + " 個\n\n" +
+      previewNames + moreLine + lockNote;
+
+    if (!opts.skipConfirm && !confirm(msg)) {
+      return { ok: false, cancelled: true };
+    }
+
+    _driveCleanupBusy = true;
+    try {
+      await saveTimeMachineSnapshot("雲端一鍵清理前備份", { force: true });
+      const trashed = [];
+      const failed = [];
+      for (let i = 0; i < targets.length; i++) {
+        const item = targets[i];
+        try {
+          await trashGDriveFileById(item.id);
+          trashed.push(item);
+        } catch (err) {
+          failed.push({ id: item.id, name: item.name, error: (err && err.message) || String(err) });
+        }
+      }
+
+      if (trashed.length > 0) {
+        await syncDriveReadmeFile(null, { force: true, silent: true }).catch(function () {});
+      }
+      await runDriveFolderHealthCheck({ silent: !!opts.silent });
+
+      if (failed.length > 0) {
+        if (!opts.silent) showToast("已將 " + trashed.length + " 檔移至垃圾桶，另有 " + failed.length + " 檔失敗，請重試");
+      } else {
+        if (!opts.silent) showToast("整理完成！已將 " + trashed.length + " 個異常檔移至 Google 雲端垃圾桶（30 天內可還原）");
+      }
+      return { ok: failed.length === 0, trashedCount: trashed.length, failedCount: failed.length, trashed: trashed, failed: failed };
+    } finally {
+      _driveCleanupBusy = false;
+    }
+  }
+
+  async function switchActiveDriveFolder(folderId, opts) {
+    opts = opts || {};
+    if (_driveCleanupBusy) {
+      if (!opts.silent) showToast("雲端整理進行中，請稍候完成...");
+      return { ok: false, busy: true };
+    }
+    if (!folderId || !isGDriveLoggedIn()) {
+      if (!opts.silent) showToast("請先登入 Google 雲端並執行健檢");
+      return { ok: false, reason: "invalid_state" };
+    }
+    const report = _lastDriveHealthReport || await runDriveFolderHealthCheck({ silent: true });
+    const folders = (report && Array.isArray(report.folders)) ? report.folders : [];
+    const target = folders.find(function (f) { return f.id === folderId; });
+    if (!target) {
+      if (!opts.silent) showToast("找不到指定的雲端資料夾，請重新健檢");
+      return { ok: false, reason: "not_found" };
+    }
+    if (target.isActive) {
+      if (!opts.silent) showToast("目前已經連線在這個資料夾");
+      return { ok: true, alreadyActive: true };
+    }
+
+    const msg =
+      "確定要改連至這個「" + report.folderName + "」資料夾嗎？\n\n" +
+      "・教材數：" + target.bookCount + " 本\n" +
+      "・同步版次：rev " + target.syncRev + "\n" +
+      "・檔案數／容量：" + target.nonFolderFiles.length + " 檔（" + target.totalSizeMB + " MB）\n" +
+      "・建立時間：" + formatTaipeiTime(target.createdTime) + "\n\n" +
+      "切換前會自動保留本機時光機還原點；切換後請依需要點「立即下載」同步該資料夾內容。";
+
+    if (!opts.skipConfirm && !confirm(msg)) {
+      return { ok: false, cancelled: true };
+    }
+
+    _driveCleanupBusy = true;
+    try {
+      await saveTimeMachineSnapshot("切換雲端資料夾前備份", { force: true });
+      setPreferredDriveFolderId(report.folderName, target.id);
+      cachedFolderId = target.id;
+      cachedFolderName = report.folderName;
+      DriveSync.localBaseRev = 0;
+      DriveSync.hydrated = false;
+      await runDriveFolderHealthCheck({ silent: !!opts.silent });
+      if (!opts.silent) showToast("已改連至目標資料夾（" + target.bookCount + " 本書、rev " + target.syncRev + "），確認後可點「立即下載」");
+      return { ok: true, activeFolderId: target.id };
+    } finally {
+      _driveCleanupBusy = false;
+    }
+  }
+
+  async function trashDuplicateDriveFolder(folderId, opts) {
+    opts = opts || {};
+    if (_driveCleanupBusy) {
+      if (!opts.silent) showToast("雲端整理進行中，請稍候完成...");
+      return { ok: false, busy: true };
+    }
+    if (!folderId || !isGDriveLoggedIn()) {
+      if (!opts.silent) showToast("請先登入 Google 雲端並執行健檢");
+      return { ok: false, reason: "invalid_state" };
+    }
+    const report = _lastDriveHealthReport || await runDriveFolderHealthCheck({ silent: true });
+    const folders = (report && Array.isArray(report.folders)) ? report.folders : [];
+    const target = folders.find(function (f) { return f.id === folderId; });
+    if (!target) {
+      if (!opts.silent) showToast("找不到指定的重複資料夾，請重新健檢");
+      return { ok: false, reason: "not_found" };
+    }
+    if (target.isActive) {
+      if (!opts.silent) showToast("無法丟棄目前連線中的主資料夾，請先「改連其他資料夾」後再操作");
+      return { ok: false, reason: "cannot_trash_active" };
+    }
+
+    const missingList = Array.isArray(target.missingBooks) ? target.missingBooks : [];
+    const warnMissing = missingList.length > 0
+      ? ("\n\n【重要提醒】這個資料夾裡還有主資料夾缺少的 " + missingList.length + " 本書：" +
+          missingList.slice(0, 5).map(function (b) { return "《" + b.title + "》"; }).join("、") +
+          (missingList.length > 5 ? " 等" : "") +
+          "。建議改按「合併缺漏並移至垃圾桶」以免漏掉教材！")
+      : "\n\n此資料夾不含主資料夾缺少的新教材。";
+
+    const msg =
+      "確定要將這個未連線的重複資料夾移至 Google 雲端垃圾桶嗎？（30 天內隨時可還原）\n\n" +
+      "・教材數：" + target.bookCount + " 本｜同步版次：rev " + target.syncRev + "\n" +
+      "・檔案數／容量：" + target.nonFolderFiles.length + " 檔（" + target.totalSizeMB + " MB）\n" +
+      "・建立時間：" + formatTaipeiTime(target.createdTime) + warnMissing;
+
+    if (!opts.skipConfirm && !confirm(msg)) {
+      return { ok: false, cancelled: true };
+    }
+
+    _driveCleanupBusy = true;
+    try {
+      await saveTimeMachineSnapshot("移棄重複雲端資料夾前備份", { force: true });
+      await trashGDriveFileById(target.id);
+      if (getPreferredDriveFolderId(report.folderName) === target.id) {
+        setPreferredDriveFolderId(report.folderName, "");
+      }
+      await runDriveFolderHealthCheck({ silent: !!opts.silent });
+      if (!opts.silent) showToast("已將重複資料夾移至 Google 雲端垃圾桶（30 天內可還原）");
+      return { ok: true, trashedFolderId: target.id };
+    } catch (err) {
+      if (!opts.silent) showToast("移至垃圾桶失敗：" + ((err && err.message) || String(err)));
+      return { ok: false, error: (err && err.message) || String(err) };
+    } finally {
+      _driveCleanupBusy = false;
+    }
+  }
+
+  async function mergeAndTrashDuplicateDriveFolder(sourceFolderId, opts) {
+    opts = opts || {};
+    if (_driveCleanupBusy) {
+      if (!opts.silent) showToast("雲端整理進行中，請稍候完成...");
+      return { ok: false, busy: true };
+    }
+    if (!sourceFolderId || !isGDriveLoggedIn()) {
+      if (!opts.silent) showToast("請先登入 Google 雲端並執行健檢");
+      return { ok: false, reason: "invalid_state" };
+    }
+    const report = _lastDriveHealthReport || await runDriveFolderHealthCheck({ silent: true });
+    const folders = (report && Array.isArray(report.folders)) ? report.folders : [];
+    const activeFolder = folders.find(function (f) { return f.isActive; });
+    const sourceFolder = folders.find(function (f) { return f.id === sourceFolderId; });
+
+    if (!activeFolder || !sourceFolder) {
+      if (!opts.silent) showToast("找不到資料夾資訊，請先重新健檢");
+      return { ok: false, reason: "not_found" };
+    }
+    if (sourceFolder.isActive) {
+      if (!opts.silent) showToast("無法合併目前連線中的主資料夾本身");
+      return { ok: false, reason: "same_folder" };
+    }
+
+    // 合併前安全鎖：主資料夾必須健康，禁止在損毀、重複總目錄、版本鎖定或本機未上載狀態下硬合併
+    const hasPending = localStorage.getItem("xstudy_pending_index_sync") === "1" || DriveSync.dirtyIndex || Object.keys(DriveSync.dirtyBooks || {}).length > 0;
+    const activeHasDupIdx = (activeFolder.idxInfo && activeFolder.idxInfo.candidates && activeFolder.idxInfo.candidates.length > 1);
+    if (activeFolder.idxCorrupt) {
+      if (!opts.silent) showToast("主資料夾總目錄損毀，已鎖定自動合併，請先在本機「立即上載」修復主資料夾");
+      return { ok: false, reason: "active_index_corrupt" };
+    }
+    if (activeHasDupIdx) {
+      if (!opts.silent) showToast("主資料夾存在多份同名總目錄，請先點上方「一鍵清理」完成去重再合併");
+      return { ok: false, reason: "active_dup_index" };
+    }
+    if (DriveSync.cloudVersionBlocked) {
+      if (!opts.silent) showToast("雲端由較新版本寫入，已鎖定合併，請先更新重整網頁");
+      return { ok: false, reason: "cloud_version_blocked" };
+    }
+    if (hasPending) {
+      if (!opts.silent) showToast("本機尚有未上載變更，請先按「立即上載」同步完成後再合併");
+      return { ok: false, reason: "local_pending" };
+    }
+    if (sourceFolder.idxCorrupt) {
+      if (!opts.silent) showToast("來源資料夾總目錄損毀無法自動讀取，建議先檢查或直接移至垃圾桶");
+      return { ok: false, reason: "source_index_corrupt" };
+    }
+
+    const missingBooks = Array.isArray(sourceFolder.missingBooks) ? sourceFolder.missingBooks : [];
+    const overlapBooks = Array.isArray(sourceFolder.overlapBooks) ? sourceFolder.overlapBooks : [];
+    const previewAdd = missingBooks.length > 0
+      ? ("將補搬進主資料夾的缺漏教材（" + missingBooks.length + " 本，不覆蓋主資料夾現有書）：\n" +
+          missingBooks.slice(0, 8).map(function (b) { return "・《" + b.title + "》"; }).join("\n") +
+          (missingBooks.length > 8 ? "\n...等" : ""))
+      : "來源資料夾沒有主資料夾缺少的新教材。";
+    const overlapNote = overlapBooks.length > 0
+      ? ("\n\n已存在於主資料夾、將自動略過不覆蓋：" + overlapBooks.length + " 本。")
+      : "";
+
+    const msg =
+      "確定要合併這個重複資料夾並將它移至 Google 雲端垃圾桶嗎？\n\n" +
+      previewAdd + overlapNote +
+      "\n\n【安全承諾】所有缺漏檔案與新總目錄都確認寫入成功後，才會將舊資料夾移至垃圾桶（30 天內可還原）；若中途失敗，舊資料夾將原封不動保留。";
+
+    if (!opts.skipConfirm && !confirm(msg)) {
+      return { ok: false, cancelled: true };
+    }
+
+    _driveCleanupBusy = true;
+    try {
+      await saveTimeMachineSnapshot("合併重複雲端資料夾前備份", { force: true });
+
+      const srcIdx = sourceFolder.indexData || { books: [], folders: [] };
+      const baseIdx = activeFolder.indexData
+        ? JSON.parse(JSON.stringify(activeFolder.indexData))
+        : JSON.parse(JSON.stringify(buildSettingsIndex()));
+      if (!Array.isArray(baseIdx.books)) baseIdx.books = [];
+      if (!Array.isArray(baseIdx.folders)) baseIdx.folders = [];
+
+      const activeFolderIdSet = new Set(baseIdx.folders.map(function (f) { return String(f.id); }));
+      const activeBookIdSet = new Set(baseIdx.books.map(function (b) { return String(b.id); }));
+      const srcBookMap = {};
+      (Array.isArray(srcIdx.books) ? srcIdx.books : []).forEach(function (b) {
+        if (b && b.id) srcBookMap[String(b.id)] = b;
+      });
+
+      // 將來源資料夾檔案依檔名分組，避免來源資料夾本身有同名檔時搬錯版本
+      const srcFilesByName = {};
+      (sourceFolder.nonFolderFiles || []).forEach(function (f) {
+        if (!srcFilesByName[f.name]) srcFilesByName[f.name] = [];
+        srcFilesByName[f.name].push(f);
+      });
+
+      const copiedBooks = [];
+      for (let i = 0; i < missingBooks.length; i++) {
+        const mb = missingBooks[i];
+        const bid = String(mb.id);
+        if (activeBookIdSet.has(bid)) continue;
+        const srcMeta = srcBookMap[bid];
+        if (!srcMeta) continue;
+
+        const textName = "book_" + bid + ".json";
+        const textCands = srcFilesByName[textName] || [];
+        if (textCands.length > 0) {
+          const bestText = pickBestDuplicateFile(textCands, null).keep;
+          const tRes = await fetchGDrive("https://www.googleapis.com/drive/v3/files/" + bestText.id + "?alt=media");
+          if (!tRes.ok) throw new Error("讀取來源教材文字檔失敗：" + textName);
+          const rawText = await tRes.text();
+          try { JSON.parse(rawText); } catch (e) { throw new Error("來源教材文字檔 JSON 損毀：" + textName); }
+          await writeGDriveFile(activeFolder.id, textName, rawText, "application/json");
+        }
+
+        const imgName = "book_" + bid + "_imgs.json";
+        const imgCands = srcFilesByName[imgName] || [];
+        if (imgCands.length > 0) {
+          const bestImg = pickBestDuplicateFile(imgCands, null).keep;
+          const imgRes = await fetchGDrive("https://www.googleapis.com/drive/v3/files/" + bestImg.id + "?alt=media");
+          if (!imgRes.ok) throw new Error("讀取來源教材圖片檔失敗：" + imgName);
+          const rawImg = await imgRes.text();
+          try { JSON.parse(rawImg); } catch (e) { throw new Error("來源教材圖片檔 JSON 損毀：" + imgName); }
+          await writeGDriveFile(activeFolder.id, imgName, rawImg, "application/json");
+        }
+
+        baseIdx.books.push(JSON.parse(JSON.stringify(srcMeta)));
+        activeBookIdSet.add(bid);
+        copiedBooks.push(mb.title || bid);
+      }
+
+      // 補齊缺漏教材所需的自訂資料夾（只加不覆蓋）
+      if (copiedBooks.length > 0 && Array.isArray(srcIdx.folders)) {
+        srcIdx.folders.forEach(function (sf) {
+          if (sf && sf.id && !activeFolderIdSet.has(String(sf.id))) {
+            baseIdx.folders.push(JSON.parse(JSON.stringify(sf)));
+            activeFolderIdSet.add(String(sf.id));
+          }
+        });
+      }
+
+      // 只有當確實有補搬書時才寫回新總目錄
+      if (copiedBooks.length > 0) {
+        const nextRev = Math.max(
+          Number(baseIdx.syncRev || 0),
+          Number(sourceFolder.syncRev || 0),
+          Number(DriveSync.localBaseRev || 0)
+        ) + 1;
+        baseIdx.syncRev = nextRev;
+        baseIdx.updatedAt = Date.now();
+        baseIdx.lastWriterAppVer = "v" + getSyncAppVerNum();
+        baseIdx.lastWriterAppVerNum = getSyncAppVerNum();
+        await writeGDriveFile(activeFolder.id, "settings_index.json", JSON.stringify(baseIdx), "application/json");
+      }
+
+      // 全部缺漏書與總目錄皆成功落盤後，才將舊資料夾移至垃圾桶
+      await trashGDriveFileById(sourceFolder.id);
+      if (getPreferredDriveFolderId(report.folderName) === sourceFolder.id) {
+        setPreferredDriveFolderId(report.folderName, "");
+      }
+
+      await syncDriveReadmeFile(baseIdx, { force: true, silent: true }).catch(function () {});
+      await runDriveFolderHealthCheck({ silent: !!opts.silent });
+
+      if (copiedBooks.length > 0) {
+        if (!opts.silent) showToast("合併完成！已補搬 " + copiedBooks.length + " 本缺漏教材並將舊資料夾移至垃圾桶，請點「立即下載」更新本機書櫃");
+      } else {
+        if (!opts.silent) showToast("確認無缺漏教材，已將重複資料夾移至 Google 雲端垃圾桶（30 天內可還原）");
+      }
+      return { ok: true, mergedCount: copiedBooks.length, mergedTitles: copiedBooks, trashedFolderId: sourceFolder.id };
+    } catch (err) {
+      if (!opts.silent) showToast("合併已安全中止（舊資料夾完整保留未動）：" + ((err && err.message) || String(err)));
+      return { ok: false, abortedSafely: true, error: (err && err.message) || String(err) };
+    } finally {
+      _driveCleanupBusy = false;
+    }
+  }
+
   function renderDriveHealthReport(report) {
     const el = document.getElementById("drive-health-report");
     if (!el || !report) return;
@@ -14077,6 +14498,65 @@
     const headText = errCnt > 0
       ? ("發現 " + errCnt + " 項異常" + (warnCnt > 0 ? ("、" + warnCnt + " 項提醒") : ""))
       : (warnCnt > 0 ? ("大致正常，有 " + warnCnt + " 項提醒") : "全部健康，未發現異常");
+
+    const plan = report.cleanupPlan || { totalSafeTrashCount: 0, zeroFiles: [], duplicateGroups: [], orphanFiles: [], orphanSafeToClean: true, orphanLockedReason: "" };
+    const dupCnt = (plan.duplicateGroups || []).reduce(function (s, g) { return s + ((g.trash && g.trash.length) || 0); }, 0);
+    const zeroCnt = (plan.zeroFiles || []).length;
+    const orphanSafeCnt = plan.orphanSafeToClean ? (plan.orphanFiles || []).length : 0;
+
+    let cleanupBannerHtml = "";
+    if (plan.totalSafeTrashCount > 0) {
+      const detailParts = [];
+      if (zeroCnt > 0) detailParts.push("空檔 " + zeroCnt + " 個");
+      if (dupCnt > 0) detailParts.push("重複舊副本 " + dupCnt + " 個");
+      if (orphanSafeCnt > 0) detailParts.push("孤兒檔 " + orphanSafeCnt + " 個");
+      const lockHint = (!plan.orphanSafeToClean && (plan.orphanFiles || []).length > 0)
+        ? ("｜已暫鎖孤兒檔：" + plan.orphanLockedReason)
+        : "";
+      cleanupBannerHtml =
+        '<div style="padding:10px; border:1px solid var(--xblue); border-radius:10px; background:var(--surface); margin-bottom:8px; display:flex; flex-direction:column; gap:6px;">' +
+          '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">' +
+            '<div style="font-size:12px; font-weight:800; color:var(--text);">可一鍵安全整理：' + escapeHtml(detailParts.join("、")) + '</div>' +
+            '<button class="btn btn-primary" style="padding:5px 12px; font-size:12px; flex-shrink:0;" data-action="drive-cleanup-all" type="button">一鍵清理 ' + plan.totalSafeTrashCount + ' 個異常檔</button>' +
+          '</div>' +
+          '<div style="font-size:11px; color:var(--text-muted); line-height:1.45;">全部移至 Google 雲端垃圾桶（30 天內可還原，絕不永久刪除）；整理前會顯示清單確認並自動建立本機時光機備份' + escapeHtml(lockHint) + '。</div>' +
+        '</div>';
+    } else if (!plan.orphanSafeToClean && (plan.orphanFiles || []).length > 0) {
+      cleanupBannerHtml =
+        '<div style="padding:8px 10px; border:1px dashed var(--border-strong); border-radius:8px; margin-bottom:8px; font-size:11.5px; color:var(--text-muted);">孤兒檔自動清理已安全鎖定：' + escapeHtml(plan.orphanLockedReason) + '。</div>';
+    }
+
+    let dupFoldersHtml = "";
+    if (Array.isArray(report.folders) && report.folders.length > 1) {
+      const fCards = report.folders.map(function (fd, idx) {
+        const tag = fd.isActive
+          ? '<span style="font-size:11px; font-weight:800; color:var(--xblue);">目前連線中</span>'
+          : '<span style="font-size:11px; font-weight:800; color:#e0245e;">未連線重複資料夾</span>';
+        const missingNames = (fd.missingBooks || []).slice(0, 4).map(function (b) { return "《" + b.title + "》"; }).join("、");
+        const diffLine = fd.isActive
+          ? '<div style="font-size:11.5px; color:var(--text-muted);">此為本裝置目前同步寫入的主資料夾。</div>'
+          : ((fd.missingBooks && fd.missingBooks.length > 0)
+              ? '<div style="font-size:11.5px; color:#d97706; font-weight:700;">含主資料夾缺少的 ' + fd.missingBooks.length + ' 本教材：' + escapeHtml(missingNames) + (fd.missingBooks.length > 4 ? " 等" : "") + '</div>'
+              : '<div style="font-size:11.5px; color:var(--text-muted);">未發現主資料夾缺少的新教材，可安心收整。</div>');
+        const actions = fd.isActive ? "" : (
+          '<div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">' +
+            '<button class="btn btn-primary" style="padding:4px 10px; font-size:11.5px;" data-action="drive-folder-merge-trash" data-folder-id="' + escapeHtml(fd.id) + '" type="button">合併缺漏並移至垃圾桶</button>' +
+            '<button class="btn btn-ghost" style="padding:4px 10px; font-size:11.5px;" data-action="drive-folder-switch" data-folder-id="' + escapeHtml(fd.id) + '" type="button">改連此資料夾</button>' +
+            '<button class="btn btn-ghost" style="padding:4px 10px; font-size:11.5px; color:#e0245e;" data-action="drive-folder-trash" data-folder-id="' + escapeHtml(fd.id) + '" type="button">直接移至垃圾桶</button>' +
+          '</div>'
+        );
+        return '<div style="padding:8px 10px; border:1px solid var(--border); border-radius:8px; background:var(--bg); display:flex; flex-direction:column; gap:3px;">' +
+          '<div style="display:flex; justify-content:space-between; align-items:center; gap:6px;"><span style="font-weight:800; color:var(--text);">資料夾 #' + (idx + 1) + '</span>' + tag + '</div>' +
+          '<div style="font-size:11.5px; color:var(--text-muted);">' + fd.bookCount + ' 本教材 · 同步版次 rev ' + fd.syncRev + ' · ' + (fd.nonFolderFiles ? fd.nonFolderFiles.length : 0) + ' 檔（' + fd.totalSizeMB + ' MB）· 建立於 ' + escapeHtml(formatTaipeiTime(fd.createdTime)) + '</div>' +
+          diffLine + actions +
+        '</div>';
+      }).join("");
+      dupFoldersHtml =
+        '<div style="padding:10px; border:1px solid #e0245e; border-radius:10px; background:var(--surface); margin-bottom:8px; display:flex; flex-direction:column; gap:6px;">' +
+          '<div style="font-size:12px; font-weight:800; color:#e0245e;">同名推學資料夾對照與收整（共 ' + report.folders.length + ' 個）</div>' +
+          fCards +
+        '</div>';
+    }
 
     const rows = report.checks.map(function (c) {
       const badge = c.level === "error" ? "異常" : (c.level === "warn" ? "提醒" : "正常");
@@ -14089,6 +14569,8 @@
 
     el.innerHTML =
       '<div style="font-weight:800; color:' + headColor + '; margin-bottom:6px;">' + escapeHtml(headText) + '（掃描於 ' + escapeHtml(formatTaipeiTime(report.checkedAt)) + '）</div>' +
+      cleanupBannerHtml +
+      dupFoldersHtml +
       '<div style="display:flex; flex-direction:column; gap:6px;">' + rows + '</div>';
   }
 
