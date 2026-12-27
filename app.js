@@ -2115,8 +2115,9 @@
   function syncActiveChapterReadingState(bookId, chIdx) {
     if (!bookId || chIdx < 0) return;
     try {
-      const rs = loadReadingState() || { updatedAt: Date.now(), activeBookId: bookId, activeChapterIdx: Number(chIdx), chapters: {} };
-      if (rs.activeBookId !== bookId || Number(rs.activeChapterIdx) !== Number(chIdx)) {
+      const existing = loadReadingState();
+      const rs = existing || { updatedAt: Date.now(), activeBookId: "", activeChapterIdx: -1, chapters: {} };
+      if (!existing || rs.activeBookId !== bookId || Number(rs.activeChapterIdx) !== Number(chIdx)) {
         rs.updatedAt = Date.now();
         rs.activeBookId = bookId;
         rs.activeChapterIdx = Number(chIdx);
@@ -5951,6 +5952,10 @@
       dragCard = null;
     }
 
+    document.addEventListener("pointerdown", function () {
+      suppressClickUntil = 0;
+    }, true);
+
     document.addEventListener("click", function (ev) {
       if (suppressClickUntil && Date.now() < suppressClickUntil) {
         ev.stopImmediatePropagation();
@@ -7102,6 +7107,7 @@
           ? firstCh.index
           : 0;
       state.activeTab = "recommend";
+      syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
       persistIndexOnly();
       if (typeof closeModal === "function") closeModal("library-modal");
       if (typeof updateHeader === "function") updateHeader();
@@ -7789,10 +7795,12 @@
 
     if (img) {
       img.src = imgUrl;
+      img.draggable = false;
       img.style.width = "100%";
       img.style.transition = "none";
       img.style.transform = "translate3d(0px, 0px, 0) scale(1)";
       img.style.opacity = "1";
+      img.style.cursor = "";
     }
 
     if (stage) {
@@ -7996,8 +8004,57 @@
             clampPan();
           }
           stage._lb.scale = newScale;
+          img.style.cursor = stage._lb.scale > 1.02 ? "grab" : "";
           applyImgTransform(false);
         }, { passive: false });
+
+        let mousePanning = false;
+        let mouseMoved = false;
+        let mouseDownX = 0;
+        let mouseDownY = 0;
+        let mouseStartTx = 0;
+        let mouseStartTy = 0;
+        let suppressStageClick = false;
+
+        img.addEventListener("dragstart", function (e) {
+          e.preventDefault();
+        });
+
+        stage.addEventListener("mousedown", function (e) {
+          suppressStageClick = false;
+          if (e.button !== 0) return;
+          if (Date.now() - lastTouchEndTime < 450) return;
+          if (stage._lb.scale <= 1.02) return;
+          if (e.target !== img && e.target !== stage) return;
+          e.preventDefault();
+          mousePanning = true;
+          mouseMoved = false;
+          mouseDownX = e.clientX;
+          mouseDownY = e.clientY;
+          mouseStartTx = stage._lb.tx;
+          mouseStartTy = stage._lb.ty;
+          img.style.cursor = "grabbing";
+        });
+
+        window.addEventListener("mousemove", function (e) {
+          if (!mousePanning) return;
+          const dx = e.clientX - mouseDownX;
+          const dy = e.clientY - mouseDownY;
+          if (Math.hypot(dx, dy) > 4) mouseMoved = true;
+          stage._lb.tx = mouseStartTx + dx;
+          stage._lb.ty = mouseStartTy + dy;
+          clampPan();
+          applyImgTransform(false);
+        });
+
+        function endMousePan() {
+          if (!mousePanning) return;
+          mousePanning = false;
+          img.style.cursor = stage._lb.scale > 1.02 ? "grab" : "";
+          if (mouseMoved) suppressStageClick = true;
+        }
+        window.addEventListener("mouseup", endMousePan);
+        window.addEventListener("blur", endMousePan);
 
         img.addEventListener("dblclick", function (e) {
           e.preventDefault();
@@ -8005,6 +8062,10 @@
         });
 
         stage.addEventListener("click", function (e) {
+          if (suppressStageClick) {
+            suppressStageClick = false;
+            return;
+          }
           if (Date.now() - lastTouchEndTime < 450) return;
           if (e.target === stage) {
             closeModal("lightbox-modal");
@@ -12064,6 +12125,8 @@
     } else if (action === "lib-open") {
       state.currentBookId = ds.bookId;
       selectDefaultChapterForCurrentBook();
+      syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
+      persistIndexOnly();
       await loadBookChapters(getCurrentBook());
       closeModal("library-modal");
       renderChapterBar();
@@ -13120,6 +13183,8 @@
       state.currentBookId = bookId;
       selectDefaultChapterForCurrentBook();
       state.activeTab = "recommend";
+      syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
+      persistIndexOnly();
       if (typeof syncTabActiveUI === "function") syncTabActiveUI();
       const b = getCurrentBook();
       if (b) {
@@ -14108,6 +14173,10 @@
         try { captureEl.setPointerCapture(pointerId); } catch (_) {}
       }
     }
+
+    list.addEventListener("pointerdown", function () {
+      suppressQueueClickUntil = 0;
+    }, true);
 
     list.addEventListener("click", function (ev) {
       if (suppressQueueClickUntil && Date.now() < suppressQueueClickUntil) {
