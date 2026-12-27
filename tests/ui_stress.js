@@ -366,7 +366,13 @@ async function runSuite() {
 
       const mPage = await mCtx.newPage();
       mPage.on("pageerror", (err) => mErrors.push(err.message || String(err)));
-      mPage.on("dialog", (dlg) => { dlg.accept().catch(() => {}); });
+      let mDlgAction = "accept";
+      const mDlgMsgs = [];
+      mPage.on("dialog", (dlg) => {
+        mDlgMsgs.push(dlg.message());
+        if (mDlgAction === "dismiss") dlg.dismiss().catch(() => {});
+        else dlg.accept().catch(() => {});
+      });
 
       try {
         // 經靜態檔乾淨寫入 2 本已生成教材與 1 個自訂資料夾（避免 beforeunload 競爭）
@@ -791,6 +797,196 @@ async function runSuite() {
           await mPage.waitForTimeout(150);
           assert.strictEqual(mErrors.length, 0, "連續操作期間觸發未捕捉 JS 錯誤: " + mErrors.join(" | "));
         });
+
+        await check("U8 上傳同檔覆蓋取消/確認防呆與跳號教材進度彈窗跳章持久化", async () => {
+          // 1. 同檔 PDF 重複上傳：驗證重複警告、無裝飾 Emoji、取消另存（+1本）與確認覆蓋（總數不增）
+          await mPage.locator('.nav-item[data-action="open-library"]').click();
+          await mPage.waitForSelector("#library-modal:not(.hidden)", { timeout: 5000 });
+          await mPage.locator('#lib-folder-bar .folder-pill[data-fid="all"]').click();
+          const booksBefore = await mPage.locator("#library-list .book-card").count();
+          assert(booksBefore >= 4, "U7 完成後書庫應至少有 4 本教材，實際: " + booksBefore);
+
+          const dupPdfFile = {
+            name: "oral_path_beta.pdf",
+            mimeType: "application/pdf",
+            buffer: Buffer.from("%PDF-1.4\n%TITLE:OralPathBeta\n%%EOF")
+          };
+
+          // 1A) 第一次重複上傳 -> 取消覆蓋（另存為新教材）
+          await mPage.locator('#library-modal button[data-action="open-upload"]').click();
+          await mPage.waitForSelector("#upload-modal:not(.hidden)", { timeout: 5000 });
+          const [fcDup1] = await Promise.all([
+            mPage.waitForEvent("filechooser"),
+            mPage.locator("#upload-dropzone").click(),
+          ]);
+          await fcDup1.setFiles([dupPdfFile]);
+          await mPage.waitForFunction(() => document.querySelectorAll("#upload-staged-area .step-card").length === 1, { timeout: 10000 });
+
+          const dupCardText1 = (await mPage.locator('#upload-staged-area .step-card[data-staged-card="0"]').textContent()) || "";
+          assert(dupCardText1.includes("書庫已存在相同內容的教材"), "重複內容 PDF 未顯示重複警告: " + dupCardText1);
+          assert(!dupCardText1.includes("🖼️"), "暫存上傳卡片不應殘留裝飾性 Emoji: " + dupCardText1);
+
+          mDlgMsgs.length = 0;
+          mDlgAction = "dismiss";
+          await mPage.locator('#upload-modal button[data-action="upload-commit-save"]').click();
+          await mPage.waitForSelector("#upload-modal", { state: "hidden", timeout: 8000 });
+          assert(mDlgMsgs.some((m) => m.includes("要覆蓋它嗎")), "重複上傳儲存時未彈出覆蓋確認窗: " + JSON.stringify(mDlgMsgs));
+
+          const booksAfterSaveAs = await mPage.locator("#library-list .book-card").count();
+          assert.strictEqual(booksAfterSaveAs, booksBefore + 1, "取消覆蓋應另存為新教材（總數 +1），實際: " + booksAfterSaveAs);
+
+          // 1B) 第二次重複上傳 -> 指定切 2 章並確認覆蓋（書本總數不變）
+          await mPage.locator('#library-modal button[data-action="open-upload"]').click();
+          await mPage.waitForSelector("#upload-modal:not(.hidden)", { timeout: 5000 });
+          const staleCardsCount = await mPage.locator("#upload-staged-area .step-card").count();
+          assert.strictEqual(staleCardsCount, 0, "重新開啟上傳視窗不應殘留前次暫存卡片，實際: " + staleCardsCount);
+          const [fcDup2] = await Promise.all([
+            mPage.waitForEvent("filechooser"),
+            mPage.locator("#upload-dropzone").click(),
+          ]);
+          await fcDup2.setFiles([dupPdfFile]);
+          await mPage.waitForFunction(() => document.querySelectorAll("#upload-staged-area .step-card").length === 1, { timeout: 10000 });
+
+          const chCountInput2 = mPage.locator('#upload-staged-area input[data-action="change-staged-chapter-count"][data-sidx="0"]');
+          await chCountInput2.waitFor({ state: "visible", timeout: 4000 });
+          await chCountInput2.fill("2");
+          await chCountInput2.dispatchEvent("change");
+          await mPage.waitForFunction(() => {
+            const card = document.querySelector('#upload-staged-area .step-card[data-staged-card="0"]');
+            return card && card.querySelectorAll(".ch-preview-item").length === 2;
+          }, { timeout: 4000 });
+
+          mDlgMsgs.length = 0;
+          mDlgAction = "accept";
+          await mPage.locator('#upload-modal button[data-action="upload-commit-save"]').click();
+          await mPage.waitForSelector("#upload-modal", { state: "hidden", timeout: 8000 });
+          assert(mDlgMsgs.some((m) => m.includes("要覆蓋它嗎")), "確認覆蓋前須彈出確認窗: " + JSON.stringify(mDlgMsgs));
+
+          const booksAfterOverwrite = await mPage.locator("#library-list .book-card").count();
+          assert.strictEqual(booksAfterOverwrite, booksAfterSaveAs, "確認覆蓋不應新增額外教材，實際: " + booksAfterOverwrite);
+
+          // 2. 非連續跳號教材（index 2 / 5）：驗證進度彈窗顯示、跳章切換與冷重整持久化
+          await mPage.goto(url + "/manifest.json", { waitUntil: "domcontentloaded" });
+          await mPage.evaluate(async () => {
+            const gapBook = {
+              id: "book_u8_gap",
+              title: "跳號進度專書",
+              folderId: "",
+              imageMode: "none",
+              contentHash: "hash_u8_gap_only",
+              chapterCount: 2,
+              updatedAt: Date.now(),
+              createdAt: Date.now(),
+              chapters: [
+                { index: 2, title: "第三單元 跳號前章", startPage: 1, endPage: 2, status: "ready", postCount: 1, charCount: 400 },
+                { index: 5, title: "第六單元 跳號末章", startPage: 3, endPage: 4, status: "ready", postCount: 1, charCount: 400 },
+              ],
+            };
+            const postGap2 = {
+              id: "p_gap_2",
+              _bookId: "book_u8_gap",
+              _chIdx: 2,
+              author: "進度講師",
+              handle: "@gap2",
+              avatar: "📘",
+              chapter: "第三單元 跳號前章",
+              text: "這是跳號教材中真實編號為 index 2 的前章內容。",
+              quizzes: [],
+            };
+            const postGap5 = {
+              id: "p_gap_5",
+              _bookId: "book_u8_gap",
+              _chIdx: 5,
+              author: "進度講師",
+              handle: "@gap5",
+              avatar: "📗",
+              chapter: "第六單元 跳號末章",
+              text: "這是跳號教材中真實編號為 index 5 的末章內容。",
+              quizzes: [],
+            };
+
+            const db = await new Promise((res, rej) => {
+              const req = indexedDB.open("XStudyPersistentDB_v6", 6);
+              req.onupgradeneeded = () => {
+                if (!req.result.objectStoreNames.contains("kv")) req.result.createObjectStore("kv");
+                if (!req.result.objectStoreNames.contains("chapters")) req.result.createObjectStore("chapters");
+              };
+              req.onsuccess = () => res(req.result);
+              req.onerror = () => rej(req.error);
+            });
+            await new Promise((res, rej) => {
+              const tx = db.transaction(["kv", "chapters"], "readwrite");
+              tx.objectStore("kv").put([gapBook], "books_v3");
+              tx.objectStore("kv").put({
+                books: [gapBook],
+                folders: [],
+                currentBookId: "book_u8_gap",
+                selectedChapterIdx: 5,
+                bookmarks: {},
+                quizResults: {},
+              }, "profile_v3");
+              tx.objectStore("chapters").put({ bookId: "book_u8_gap", index: 2, rawText: "跳號前章原文".repeat(20), posts: [postGap2], pageImages: {} }, "book_u8_gap__2");
+              tx.objectStore("chapters").put({ bookId: "book_u8_gap", index: 5, rawText: "跳號末章原文".repeat(20), posts: [postGap5], pageImages: {} }, "book_u8_gap__5");
+              tx.oncomplete = () => res();
+              tx.onerror = () => rej(tx.error);
+            });
+            db.close();
+            Object.keys(localStorage).forEach((k) => {
+              if (k.includes("reading_state")) localStorage.removeItem(k);
+            });
+            localStorage.removeItem("xstudy_gen_queue_v1");
+          });
+
+          await mPage.goto(url + "/", { waitUntil: "domcontentloaded" });
+          await mPage.waitForSelector('article.tweet-card[data-post-id="p_gap_5"]', { timeout: 8000 });
+
+          // 點擊推文卡章節標籤開啟進度彈窗，驗證跳號末章顯示為 2 / 2 與 100%（不爆框成 300%）
+          await mPage.locator('article.tweet-card[data-post-id="p_gap_5"] [data-action="open-progress-modal"]').click();
+          await mPage.waitForSelector("#progress-modal:not(.hidden)", { timeout: 5000 });
+          const pmInfo1 = await mPage.evaluate(() => {
+            const body = document.getElementById("progress-modal-body");
+            const txt = body ? body.textContent || "" : "";
+            const html = body ? body.innerHTML || "" : "";
+            const activeItem = body ? body.querySelector('.progress-item.active-progress') : null;
+            return {
+              txt,
+              html,
+              activeCh: activeItem ? activeItem.getAttribute("data-ch") : null,
+              activeBook: activeItem ? activeItem.getAttribute("data-book-id") : null,
+            };
+          });
+          assert(pmInfo1.txt.includes("第 2 / 2 章"), "跳號末章進度文字應為第 2 / 2 章: " + pmInfo1.txt);
+          assert(pmInfo1.html.includes("width:100%"), "跳號末章進度條應封頂 100% 而非 300%");
+          assert.strictEqual(pmInfo1.activeBook, "book_u8_gap", "進度彈窗項目須帶正確 data-book-id");
+          assert.strictEqual(pmInfo1.activeCh, "5", "目前章節應標記為跳號 index 5");
+
+          // 點擊跳號前章（data-ch="2"）跳轉，驗證彈窗關閉並切出 p_gap_2
+          await mPage.locator('#progress-modal-body .progress-item[data-action="jump-progress-chapter"][data-book-id="book_u8_gap"][data-ch="2"]').click();
+          await mPage.waitForSelector("#progress-modal", { state: "hidden", timeout: 4000 });
+          await mPage.waitForSelector('article.tweet-card[data-post-id="p_gap_2"]', { timeout: 6000 });
+
+          // 再次打開進度彈窗驗證更新為 1 / 2 與 50%，接著關閉
+          await mPage.locator('article.tweet-card[data-post-id="p_gap_2"] [data-action="open-progress-modal"]').click();
+          await mPage.waitForSelector("#progress-modal:not(.hidden)", { timeout: 4000 });
+          const pmInfo2 = await mPage.evaluate(() => {
+            const body = document.getElementById("progress-modal-body");
+            return {
+              txt: body ? body.textContent || "" : "",
+              html: body ? body.innerHTML || "" : "",
+            };
+          });
+          assert(pmInfo2.txt.includes("第 1 / 2 章"), "跳轉前章後進度文字應為第 1 / 2 章: " + pmInfo2.txt);
+          assert(pmInfo2.html.includes("width:50%"), "跳轉前章後進度條應為 50%");
+          await mPage.locator('#progress-modal button[data-action="close-modal"]').click();
+          await mPage.waitForSelector("#progress-modal", { state: "hidden", timeout: 4000 });
+
+          // 冷重整驗證進度彈窗跳章已同步持久化至跳號 index 2
+          await mPage.waitForTimeout(300);
+          await mPage.reload({ waitUntil: "domcontentloaded" });
+          await mPage.waitForSelector('article.tweet-card[data-post-id="p_gap_2"]', { timeout: 8000 });
+          assert.strictEqual(mErrors.length, 0, "U8 執行期間觸發未捕捉 JS 錯誤: " + mErrors.join(" | "));
+        });
+
       } finally {
         releaseMainAi();
         await mCtx.close();
