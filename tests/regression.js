@@ -104,7 +104,7 @@ function createEnv() {
     removeEventListener() {},
     history: { replaceState() {}, pushState() {} },
     navigator: { onLine: true, userAgent: "node-regression", serviceWorker: { register: () => Promise.resolve() } },
-    location: { href: "https://example.test/", origin: "https://example.test", search: "", hash: "" },
+    location: { href: "https://example.test/", origin: "https://example.test", search: "", hash: "", reload() {} },
     localStorage: {
       get length() { return lsMap.size; },
       key(i) { return Array.from(lsMap.keys())[i] || null; },
@@ -125,7 +125,8 @@ function createEnv() {
                     put(v, k) { idbMap.set(k, JSON.parse(JSON.stringify(v))); const r = {}; setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r; },
                     get(k) { const r = { result: idbMap.has(k) ? JSON.parse(JSON.stringify(idbMap.get(k))) : null }; setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r; },
                     delete(k) { idbMap.delete(k); deletedChapters.push(k); const r = {}; setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r; },
-                    getAllKeys() { const r = { result: Array.from(idbMap.keys()) }; setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r; }
+                    getAllKeys() { const r = { result: Array.from(idbMap.keys()) }; setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r; },
+                    clear() { idbMap.clear(); const r = {}; setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r; }
                   };
                 }
               };
@@ -175,7 +176,7 @@ function createEnv() {
       DriveSync, PersistentDB, persistIndexOnly, findChapterByIdx,
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
-      deleteBookCompletely, loadReadingState, saveReadingState,
+      deleteBookCompletely, deleteFolderById, confirmResetAll, renderGenQueuePanel, loadReadingState, saveReadingState,
       applyRestoredPayload, detectSyncRegression, saveTimeMachineSnapshot,
       loadTimeMachineSnapshots, restoreTimeMachineSnapshot, renderTimeMachineUI,
       buildSettingsIndex, getSyncAppVerNum, updateHeader, renderFeed, renderLibraryView, checkForAppUpdate, showAppUpdateBanner, dismissAppUpdateBanner, applyAppUpdate, estimateChapterMs, estimateWaitForTarget, buildDriveReadmeText, syncDriveReadmeFile, runDriveFolderHealthCheck, runDriveQuickCleanup, switchActiveDriveFolder, trashDuplicateDriveFolder, mergeAndTrashDuplicateDriveFolder, pickBestDuplicateFile, get activeGenStartedAt() { return activeGenStartedAt; }, set activeGenStartedAt(v) { activeGenStartedAt = v; }, get activeGenFirstPostEmitted() { return activeGenFirstPostEmitted; }, set activeGenFirstPostEmitted(v) { activeGenFirstPostEmitted = v; },
@@ -1379,6 +1380,76 @@ function createEnv() {
     const htmlActions = [...new Set([...htmlSrc.matchAll(/data-action="([^"]+)"/g)].map((m) => m[1]))];
     const orphanActions = htmlActions.filter((a) => !appSrc.includes('"' + a + '"') && !appSrc.includes("'" + a + "'"));
     assert.deepStrictEqual(orphanActions, [], "index.html 出現未在 app.js 處理的孤兒 data-action");
+  });
+
+  await runTest("E20. v156 批次3通則：confirmResetAll清IDB與重置鎖、deleteFolderById雙軌正規化、renderGenQueuePanel線性與50筆上限", async () => {
+    const { api, sandbox, getEl, setConfirmResult } = createEnv();
+
+    // 1) deleteFolderById 雙軌入口皆將未分類正規化為 "" 並重置 libFolderFilter
+    api.state.folders = [
+      { id: "f_bio", name: "生化", icon: "🧬" },
+      { id: "f_ana", name: "解剖", icon: "🦴" },
+    ];
+    api.state.books = [
+      { id: "b1", title: "酵素學", folderId: "f_bio", updatedAt: 1, chapters: [] },
+      { id: "b2", title: "頭頸解剖", folderId: "f_ana", updatedAt: 1, chapters: [] },
+    ];
+    api.state.libFolderFilter = "f_bio";
+    setConfirmResult(true);
+    await api.handleAction("delete-folder", { dataset: { fid: "f_bio", fname: "生化" } });
+    assert.strictEqual(api.state.books[0].folderId, "", "delete-folder 刪除後教材 folderId 須正規化為空字串");
+    assert.strictEqual(api.state.libFolderFilter, "all", "刪除目前篩選中的資料夾後須切回 all");
+
+    api.state.libFolderFilter = "f_ana";
+    await api.handleAction("confirm-delete-folder", { dataset: {} });
+    assert.strictEqual(api.state.books[1].folderId, "", "confirm-delete-folder 刪除後教材 folderId 須正規化為空字串");
+    assert.strictEqual(api.state.folders.length, 0, "兩個資料夾皆應已移除");
+
+    // 2) renderGenQueuePanel：65 筆佇列預設 50 筆上限、非連續章節索引正確對應標題、展開/收合切換正常
+    const chapters65 = [];
+    const queue65 = [];
+    for (let i = 0; i < 65; i++) {
+      const realIdx = i * 2 + 10; // 刻意使用非連續章節索引，驗證 findChapterByIdx
+      chapters65.push({ index: realIdx, title: "自訂單元_" + realIdx, postCount: 0, status: "pending" });
+      queue65.push({ bookId: "b_long", chapterIdx: realIdx });
+    }
+    api.state.books = [{ id: "b_long", title: "長佇列壓力教材", folderId: "", chapters: chapters65 }];
+    api.activeGenTask = null;
+    api.genQueue = queue65;
+    api.renderGenQueuePanel();
+    const panelHtml50 = getEl("gen-panel-queue").innerHTML;
+    const rows50 = (panelHtml50.match(/class="gen-queue-row"/g) || []).length;
+    assert.strictEqual(rows50, 50, "主佇列面板 65 筆預設應只渲染 50 筆，實際為 " + rows50);
+    assert(panelHtml50.includes("自訂單元_10"), "非連續章節索引須透過 findChapterByIdx 顯示正確標題");
+    assert(panelHtml50.includes("展開其餘 15 筆"), "須顯示剩餘 15 筆展開按鈕");
+    assert(panelHtml50.includes("(65 章待生)"), "書本群組標題須顯示總計 65 章待生");
+
+    await api.handleAction("gen-panel-show-all", { dataset: {} });
+    const panelHtml65 = getEl("gen-panel-queue").innerHTML;
+    const rows65 = (panelHtml65.match(/class="gen-queue-row"/g) || []).length;
+    assert.strictEqual(rows65, 65, "展開全部後主佇列面板應渲染 65 筆，實際為 " + rows65);
+    assert(panelHtml65.includes("收合至前 50 筆預覽"), "展開後須出現收合按鈕");
+
+    await api.handleAction("gen-panel-collapse-list", { dataset: {} });
+    const rowsBack = (getEl("gen-panel-queue").innerHTML.match(/class="gen-queue-row"/g) || []).length;
+    assert.strictEqual(rowsBack, 50, "收合後須回到 50 筆，實際為 " + rowsBack);
+
+    // 3) confirmResetAll：清空 localStorage 與 IndexedDB 並立起 __xstudyResetting 防重整瞬間寫回
+    sandbox.localStorage.setItem("xstudy_test_key", "1");
+    await api.PersistentDB.setKV("books_v3", [{ id: "b_old" }]);
+    await api.PersistentDB.setChapter("b_old__0", { rawText: "hello", posts: [] });
+    await api.confirmResetAll();
+    assert.strictEqual(sandbox.__xstudyResetting, true, "confirmResetAll 須立起 __xstudyResetting 鎖阻斷 flushOnLeave");
+    assert.strictEqual(sandbox.localStorage.getItem("xstudy_test_key"), null, "confirmResetAll 須清空 xstudy_ localStorage");
+    assert.strictEqual(await api.PersistentDB.getKV("books_v3"), null, "confirmResetAll 須清空 IndexedDB kv");
+    assert.strictEqual(await api.PersistentDB.getChapter("b_old__0"), null, "confirmResetAll 須清空 IndexedDB chapters");
+
+    // 4) 靜態通則：flushOnLeave 具重置鎖、renderGenQueuePanel 不含迴圈內 state.books.find
+    assert(appSrc.includes("if (window.__xstudyResetting) return;"), "flushOnLeave 須檢查 __xstudyResetting");
+    const gpStart = appSrc.indexOf("function renderGenQueuePanel()");
+    const gpNext = appSrc.slice(gpStart + 35).match(/\n  (?:async )?function /);
+    const gpBody = appSrc.slice(gpStart, gpNext ? gpStart + 35 + gpNext.index : appSrc.length);
+    assert(!gpBody.includes("state.books.find("), "renderGenQueuePanel 不得在渲染內使用 state.books.find");
   });
 
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);
