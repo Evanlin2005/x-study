@@ -30,6 +30,9 @@ function createEnv() {
   const lsMap = new Map();
   const idbMap = new Map();
   const deletedChapters = [];
+  const winListeners = {};
+  const activeTimeouts = new Set();
+  const activeIntervals = new Set();
   let confirmCalls = 0;
   let confirmResult = true;
   let mockFetch = null;
@@ -88,11 +91,28 @@ function createEnv() {
     return domMap.get(id);
   };
 
+  const trackedSetTimeout = (fn, ms, ...args) => {
+    const id = setTimeout(() => {
+      activeTimeouts.delete(id);
+      if (typeof fn === "function") fn(...args);
+    }, ms);
+    activeTimeouts.add(id);
+    return id;
+  };
+  const trackedClearTimeout = (id) => { activeTimeouts.delete(id); clearTimeout(id); };
+  const trackedSetInterval = (fn, ms, ...args) => {
+    const id = setInterval(fn, ms, ...args);
+    if (id && typeof id.unref === "function") id.unref();
+    activeIntervals.add(id);
+    return id;
+  };
+  const trackedClearInterval = (id) => { activeIntervals.delete(id); clearInterval(id); };
+
   const sandbox = {
-    console, setTimeout, clearTimeout, setInterval, clearInterval, AbortController,
+    console, setTimeout: trackedSetTimeout, clearTimeout: trackedClearTimeout, setInterval: trackedSetInterval, clearInterval: trackedClearInterval, AbortController,
     Date, Math, JSON, Map, Set, Array, Object, Promise, Error, Number, String, Boolean, RegExp,
     parseInt, parseFloat, isNaN, encodeURIComponent, decodeURIComponent,
-    requestAnimationFrame: (cb) => setTimeout(cb, 0),
+    requestAnimationFrame: (cb) => trackedSetTimeout(cb, 0),
     confirm: () => { confirmCalls++; return confirmResult; },
     alert: () => {},
     scrollTo: () => {},
@@ -100,8 +120,8 @@ function createEnv() {
     innerWidth: 400,
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     getComputedStyle: () => ({ zoom: "1" }),
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(ev, fn) { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+    removeEventListener(ev, fn) { if (winListeners[ev]) winListeners[ev] = winListeners[ev].filter((f) => f !== fn); },
     history: { replaceState() {}, pushState() {} },
     navigator: { onLine: true, userAgent: "node-regression", serviceWorker: { register: () => Promise.resolve() } },
     location: { href: "https://example.test/", origin: "https://example.test", search: "", hash: "", reload() {} },
@@ -173,7 +193,7 @@ function createEnv() {
       set genFailedTasks(v) { genFailedTasks = v; },
       get genErrorLogs() { return genErrorLogs; },
       chapterCache, classifyGenError, runWithBusyButton, handleDrivePush, splitPagesIntoExactChapters, moveBookToFolder, handleDrivePull,
-      DriveSync, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, removeSelectedQueueItems, renderGenRecoveryCard, syncHeaderChapterUI, buildRoundDividerHTML, get queueSelectedKeys() { return queueSelectedKeys; }, get stagedUploads() { return stagedUploads; }, set stagedUploads(v) { stagedUploads = v; }, openProgressModal, renderStagedUploads, commitStagedUploads,
+      DriveSync, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, removeSelectedQueueItems, renderGenRecoveryCard, syncHeaderChapterUI, buildQuickChapterBarHTML, buildRoundDividerHTML, get queueSelectedKeys() { return queueSelectedKeys; }, get stagedUploads() { return stagedUploads; }, set stagedUploads(v) { stagedUploads = v; }, openProgressModal, renderStagedUploads, commitStagedUploads,
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
       deleteBookCompletely, deleteFolderById, confirmResetAll, renderGenQueuePanel, loadReadingState, saveReadingState,
@@ -204,7 +224,17 @@ function createEnv() {
     setConfirmResult: (val) => { confirmResult = !!val; },
     setMockFetch: (fn) => { mockFetch = fn; },
     sandbox,
-    getConfirmCalls: () => confirmCalls
+    getConfirmCalls: () => confirmCalls,
+    triggerWindowEvent: async (ev) => {
+      const fns = (winListeners[ev] || []).slice();
+      for (const fn of fns) { await fn(); }
+    },
+    cleanupTimers: () => {
+      activeTimeouts.forEach((id) => clearTimeout(id));
+      activeTimeouts.clear();
+      activeIntervals.forEach((id) => clearInterval(id));
+      activeIntervals.clear();
+    }
   };
 }
 
@@ -1781,6 +1811,213 @@ function createEnv() {
     assert(sliceAction("reset-ch-rounds").includes("findChapterByIdx("), "reset-ch-rounds 須走 findChapterByIdx");
     assert(sliceAction("ai-ch-title").includes("findChapterByIdx("), "ai-ch-title 須走 findChapterByIdx");
     assert(sliceAction("confirm-rename-ch").includes("findChapterByIdx("), "confirm-rename-ch 須走 findChapterByIdx");
+  });
+
+  await runTest("E23. 10fe37b 防線：跳號開機還原、快速章節列與 renderStagedUploads 重入／清殘留保護", async () => {
+    // 1) buildQuickChapterBarHTML 跳號教材：option value / selected / chapterStats key / next-chapter disabled
+    {
+      const { api, cleanupTimers } = createEnv();
+      try {
+        const gapBook = {
+          id: "book_gap_e23",
+          title: "跳號導覽書",
+          chapters: [
+            { index: 2, title: "跳號第二章", startPage: 1, endPage: 2 },
+            { index: 5, title: "跳號第五章", startPage: 3, endPage: 4 }
+          ]
+        };
+        api.state.books = [gapBook];
+        api.state.currentBookId = gapBook.id;
+        api.state.chapterStats = {
+          "book_gap_e23__5": { rounds: 3 }
+        };
+
+        // 1A) 停在首章 index: 2 -> value="2" selected、第五章顯示已滑3輪、next-chapter 可點
+        api.state.selectedChapterIdx = 2;
+        const htmlAt2 = api.buildQuickChapterBarHTML(gapBook);
+        assert(htmlAt2.includes('<option value="2" selected>'), "停在跳號章 2 時 option value 須為 2 且 selected");
+        assert(htmlAt2.includes('<option value="5">2. 跳號第五章 (已滑3輪)</option>'), "章節統計須以真實 cIdx=5 查 chapterStats");
+        assert(!htmlAt2.includes('<option value="0"') && !htmlAt2.includes('<option value="1"'), "跳號書快速導覽列不得混用陣列位置 0/1");
+        assert(!htmlAt2.includes('data-action="next-chapter" disabled'), "跳號首章(index 2) 仍有下一章(index 5)，不可 disabled");
+
+        // 1B) 停在末章 index: 5 -> value="5" selected、next-chapter 必須 disabled
+        api.state.selectedChapterIdx = 5;
+        const htmlAt5 = api.buildQuickChapterBarHTML(gapBook);
+        assert(htmlAt5.includes('<option value="5" selected>'), "停在跳號末章 5 時 option value 須為 5 且 selected");
+        assert(htmlAt5.includes('data-action="next-chapter" disabled'), "跳號末章(index 5) 無下一章，必須 disabled");
+
+        // 1C) 停在全部章節 -1 -> option value="-1" selected、next-chapter 不可 disabled
+        api.state.selectedChapterIdx = -1;
+        const htmlAtAll = api.buildQuickChapterBarHTML(gapBook);
+        assert(htmlAtAll.includes('<option value="-1" selected>'), "全部章節模式須選中 -1");
+        assert(!htmlAtAll.includes('data-action="next-chapter" disabled'), "全部章節模式且有章節時 next-chapter 不可 disabled");
+      } finally {
+        cleanupTimers();
+      }
+    }
+
+    // 2) renderStagedUploads 重入防護、安全 blur()、迴圈上限與 commitStagedUploads 清空殘留 DOM
+    {
+      const { api, getEl, sandbox, cleanupTimers } = createEnv();
+      try {
+        const area = getEl("upload-staged-area");
+        const btns = getEl("upload-action-btns");
+        let innerWrites = 0;
+        let _areaHtml = "";
+        Object.defineProperty(area, "innerHTML", {
+          configurable: true,
+          get() { return _areaHtml; },
+          set(v) { innerWrites++; _areaHtml = String(v); }
+        });
+
+        api.stagedUploads = [{
+          fileName: "重入測試A",
+          contentHash: "hash_e23_a",
+          imageMode: "none",
+          pageImages: {},
+          pages: [{ pageNum: 1, text: "page 1" }],
+          chapters: [{ index: 0, title: "Ch1", startPage: 1, endPage: 1, rawText: "page 1" }]
+        }];
+
+        // 2A) 模擬 blur() 同步修改資料並重入呼叫 renderStagedUploads()
+        let blurCalls = 0;
+        let writesDuringReentry = -1;
+        const fakeInput = {
+          blur() {
+            blurCalls++;
+            sandbox.document.activeElement = null;
+            api.stagedUploads[0].fileName = "重入更新B";
+            api.renderStagedUploads();
+            writesDuringReentry = innerWrites;
+          }
+        };
+        sandbox.document.activeElement = fakeInput;
+        area.contains = (el) => el === fakeInput;
+
+        api.renderStagedUploads();
+        assert.strictEqual(blurCalls, 1, "area 包含焦點元素時須先執行安全 blur()");
+        assert.strictEqual(writesDuringReentry, 0, "重入呼叫 renderStagedUploads 須排隊不可在 blur 當下搶寫 innerHTML");
+        assert(area.innerHTML.includes("重入更新B"), "排隊補繪後最終 DOM 須呈現更新後的檔名");
+        assert(!area.classList.contains("hidden") && !btns.classList.contains("hidden"), "有暫存檔時暫存區與按鈕列須顯示");
+
+        // 2B) 惡意不失焦持續重入：須受 _rsuLoop < 4 上限安全中止且 finally 釋放鎖
+        let stormCalls = 0;
+        const stormInput = {
+          blur() {
+            stormCalls++;
+            api.renderStagedUploads();
+          }
+        };
+        sandbox.document.activeElement = stormInput;
+        area.contains = (el) => el === stormInput;
+        api.renderStagedUploads();
+        assert(stormCalls > 1 && stormCalls <= 5, "持續重入須由迴圈上限安全終止，實際: " + stormCalls);
+
+        // 驗證鎖已於 finally 釋放：清空 activeElement 後再次呼叫可正常更新
+        sandbox.document.activeElement = null;
+        api.stagedUploads[0].fileName = "解鎖驗證C";
+        api.renderStagedUploads();
+        assert(area.innerHTML.includes("解鎖驗證C"), "迴圈中止後 finally 須釋放重入鎖，後續渲染正常");
+
+        // 2C) 空暫存清單須清空 area.innerHTML 並加上 hidden
+        api.stagedUploads = [];
+        api.renderStagedUploads();
+        assert.strictEqual(area.innerHTML, "", "stagedUploads 為空時須清空 upload-staged-area innerHTML");
+        assert(area.classList.contains("hidden") && btns.classList.contains("hidden"), "stagedUploads 為空時須隱藏暫存區與按鈕列");
+
+        // 2D) commitStagedUploads 完成後須同步呼叫 renderStagedUploads() 清除殘留 DOM
+        api.setMockGenerate(() => new Promise(() => {}));
+        api.stagedUploads = [{
+          fileName: "送出清空驗證",
+          contentHash: "hash_e23_commit",
+          imageMode: "none",
+          pageImages: {},
+          pages: [{ pageNum: 1, text: "commit text" }],
+          chapters: [{ index: 0, title: "新章", startPage: 1, endPage: 1, rawText: "commit text" }]
+        }];
+        api.renderStagedUploads();
+        assert(area.innerHTML.includes("送出清空驗證"), "送出前暫存卡片須存在");
+        await api.commitStagedUploads();
+        assert.strictEqual(api.stagedUploads.length, 0, "commitStagedUploads 完成後 stagedUploads 須清空");
+        assert.strictEqual(area.innerHTML, "", "commitStagedUploads 完成後不得殘留舊卡片 DOM");
+        assert(area.classList.contains("hidden"), "commitStagedUploads 完成後暫存區須隱藏");
+        api.activeGenTask = null;
+        api.genQueue = [];
+      } finally {
+        cleanupTimers();
+      }
+    }
+
+    // 3) 開機還原（動態觸發 DOMContentLoaded）：驗證跳號 profile_v3、readingState 與失效號回退
+    const makeBootGapBook = () => ({
+      id: "book_gap_boot",
+      title: "開機跳號教材",
+      chapters: [
+        { index: 2, title: "Ch2", startPage: 1, endPage: 2 },
+        { index: 5, title: "Ch5", startPage: 3, endPage: 4 }
+      ]
+    });
+
+    // 3A) profile_v3 帶合法跳號 selectedChapterIdx: 5（無 readingState）
+    {
+      const { api, idbMap, triggerWindowEvent, cleanupTimers } = createEnv();
+      try {
+        idbMap.set("profile_v3", {
+          currentBookId: "book_gap_boot",
+          selectedChapterIdx: 5,
+          books: [makeBootGapBook()]
+        });
+        await triggerWindowEvent("DOMContentLoaded");
+        assert.strictEqual(api.state.currentBookId, "book_gap_boot", "3A 開機須還原跳號書 currentBookId");
+        assert.strictEqual(api.state.selectedChapterIdx, 5, "3A 開機須還原 profile_v3 的合法跳號 selectedChapterIdx=5");
+      } finally {
+        cleanupTimers();
+      }
+    }
+
+    // 3B) readingState 帶合法跳號 activeChapterIdx: 5（突破舊版 < chapters.length 誤殺）
+    {
+      const { api, idbMap, triggerWindowEvent, cleanupTimers } = createEnv();
+      try {
+        idbMap.set("profile_v3", {
+          currentBookId: "book_gap_boot",
+          selectedChapterIdx: 2,
+          books: [makeBootGapBook()]
+        });
+        api.saveReadingState({
+          activeBookId: "book_gap_boot",
+          activeChapterIdx: 5,
+          chapters: {}
+        });
+        await triggerWindowEvent("DOMContentLoaded");
+        assert.strictEqual(api.state.currentBookId, "book_gap_boot", "3B 開機須選中 readingState 的跳號書");
+        assert.strictEqual(api.state.selectedChapterIdx, 5, "3B 開機須還原 readingState 的合法跳號 activeChapterIdx=5");
+      } finally {
+        cleanupTimers();
+      }
+    }
+
+    // 3C) profile_v3 與 readingState 皆帶不存在的章節號（99 / 0）-> 須回退至首章真實編號 2
+    {
+      const { api, idbMap, triggerWindowEvent, cleanupTimers } = createEnv();
+      try {
+        idbMap.set("profile_v3", {
+          currentBookId: "book_gap_boot",
+          selectedChapterIdx: 99,
+          books: [makeBootGapBook()]
+        });
+        api.saveReadingState({
+          activeBookId: "book_gap_boot",
+          activeChapterIdx: 0,
+          chapters: {}
+        });
+        await triggerWindowEvent("DOMContentLoaded");
+        assert.strictEqual(api.state.currentBookId, "book_gap_boot", "3C 開機須選中跳號書");
+        assert.strictEqual(api.state.selectedChapterIdx, 2, "3C 失效章節號(99/0) 開機須自動回退至首章真實編號 2");
+      } finally {
+        cleanupTimers();
+      }
+    }
   });
 
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);
