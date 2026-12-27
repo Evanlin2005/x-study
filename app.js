@@ -2339,6 +2339,16 @@
     if (isAborted) {
       return { code: "ABORTED", label: "已手動中止", nextStep: "任務已中止", retryable: false, pauseQueue: false };
     }
+    const errCode = err && err.code;
+    if (errCode === "SKIPPED") {
+      return { code: "SKIPPED", label: "目錄或無需生成章節已略過", nextStep: "", retryable: false, pauseQueue: false, skipped: true };
+    }
+    if (errCode === "MISSING_CHAPTER_DATA") {
+      return { code: "MISSING_CHAPTER_DATA", label: "本章原文尚未同步到本機", nextStep: "已暫停佇列以保護後續章節；請確認網路並完成雲端同步後再點繼續", retryable: false, pauseQueue: true };
+    }
+    if (errCode === "EMPTY_SOURCE") {
+      return { code: "EMPTY_SOURCE", label: "本章無可讀取原文或生成為空", nextStep: "若為掃描圖檔教材，請確認已填入 Gemini API Key 後重試", retryable: false, pauseQueue: false };
+    }
     if (httpStatus === 401 || httpStatus === 403 || msg.includes("api_key_invalid") || msg.includes("401") || msg.includes("403") || msg.includes("無效") || msg.includes("權限不足")) {
       return { code: "AUTH_ERROR", label: "API 金鑰無效或無權限", nextStep: "請至設定頁檢查或重新填入 Gemini API Key，完成後可一鍵續跑", retryable: false, pauseQueue: true };
     }
@@ -3908,18 +3918,14 @@
       updateCloudSettingsUI();
     }
 
-    document.addEventListener("visibilitychange", function() {
-      if (document.visibilityState === "visible") {
-        if (!isGDriveLoggedIn()) {
+    // 前景切換靜默續期統一收束於單一 visibilitychange 監聽器，僅保留具防重入保護的定時續期
+    if (!window._gdriveSilentRenewTimer) {
+      window._gdriveSilentRenewTimer = setInterval(function() {
+        if (!isGDriveLoggedIn() && document.visibilityState === "visible") {
           trySilentGDriveRenew({ notifyOnFail: false });
         }
-      }
-    });
-    setInterval(function() {
-      if (!isGDriveLoggedIn() && document.visibilityState === "visible") {
-        trySilentGDriveRenew({ notifyOnFail: false });
-      }
-    }, 600000);
+      }, 600000);
+    }
   }
 
   // =========================================================================
@@ -8909,10 +8915,10 @@
               break;
             } else {
               const errObj = window._lastGenError || new Error("生成回傳失敗");
-              lastErr = errObj.message || errObj;
+              lastErr = errObj;
               lastStatus = errObj.status || 0;
-              const info = classifyGenError(lastErr, lastStatus);
-              if (info.code === "ABORTED" || myEpoch !== genEpoch || genAbortRequested) {
+              const info = classifyGenError(errObj, lastStatus);
+              if (info.code === "ABORTED" || info.skipped || info.code === "SKIPPED" || myEpoch !== genEpoch || genAbortRequested) {
                 break;
               }
               if (info.pauseQueue) {
@@ -9010,33 +9016,44 @@
           }
         } else {
           const finalErrInfo = classifyGenError(lastErr, lastStatus);
-          if (finalErrInfo.code !== "ABORTED") {
-            recordGenErrorLog(task, book, finalErrInfo, totalRetries, elapsed, String(lastErr || "未知錯誤"));
-            if (!genFailedTasks.some(function (t) { return String(t.bookId) === String(task.bookId) && Number(t.chapterIdx) === Number(task.chapterIdx); })) {
-              genFailedTasks.push(task);
+          if (finalErrInfo.skipped || finalErrInfo.code === "SKIPPED") {
+            if (waitingAutoAppendTarget && String(waitingAutoAppendTarget.bookId) === String(task.bookId) && Number(waitingAutoAppendTarget.chIdx) === Number(task.chapterIdx)) {
+              const skipWait = waitingAutoAppendTarget;
+              waitingAutoAppendTarget = null;
+              if (state.currentBookId === skipWait.bookId && state.activeTab === skipWait.tab && feedRenderSeq === skipWait.renderSeq && typeof handleAutoNextChapter === "function") {
+                handleAutoNextChapter(false);
+              }
             }
-          }
-          if (waitingAutoAppendTarget && String(waitingAutoAppendTarget.bookId) === String(task.bookId) && Number(waitingAutoAppendTarget.chIdx) === Number(task.chapterIdx)) {
-            renderGenRecoveryCard(task.bookId, task.chapterIdx, finalErrInfo);
-          }
-          if (finalErrInfo.pauseQueue) {
-            genQueue.unshift(task);
-            saveGenQueueSnapshot();
-            const pauseMsg = "⚠️ " + finalErrInfo.label + (finalErrInfo.nextStep ? "（" + finalErrInfo.nextStep + "）" : "，生成佇列已暫停");
-            showToast(pauseMsg, function () { openModal("settings-modal"); switchStab("queue"); });
-            if (myEpoch === genEpoch) {
-              activeGenTask = null;
-              activeGenAbortCtrl = null;
-              refreshGenerationUI();
+          } else {
+            const rawErrMsg = (lastErr && lastErr.message) ? lastErr.message : String(lastErr || "未知錯誤");
+            if (finalErrInfo.code !== "ABORTED") {
+              recordGenErrorLog(task, book, finalErrInfo, totalRetries, elapsed, rawErrMsg);
+              if (!genFailedTasks.some(function (t) { return String(t.bookId) === String(task.bookId) && Number(t.chapterIdx) === Number(task.chapterIdx); })) {
+                genFailedTasks.push(task);
+              }
+            }
+            if (waitingAutoAppendTarget && String(waitingAutoAppendTarget.bookId) === String(task.bookId) && Number(waitingAutoAppendTarget.chIdx) === Number(task.chapterIdx)) {
+              renderGenRecoveryCard(task.bookId, task.chapterIdx, finalErrInfo);
+            }
+            if (finalErrInfo.pauseQueue) {
+              genQueue.unshift(task);
               saveGenQueueSnapshot();
+              const pauseMsg = "⚠️ " + finalErrInfo.label + (finalErrInfo.nextStep ? "（" + finalErrInfo.nextStep + "）" : "，生成佇列已暫停");
+              showToast(pauseMsg, function () { openModal("settings-modal"); switchStab("queue"); });
+              if (myEpoch === genEpoch) {
+                activeGenTask = null;
+                activeGenAbortCtrl = null;
+                refreshGenerationUI();
+                saveGenQueueSnapshot();
+              }
+              break;
+            } else if (finalErrInfo.code !== "ABORTED") {
+              const bookName = book ? (book.title || book.id) : task.bookId;
+              const failCh = findChapterByIdx(book, task.chapterIdx);
+              const chTitle = failCh ? (failCh.title || ("第 " + (Number(task.chapterIdx) + 1) + " 章")) : ("第 " + (Number(task.chapterIdx) + 1) + " 章");
+              const failMsg = "⚠️ 「" + bookName + " - " + chTitle + "」失敗：" + finalErrInfo.label + (finalErrInfo.nextStep ? "（" + finalErrInfo.nextStep + "）" : "（點此開啟診斷）");
+              showToast(failMsg, function () { openModal("settings-modal"); switchStab("queue"); });
             }
-            break;
-          } else if (finalErrInfo.code !== "ABORTED") {
-            const bookName = book ? (book.title || book.id) : task.bookId;
-            const failCh = findChapterByIdx(book, task.chapterIdx);
-            const chTitle = failCh ? (failCh.title || ("第 " + (Number(task.chapterIdx) + 1) + " 章")) : ("第 " + (Number(task.chapterIdx) + 1) + " 章");
-            const failMsg = "⚠️ 「" + bookName + " - " + chTitle + "」失敗：" + finalErrInfo.label + (finalErrInfo.nextStep ? "（" + finalErrInfo.nextStep + "）" : "（點此開啟診斷）");
-            showToast(failMsg, function () { openModal("settings-modal"); switchStab("queue"); });
           }
         }
 
@@ -9124,11 +9141,17 @@
     if (Number(chIdx) !== Number(state.selectedChapterIdx)) {
       opts.noRender = true;
     }
-    if (!book) return false;
+    if (!book) {
+      window._lastGenError = { code: "MISSING_CHAPTER_DATA", status: 0, message: "找不到對應教材" };
+      return false;
+    }
     await ensureChapter(book.id, chIdx);
     const k = chKey(book.id, chIdx);
     const data = chapterCache[k];
-    if (!data) return false;
+    if (!data) {
+      window._lastGenError = { code: "MISSING_CHAPTER_DATA", status: 0, message: "本章原文尚未同步到本機" };
+      return false;
+    }
     const ch = (book.chapters || []).find(function (c, idx) {
       const cIdx =
         c.index !== undefined && c.index !== null
@@ -9138,7 +9161,10 @@
             : idx;
       return Number(cIdx) === Number(chIdx);
     });
-    if (!ch) return false;
+    if (!ch) {
+      window._lastGenError = { code: "MISSING_CHAPTER_DATA", status: 0, message: "找不到對應章節索引" };
+      return false;
+    }
     const btn = opts.btn;
     const oldBtnHtml = btn ? btn.innerHTML : "";
     if (btn) {
@@ -9151,6 +9177,8 @@
       if (isTocChapter(ch.title, data.rawText, _hasPageImgs)) {
         ch.status = "skipped";
         ch.postCount = 0;
+        if (typeof persistIndexOnly === "function") persistIndexOnly();
+        window._lastGenError = { code: "SKIPPED", status: 0, message: "目錄頁已自動略過" };
         return false;
       }
       const rawText = stripTocLines(
@@ -9546,8 +9574,11 @@
       if (!posts.length) {
         ch.status = "pending";
         ch.postCount = 0;
+        if (!window._lastGenError) {
+          window._lastGenError = { code: "EMPTY_SOURCE", status: 0, message: "本章無可讀取的原文文字或生成為空" };
+        }
         if (streamDividerInserted) {
-          const emptyErr = classifyGenError(new Error("本章無可讀取的原文文字或生成為空"), 0);
+          const emptyErr = classifyGenError(window._lastGenError, (window._lastGenError && window._lastGenError.status) || 0);
           renderGenRecoveryCard(book.id, chIdx, emptyErr);
         }
         if (!opts.silent)
@@ -9557,6 +9588,9 @@
         return false;
       }
       if ((opts && opts.signal && opts.signal.aborted) || (opts && opts.epoch !== undefined && opts.epoch !== genEpoch) || (book.chapters || []).indexOf(ch) === -1) {
+        if (!window._lastGenError) {
+          window._lastGenError = { code: "ABORTED", name: "AbortError", status: 0, message: "已中止生成" };
+        }
         return false;
       }
       data.posts = sanitizePosts(posts);
@@ -12884,7 +12918,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v152";
+     var APP_VER = "v153";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
@@ -14736,7 +14770,7 @@
 
   function getSyncAppVerNum() {
     if (typeof window !== "undefined" && window.__XSTUDY_VER_NUM__) return Number(window.__XSTUDY_VER_NUM__) || 151;
-    return 152;
+    return 153;
   }
 
   function detectSyncRegression(remoteIdx) {

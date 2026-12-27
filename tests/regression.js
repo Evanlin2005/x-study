@@ -170,6 +170,8 @@ function createEnv() {
       get chapterCache() { return chapterCache; },
       get genFailedTasks() { return genFailedTasks; },
       set genFailedTasks(v) { genFailedTasks = v; },
+      get genErrorLogs() { return genErrorLogs; },
+      chapterCache, classifyGenError,
       DriveSync, PersistentDB, persistIndexOnly, findChapterByIdx,
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
@@ -1118,6 +1120,63 @@ function createEnv() {
         }
       });
     });
+  });
+
+  await runTest("E13. 見微知著通則：app.js 全檔僅允許單一 visibilitychange 監聽器且定時續期具防重入保護", async () => {
+    const appSrc = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+    const matches = appSrc.match(/addEventListener\(\s*["']visibilitychange["']/g) || [];
+    assert(matches.length === 1, "app.js 只能有 1 處 visibilitychange 監聽器，實際=" + matches.length);
+    assert(appSrc.includes("window._gdriveSilentRenewTimer"), "定時靜默續期應有防重入守衛 _gdriveSilentRenewTimer");
+  });
+
+  await runTest("E14. 目錄頁自動略過（SKIPPED）不記失敗清單、不留紅錯紀錄，且佇列續跑下一章", async () => {
+    const env = createEnv();
+    const { api } = env;
+    api.state.customApiKey = "";
+    api.state.books = [{
+      id: "b_toc",
+      title: "生化總論",
+      chapters: [
+        { idx: 0, title: "目錄 Table of Contents", postCount: 0, status: "pending" },
+        { idx: 1, title: "第一章 酵素動力學", postCount: 0, status: "pending" }
+      ]
+    }];
+    api.chapterCache["b_toc__0"] = {
+      rawText: "Chapter 1 Introduction .......... 1\nChapter 2 Kinetics .......... 15\nChapter 3 Regulation .......... 32\nChapter 4 Inhibition .......... 48",
+      posts: [],
+      pageImages: {},
+      imageMode: "smart"
+    };
+    api.chapterCache["b_toc__1"] = {
+      rawText: "酵素透過降低反應活化能來加速生化反應速率，米氏常數 Km 代表達到最大反應速率一半時所需的受質濃度，可反映酵素對受質的親和力強弱。\n\n競爭型抑制劑會與受質競爭活化中心，導致表觀 Km 上升而 Vmax 維持不變；非競爭型抑制劑則結合於異位區使 Vmax 下降。",
+      posts: [],
+      pageImages: {},
+      imageMode: "smart"
+    };
+    api.genQueue = [
+      { bookId: "b_toc", chapterIdx: 0 },
+      { bookId: "b_toc", chapterIdx: 1 }
+    ];
+    await api.processGenQueue();
+    assert(api.state.books[0].chapters[0].status === "skipped", "第 0 章目錄應標記為 skipped，實際=" + api.state.books[0].chapters[0].status);
+    assert(api.state.books[0].chapters[1].status === "ready" && api.state.books[0].chapters[1].postCount > 0, "第 1 章應接續成功生成");
+    assert(api.genFailedTasks.length === 0, "目錄略過不應進入失敗清單，實際=" + api.genFailedTasks.length);
+    assert(api.genErrorLogs.length === 0, "目錄略過不應寫入錯誤診斷紀錄，實際=" + api.genErrorLogs.length);
+  });
+
+  await runTest("E15. 章節原文尚未同步（MISSING_CHAPTER_DATA）時立即暫停佇列並退回隊首，防止後續章節空轉燒光", async () => {
+    const env = createEnv();
+    const { api } = env;
+    api.state.books = [{
+      id: "b_missing",
+      title: "缺原文分檔教材",
+      chapters: Array.from({ length: 5 }, (_, i) => ({ idx: i, title: "第 " + (i + 1) + " 章", postCount: 0, status: "pending" }))
+    }];
+    api.genQueue = Array.from({ length: 5 }, (_, i) => ({ bookId: "b_missing", chapterIdx: i }));
+    await api.processGenQueue();
+    assert(api.genQueue.length === 5, "缺原文觸發暫停後應退回隊首並完整保住 5 筆待辦，實際=" + api.genQueue.length);
+    assert(Number(api.genQueue[0].chapterIdx) === 0, "退回隊首的應仍是第 0 章，實際=" + api.genQueue[0].chapterIdx);
+    assert(api.genErrorLogs.length === 1 && api.genErrorLogs[0].errorCode === "MISSING_CHAPTER_DATA", "錯誤分類應為 MISSING_CHAPTER_DATA，實際=" + (api.genErrorLogs[0] && api.genErrorLogs[0].errorCode));
   });
 
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);
