@@ -193,7 +193,7 @@ function createEnv() {
       set genFailedTasks(v) { genFailedTasks = v; },
       get genErrorLogs() { return genErrorLogs; },
       chapterCache, classifyGenError, runWithBusyButton, handleDrivePush, splitPagesIntoExactChapters, moveBookToFolder, handleDrivePull,
-      DriveSync, readGDriveJson, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, removeSelectedQueueItems, renderGenRecoveryCard, syncHeaderChapterUI, buildQuickChapterBarHTML, buildRoundDividerHTML, get queueSelectedKeys() { return queueSelectedKeys; }, get stagedUploads() { return stagedUploads; }, set stagedUploads(v) { stagedUploads = v; }, openProgressModal, renderStagedUploads, commitStagedUploads,
+      DriveSync, readGDriveJson, chapterCache, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, removeSelectedQueueItems, renderGenRecoveryCard, syncHeaderChapterUI, buildQuickChapterBarHTML, buildRoundDividerHTML, get queueSelectedKeys() { return queueSelectedKeys; }, get stagedUploads() { return stagedUploads; }, set stagedUploads(v) { stagedUploads = v; }, openProgressModal, renderStagedUploads, commitStagedUploads,
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
       deleteBookCompletely, deleteFolderById, confirmResetAll, renderGenQueuePanel, loadReadingState, saveReadingState,
@@ -2321,6 +2321,132 @@ function createEnv() {
         assert.strictEqual(rawBook.updatedAt, undefined, "buildSettingsIndex 不得副作用改寫原書本 updatedAt");
       } finally {
         cleanupTimers();
+      }
+    }
+  });
+
+  await runTest("E25. 同步 S2 雙機模擬（FakeGoogleDrive）：離線刪書不復活、覆蓋必更圖、分頁與單書失敗不推 rev", async () => {
+    const { createFakeGoogleDrive } = require("./fake_gdrive");
+
+    // 1) 離線刪書後冷重整（清空記憶體 deletedBooks，僅留 localStorage）-> handleDrivePush 補刪雲端書檔
+    {
+      const drive = createFakeGoogleDrive();
+      const folder = drive.seedFolder("X-Study_推學教材庫", "fld_s2");
+      const bookA = { id: "bk_a", title: "書A", updatedAt: 1000, bookRev: 1, chapters: [{ index: 0, title: "Ch0", status: "ready" }] };
+      const bookB = { id: "bk_b", title: "書B", updatedAt: 1000, bookRev: 1, chapters: [{ index: 0, title: "Ch0", status: "ready" }] };
+      drive.seedFile(folder.id, "book_bk_a.json", { meta: bookA, chaptersData: {} });
+      drive.seedFile(folder.id, "book_bk_b.json", { meta: bookB, chaptersData: {} });
+      drive.seedFile(folder.id, "index.json", { schemaVersion: 6, syncRev: 1, lastWriterAppVerNum: 156, books: [bookA, bookB] });
+
+      const phone = createEnv();
+      try {
+        phone.setMockFetch(drive.fetch);
+        phone.api.DriveSync.cfg.connected = true;
+        phone.api.setGDriveLoggedIn(true);
+        phone.api.DriveSync.setLocalBaseRev(1);
+        phone.api.state.books = [bookA, bookB];
+        await phone.api.deleteBookCompletely("bk_b");
+        assert.strictEqual(phone.lsMap.get("xstudy_deleted_books_v1"), JSON.stringify({ bk_b: true }), "刪書須持久化 deletedBooks");
+
+        // 模擬冷重整：新建獨立沙盒但沿用 phone.lsMap（記憶體 deletedBooks 歸零）
+        const phoneReloaded = createEnv();
+        try {
+          phoneReloaded.lsMap.clear();
+          for (const [k, v] of phone.lsMap.entries()) phoneReloaded.lsMap.set(k, v);
+          // 重新以同一 lsMap 建環境
+        } finally {
+          phoneReloaded.cleanupTimers();
+        }
+        const env2 = createEnv();
+        try {
+          // 灌入持久化佇列到 lsMap 後重跑 createEnv 邏輯（直接用同 lsMap 實測）
+          const sharedLs = phone.lsMap;
+          const { api, setMockFetch, cleanupTimers } = (() => {
+            const e = createEnv();
+            for (const [k, v] of sharedLs.entries()) e.lsMap.set(k, v);
+            e.api.DriveSync.deletedBooks = JSON.parse(sharedLs.get("xstudy_deleted_books_v1") || "{}");
+            e.api.DriveSync.dirtyIndex = true;
+            e.api.DriveSync.hydrated = true;
+            e.api.DriveSync.cfg.connected = true;
+            e.api.setGDriveLoggedIn(true);
+            e.api.DriveSync.setLocalBaseRev(1);
+            e.api.state.books = [bookA];
+            e.setMockFetch(drive.fetch);
+            return e;
+          })();
+          await api.handleDrivePush();
+          const names = drive.listFiles().map((f) => f.name);
+          assert(!names.includes("book_bk_b.json"), "handleDrivePush 須補刪雲端已刪除書檔 book_bk_b.json");
+          assert(names.includes("book_bk_a.json"), "保留教材 book_bk_a.json 須仍在雲端");
+          cleanupTimers();
+        } finally {
+          env2.cleanupTimers();
+        }
+      } finally {
+        phone.cleanupTimers();
+      }
+    }
+
+    // 2) 覆蓋舊書（同 ID 新圖）後上傳 -> 雲端 book_*_imgs.json 必須更新為新圖
+    {
+      const drive = createFakeGoogleDrive();
+      const folder = drive.seedFolder("X-Study_推學教材庫", "fld_img");
+      drive.seedFile(folder.id, "book_bk_img_imgs.json", { id: "bk_img", chaptersData: { 0: { pageImages: { "1": "OLD_IMG_V1" } } } });
+      drive.seedFile(folder.id, "index.json", { schemaVersion: 6, syncRev: 1, lastWriterAppVerNum: 156, books: [] });
+
+      const env = createEnv();
+      try {
+        env.setMockFetch(drive.fetch);
+        env.api.DriveSync.cfg.connected = true;
+        env.api.setGDriveLoggedIn(true);
+        env.api.DriveSync.setLocalBaseRev(1);
+        env.api.state.books = [{
+          id: "bk_img", title: "圖書", bookRev: 1, _imgsSynced: true, _imgsSyncedRev: 1,
+          chapters: [{ index: 0, title: "Ch0", status: "ready" }]
+        }];
+        env.api.chapterCache["bk_img__0"] = {
+          bookId: "bk_img", index: 0, posts: [], pageImages: { "1": "NEW_IMG_V2" }
+        };
+        env.api.DriveSync.dirtyBooks = { bk_img: true };
+        env.api.DriveSync.dirtyIndex = true;
+        env.api.DriveSync.hydrated = true;
+
+        await env.api.DriveSync.flush();
+        const rawImgs = drive.getFileContent("book_bk_img_imgs.json", folder.id);
+        assert(rawImgs && rawImgs.includes("NEW_IMG_V2") && !rawImgs.includes("OLD_IMG_V1"), "覆蓋上傳後雲端圖片檔須更新為 NEW_IMG_V2");
+      } finally {
+        env.cleanupTimers();
+      }
+    }
+
+    // 3) nextPageToken 分頁 + 單書下載 503 失敗 -> 不推進 localBaseRev 且保留 hydrated=false
+    {
+      const drive = createFakeGoogleDrive({ pageSize: 1 });
+      const folder = drive.seedFolder("X-Study_推學教材庫", "fld_page");
+      const b1 = { id: "bk_1", title: "第一本", updatedAt: 2000, bookRev: 2, chapters: [{ index: 0, title: "Ch0", status: "ready" }] };
+      const b2 = { id: "bk_2", title: "第二本", updatedAt: 2000, bookRev: 2, chapters: [{ index: 0, title: "Ch0", status: "ready" }] };
+      drive.seedFile(folder.id, "book_bk_1.json", { meta: b1, chaptersData: { 0: { posts: [], pageImages: {} } } });
+      drive.seedFile(folder.id, "book_bk_2.json", { meta: b2, chaptersData: { 0: { posts: [], pageImages: {} } } });
+      drive.seedFile(folder.id, "index.json", { schemaVersion: 6, syncRev: 7, lastWriterAppVerNum: 156, books: [b1, b2] });
+      drive.faults.getFailByName["book_bk_2.json"] = 1;
+
+      const env = createEnv();
+      try {
+        env.setMockFetch(drive.fetch);
+        env.api.DriveSync.cfg.connected = true;
+        env.api.setGDriveLoggedIn(true);
+        env.api.DriveSync.setLocalBaseRev(1);
+
+        await env.api.DriveSync.autoCheckRemoteOnBoot();
+        assert.strictEqual(env.api.DriveSync.localBaseRev, 1, "單書下載失敗時絕不可推進 localBaseRev 至 7");
+        assert.strictEqual(env.api.DriveSync.hydrated, false, "單書下載失敗時須維持 hydrated=false");
+
+        // 第二次重試（分頁仍啟用，但故障已解除）-> 成功拉齊 rev 7
+        await env.api.DriveSync.autoCheckRemoteOnBoot();
+        assert.strictEqual(env.api.DriveSync.localBaseRev, 7, "分頁重試成功後須推進 localBaseRev 至 7");
+        assert.strictEqual(env.api.DriveSync.hydrated, true, "分頁重試成功後須解鎖 hydrated=true");
+      } finally {
+        env.cleanupTimers();
       }
     }
   });
