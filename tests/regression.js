@@ -8,6 +8,7 @@ const ROOT = path.resolve(__dirname, "..");
 const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
 const htmlSrc = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
 const swSrc = fs.readFileSync(path.join(ROOT, "sw.js"), "utf8");
+const cssSrc = fs.readFileSync(path.join(ROOT, "styles.css"), "utf8");
 const geminiMdSrc = fs.readFileSync(path.join(ROOT, "GEMINI.md"), "utf8");
 
 let passed = 0;
@@ -30,6 +31,7 @@ function createEnv() {
   const deletedChapters = [];
   let confirmCalls = 0;
   let confirmResult = true;
+  let mockFetch = null;
 
   const makeEl = (id) => ({
     id: id || "",
@@ -144,7 +146,7 @@ function createEnv() {
       addEventListener() {},
       removeEventListener() {}
     },
-    fetch: () => Promise.reject(new Error("unexpected fetch"))
+    fetch: (...args) => (mockFetch ? mockFetch(...args) : Promise.reject(new Error("unexpected fetch")))
   };
   sandbox.window = sandbox;
   sandbox.self = sandbox;
@@ -173,7 +175,7 @@ function createEnv() {
       deleteBookCompletely, loadReadingState, saveReadingState,
       applyRestoredPayload, detectSyncRegression, saveTimeMachineSnapshot,
       loadTimeMachineSnapshots, restoreTimeMachineSnapshot, renderTimeMachineUI,
-      buildSettingsIndex, getSyncAppVerNum, updateHeader, renderFeed, renderLibraryView,
+      buildSettingsIndex, getSyncAppVerNum, updateHeader, renderFeed, renderLibraryView, checkForAppUpdate, showAppUpdateBanner, dismissAppUpdateBanner, applyAppUpdate, estimateChapterMs, estimateWaitForTarget, buildDriveReadmeText, syncDriveReadmeFile, runDriveFolderHealthCheck, get activeGenStartedAt() { return activeGenStartedAt; }, set activeGenStartedAt(v) { activeGenStartedAt = v; }, get activeGenFirstPostEmitted() { return activeGenFirstPostEmitted; }, set activeGenFirstPostEmitted(v) { activeGenFirstPostEmitted = v; },
       setGDriveLoggedIn(ok) {
         gdriveAccessToken = ok ? "tok_test" : "";
         gdriveTokenExpiresAt = ok ? Date.now() + 3600000 : 0;
@@ -196,6 +198,8 @@ function createEnv() {
     deletedChapters,
     getEl,
     setConfirmResult: (val) => { confirmResult = !!val; },
+    setMockFetch: (fn) => { mockFetch = fn; },
+    sandbox,
     getConfirmCalls: () => confirmCalls
   };
 }
@@ -504,6 +508,225 @@ function createEnv() {
     assert(geminiMdSrc.includes("tests/regression.js"));
     assert(geminiMdSrc.includes("CONCEPTS.md"));
     assert(fs.existsSync(path.join(ROOT, "CONCEPTS.md")), "須存在 CONCEPTS.md");
+  });
+
+
+  // -------------------- v149 Batch 1: PWA 一鍵更新與介面結構自動守門員 --------------------
+  await runTest("D1. PWA 新版偵測顯示通知條，且背景忙碌時不靜默強制重整", async () => {
+    const env = createEnv();
+    const { api, getEl, sandbox } = env;
+    const banner = getEl("update-banner");
+    const bannerText = getEl("update-banner-text");
+
+    // 遠端版號與本機相同 -> 不顯示
+    env.setMockFetch(async () => ({ ok: true, text: async () => "// sw-v" + api.getSyncAppVerNum() }));
+    const sameRes = await api.checkForAppUpdate({ force: true });
+    assert.strictEqual(sameRes.hasUpdate, false);
+    assert.strictEqual(banner.classList.contains("hidden"), true);
+
+    // 遠端版號較新 -> 顯示通知條
+    const nextVer = api.getSyncAppVerNum() + 1;
+    env.setMockFetch(async () => ({ ok: true, text: async () => "// sw-v" + nextVer + "\n" }));
+    const newRes = await api.checkForAppUpdate({ force: true });
+    assert.strictEqual(newRes.hasUpdate, true);
+    assert.strictEqual(banner.classList.contains("hidden"), false, "偵測到新版須顯示 #update-banner");
+    assert(bannerText.textContent.includes("v" + nextVer), "通知條應顯示新版號");
+
+    // 點「稍後」可收起，同版不重複打擾
+    api.handleAction("dismiss-app-update", { dataset: {} });
+    assert.strictEqual(banner.classList.contains("hidden"), true);
+    await api.checkForAppUpdate({ force: true });
+    assert.strictEqual(banner.classList.contains("hidden"), true, "同版已點稍後不應重複彈出");
+
+    // 背景生成進行中點「立即更新」-> 取消時不可強制重整；確定時才觸發重整
+    let reloadCount = 0;
+    sandbox.__onAppUpdateReload = () => { reloadCount++; };
+    api.activeGenTask = { bookId: "b1", chapterIdx: 0 };
+    env.setConfirmResult(false);
+    const rNo = api.applyAppUpdate();
+    assert.strictEqual(rNo, false);
+    assert.strictEqual(reloadCount, 0, "背景生成中取消確認不可強制重整");
+
+    env.setConfirmResult(true);
+    const rYes = api.applyAppUpdate();
+    assert.strictEqual(rYes, true);
+    assert.strictEqual(reloadCount, 1, "使用者確認後應觸發更新重整");
+  });
+
+  await runTest("D2. 介面結構自動守門員（1A 無紫色系、彈窗防裁切滾動、縮放封頂）", async () => {
+    assert(cssSrc.includes("align-items: flex-start !important;"), "彈窗須維持頂部對齊防裁切");
+    assert(cssSrc.includes("overflow-y: auto !important;"), "彈窗遮罩須維持可捲動");
+    assert(cssSrc.includes("margin: auto !important;"), "彈窗內框須維持 margin: auto");
+    assert(cssSrc.includes("--ui-chrome-zoom"), "須保留工具介面縮放封頂變數");
+    assert(cssSrc.includes(".update-banner {"), "styles.css 須含 #update-banner 樣式");
+    const purpleHexRx = /#(?:7c3aed|8b5cf6|9333ea|a855f7|6d28d9|5b21b6|c084fc|d8b4fe)/i;
+    assert(!purpleHexRx.test(cssSrc), "styles.css 嚴禁紫色系色碼");
+  });
+
+  await runTest("D3. index.html 含 #update-banner 與 SW updatefound 監聽（無強制 controllerchange 重整）", async () => {
+    assert(htmlSrc.includes('id="update-banner"'));
+    assert(htmlSrc.includes('data-action="apply-app-update"'));
+    assert(htmlSrc.includes('addEventListener("updatefound"'));
+    assert(!htmlSrc.includes("controllerchange"), "不得綁定無條件 controllerchange 強制重整");
+  });
+
+  await runTest("D4. GEMINI.md 已收錄全面 Pre-Mortem 與複雜任務強制拆單護欄", async () => {
+    assert(geminiMdSrc.includes("全面事前壓力測試（Pre-Mortem）"));
+    assert(geminiMdSrc.includes("跨超過 2 個模組"));
+  });
+
+
+  // -------------------- v149 Batch 2: 極致高清看圖、10 倍燈箱與 AI 高清讀圖 --------------------
+  await runTest("D5. 匯入存圖 2400px/0.90 含畫布安全上限 & 燈箱雙指與滾輪上限達 10 倍", async () => {
+    assert(appSrc.includes("const targetWidth = 2400;"), "存圖寬度須為 2400px");
+    assert(appSrc.includes('canvas.toDataURL("image/jpeg", 0.9)'), "存圖 JPEG 品質須為 0.9");
+    assert(appSrc.includes("const maxArea = 10000000;"), "須含行動端畫布安全面積上限");
+    assert(appSrc.includes("Math.min(10, startScale * (dist / startDist))"), "雙指縮放上限須達 10 倍");
+    assert(appSrc.includes("Math.min(10, oldScale * factor)"), "滾輪縮放上限須達 10 倍");
+  });
+
+  await runTest("D6. 送給 AI 的圖表解析度提升至 1440–1600px / 0.85（掃描頁 0.88）", async () => {
+    assert(appSrc.includes("const baseMaxW = cnt <= 8 ? 1600 : (cnt <= 16 ? 1500 : 1440);"), "送 AI 寬度須達 1440–1600px");
+    assert(appSrc.includes("const baseQual = 0.85;"), "送 AI 品質須達 0.85");
+    assert(appSrc.includes("isSc ? 0.88 : baseQual"), "掃描頁品質須達 0.88");
+  });
+
+
+  // -------------------- v149 Batch 3: 貼文品質與圖說防胡說護欄 --------------------
+  await runTest("D7. 貼文 Prompt 含原文零遺漏、爛教材補洞與圖說細線誠實不硬猜規則", async () => {
+    assert(appSrc.includes("原文零遺漏"), "Prompt 須含原文零遺漏規則");
+    assert(appSrc.includes("爛教材主動補洞"), "Prompt 須含爛教材主動補洞規則");
+    assert(appSrc.includes("（補充背景）"), "Prompt 須區分原文與補充背景");
+    assert(appSrc.includes("圖說防胡說鐵律"), "Prompt 須含圖說防胡說鐵律");
+    assert(appSrc.includes("圖中細部箭頭／微小標註請點開大圖核對"), "細線不確定時須引導點開大圖核對");
+  });
+
+  await runTest("D8. GEMINI.md 含誠實與透明溝通底線 & CONCEPTS.md 達 14 條心法", async () => {
+    assert(geminiMdSrc.includes("誠實與透明溝通底線"), "GEMINI.md 須含誠實底線");
+    const conceptsSrc = fs.readFileSync(path.join(ROOT, "CONCEPTS.md"), "utf8");
+    assert(conceptsSrc.includes("13. **") && conceptsSrc.includes("14. **"), "CONCEPTS.md 須已收錄第 13、14 條心法");
+  });
+
+
+  // -------------------- v149 Batch 4: ETA 悲觀整章預測、雲端說明檔與 7 項全面健檢 --------------------
+  await runTest("D9. 佇列 ETA 採悲觀預測（1.35x＋圖頁加成）、第 1 篇後不卡死、超時誠實標示", async () => {
+    const { api, getEl } = createEnv();
+    const book = {
+      id: "b_eta", title: "生化",
+      chapters: [
+        { index: 0, title: "Ch1", charCount: 6000, imageCount: 0 },
+        { index: 1, title: "Ch2", charCount: 6000, imageCount: 10 }
+      ]
+    };
+    api.state.books = [book];
+    assert(appSrc.includes("const PESSIMISTIC_ETA_FACTOR = 1.35;"), "須套用 1.35x 悲觀預測係數");
+    const estNoImg = api.estimateChapterMs(book, 0);
+    const estWithImg = api.estimateChapterMs(book, 1);
+    assert(estWithImg > estNoImg, "含頁圖章節的悲觀預估時間須高於純文字章節");
+
+    api.activeGenTask = { bookId: "b_eta", chapterIdx: 0 };
+    api.activeGenStartedAt = Date.now() - 5000;
+    api.activeGenFirstPostEmitted = true;
+    api.genQueue = [{ bookId: "b_eta", chapterIdx: 1 }];
+
+    const wActive = api.estimateWaitForTarget("b_eta", 0);
+    assert(wActive.fullRemainingMs > 0, "第 1 篇出後仍須回傳整章剩餘預估時間");
+    assert.strictEqual(wActive.isOverEstimate, false);
+
+    const wQueued = api.estimateWaitForTarget("b_eta", 1);
+    assert(wQueued.fullRemainingMs > wActive.fullRemainingMs, "排隊中章節須累加前面章節預估時間");
+
+    api.renderSettingsQueueTab();
+    const qHtml = getEl("settings-queue-container").innerHTML;
+    assert(qHtml.includes("整章預計還需"), "設定佇列頁須顯示整章預估剩餘時間");
+    assert(qHtml.includes("後完成"), "排隊項目須顯示預估完成時間");
+
+    api.activeGenStartedAt = Date.now() - 600000;
+    const wOver = api.estimateWaitForTarget("b_eta", 0);
+    assert.strictEqual(wOver.isOverEstimate, true);
+    api.renderSettingsQueueTab();
+    assert(getEl("settings-queue-container").innerHTML.includes("生成較久，持續處理中"));
+  });
+
+  await runTest("D10. 雲端中文導覽檔 00_資料夾說明與教材對照表.txt 正確產出對照書名與資料夾", async () => {
+    const { api } = createEnv();
+    const txt = api.buildDriveReadmeText({
+      syncRev: 12, lastWriterAppVer: "v149",
+      folders: [{ id: "f1", name: "口腔病理" }],
+      books: [{
+        id: "bk_oral", title: "口腔病理 Ch1-3", folderId: "f1",
+        chapters: [{ index: 0, status: "ready", imageCount: 4 }, { index: 1, status: "pending", imageCount: 2 }]
+      }]
+    });
+    assert(txt.includes("口腔病理 Ch1-3"), "須列出中文書名");
+    assert(txt.includes("資料夾：口腔病理"), "須列出資料夾名稱");
+    assert(txt.includes("book_bk_oral.json") && txt.includes("book_bk_oral_imgs.json"), "須對照文字檔與圖片檔名");
+    assert(txt.includes("rev 12"), "須含目前同步版次");
+  });
+
+  await runTest("D11. 雲端 7 項全面健檢可精準揪出 2 個同名資料夾、重複檔、空檔、缺圖與孤兒檔", async () => {
+    const env = createEnv();
+    const { api, getEl } = env;
+    api.DriveSync.cfg.connected = true;
+    api.DriveSync.cfg.folderName = "X-Study_推學教材庫";
+    api.setGDriveLoggedIn(true);
+    const mockIndex = {
+      syncRev: 5, folders: [],
+      books: [{ id: "bk1", title: "生化", chapters: [{ index: 0, imageCount: 3 }] }]
+    };
+    env.setMockFetch(async (url) => {
+      const dec = decodeURIComponent(String(url));
+      if (dec.includes("mimeType = 'application/vnd.google-apps.folder'")) {
+        return {
+          ok: true,
+          json: async () => ({
+            files: [
+              { id: "fld_1", name: "X-Study_推學教材庫", createdTime: "2026-12-18T00:00:00Z" },
+              { id: "fld_2", name: "X-Study_推學教材庫", createdTime: "2026-12-20T00:00:00Z" }
+            ]
+          })
+        };
+      }
+      if (dec.includes("/files/fld_1?fields=id,trashed")) {
+        return { ok: true, json: async () => ({ id: "fld_1", trashed: false }) };
+      }
+      if (dec.includes("'fld_1' in parents")) {
+        return {
+          ok: true,
+          json: async () => ({
+            files: [
+              { id: "f_idx", name: "settings_index.json", size: "512", mimeType: "application/json" },
+              { id: "f_idx_dup", name: "settings_index.json", size: "400", mimeType: "application/json" },
+              { id: "f_b1", name: "book_bk1.json", size: "2048", mimeType: "application/json" },
+              { id: "f_zero", name: "book_orphan_old.json", size: "0", mimeType: "application/json" }
+            ]
+          })
+        };
+      }
+      if (dec.includes("'fld_2' in parents")) {
+        return { ok: true, json: async () => ({ files: [] }) };
+      }
+      if (dec.includes("/files/f_idx?alt=media")) {
+        return { ok: true, text: async () => JSON.stringify(mockIndex) };
+      }
+      return { ok: true, json: async () => ({ files: [] }), text: async () => "{}" };
+    });
+    const rep = await api.runDriveFolderHealthCheck({ silent: true });
+    const titles = rep.issues.map((i) => i.title);
+    assert(titles.includes("同名推學資料夾檢查"), "須揪出 2 個同名推學資料夾");
+    assert(titles.includes("資料夾內同名重複檔"), "須揪出重複 settings_index.json");
+    assert(titles.includes("空檔、損毀與容量檢查"), "須揪出 0 位元組空檔");
+    assert(titles.includes("文／圖成對與失聯檢查"), "須揪出缺少 book_bk1_imgs.json");
+    assert(titles.includes("孤兒殘留檔檢查"), "須揪出 book_orphan_old.json");
+    const htmlOut = getEl("drive-health-report").innerHTML;
+    assert(htmlOut.includes("發現 2 個同名") && !/[⏳✅⚠️❌🔥✨🗑️☁️]/.test(htmlOut), "健檢報告須清楚呈現異常且無裝飾 Emoji");
+  });
+
+  await runTest("D12. GEMINI.md 已收錄封版後主動詢問補寫 .md 護欄 & CONCEPTS.md 達 16 條心法", async () => {
+    assert(geminiMdSrc.includes("封版後主動詢問補寫"), "GEMINI.md 須含封版後補寫 .md 護欄");
+    const conceptsSrc = fs.readFileSync(path.join(ROOT, "CONCEPTS.md"), "utf8");
+    assert(conceptsSrc.includes("15. **") && conceptsSrc.includes("16. **"));
+    assert(htmlSrc.includes('id="drive-health-box"'));
   });
 
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);

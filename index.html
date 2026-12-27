@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>X-Study 推學 v6.0 — 全A旗艦即時同步與高畫質圖表版</title>
-  <link rel="stylesheet" href="styles.css?v=148">
+  <link rel="stylesheet" href="styles.css?v=149">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#1d9bf0">
@@ -147,6 +147,14 @@
     </header>
 
     <div id="pull-indicator" class="pull-indicator" style="display:none">放開立即啟動考點拉霸機！</div>
+
+    <div id="update-banner" class="update-banner hidden" role="status" aria-live="polite">
+      <div id="update-banner-text" style="flex:1; min-width:0; font-size:12.5px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">發現新版本，點此立即更新</div>
+      <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+        <button data-action="apply-app-update" type="button" class="update-banner-btn primary">立即更新</button>
+        <button data-action="dismiss-app-update" type="button" class="update-banner-btn">稍後</button>
+      </div>
+    </div>
 
     <div id="queue-bar" class="queue-bar hidden">
       <div data-action="open-gen-queue-modal" style="flex:1; min-width:0; cursor:pointer;" title="點擊開啟生成佇列管理">
@@ -558,6 +566,20 @@
             <div id="drive-diag-box" class="diag-box hidden" style="margin-top:8px;"></div>
           </div>
 
+          <div id="drive-health-box" class="step-card" style="padding:14px; display:flex; flex-direction:column; gap:10px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <div>
+                <div style="font-weight:800; font-size:13.5px;">雲端資料夾全面健檢與中文導覽</div>
+                <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">檢查重複推學資料夾、同名檔、圖文缺漏與空檔，並自動維護雲端中文對照表。</div>
+              </div>
+              <div style="display:flex; gap:6px; flex-shrink:0;">
+                <button class="btn btn-primary" style="padding:4px 10px; font-size:12px;" data-action="drive-health-check" type="button">開始健檢</button>
+                <button class="btn btn-ghost" style="padding:4px 10px; font-size:12px;" data-action="drive-update-readme" type="button">更新說明檔</button>
+              </div>
+            </div>
+            <div id="drive-health-report" style="font-size:12px; color:var(--text-muted);">尚未執行健檢（點「開始健檢」掃描雲端狀態）</div>
+          </div>
+
           <div id="time-machine-box" class="step-card" style="padding:14px; display:flex; flex-direction:column; gap:10px;">
             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
               <div>
@@ -898,13 +920,34 @@
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", function () {
-        navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(function (err) {
+        navigator.serviceWorker.register("./sw.js", { scope: "./" }).then(function (reg) {
+          window.__swReg = reg;
+          function notifyWaiting() {
+            if (typeof window.__notifyAppUpdateAvailable === "function") {
+              window.__notifyAppUpdateAvailable(0, "sw");
+            } else {
+              window.__pendingSwUpdateNotify = true;
+            }
+          }
+          if (reg.waiting && navigator.serviceWorker.controller) {
+            notifyWaiting();
+          }
+          reg.addEventListener("updatefound", function () {
+            var nw = reg.installing;
+            if (!nw) return;
+            nw.addEventListener("statechange", function () {
+              if (nw.state === "installed" && navigator.serviceWorker.controller) {
+                notifyWaiting();
+              }
+            });
+          });
+        }).catch(function (err) {
           console.warn("SW registration failed:", err);
         });
       });
     }
   </script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script src="app.js?v=148"></script>
+  <script src="app.js?v=149"></script>
 </body>
 </html>
