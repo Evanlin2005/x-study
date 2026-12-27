@@ -1,0 +1,11 @@
+{
+  "name": "x-study",
+  "private": true,
+  "scripts": {
+    "test": "node tests/regression.js",
+    "test:ui": "node tests/ui_stress.js"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1"
+  }
+}
