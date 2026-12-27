@@ -5448,7 +5448,8 @@
         " 章）</option>",
     ];
     book.chapters.forEach(function (ch, i) {
-      const k = chKey(book.id, i);
+      const cIdx = getChapterIdx(ch, i);
+      const k = chKey(book.id, cIdx);
       const r =
         (state.chapterStats &&
           state.chapterStats[k] &&
@@ -5457,9 +5458,9 @@
       const title = (ch.title || "第 " + (i + 1) + " 章").slice(0, 26);
       opts.push(
         '<option value="' +
-          i +
+          cIdx +
           '"' +
-          (state.selectedChapterIdx === i ? " selected" : "") +
+          (Number(state.selectedChapterIdx) === cIdx ? " selected" : "") +
           ">" +
           escapeHtml(
             i + 1 + ". " + title + (r > 0 ? " (已滑" + r + "輪)" : ""),
@@ -5467,7 +5468,7 @@
           "</option>",
       );
     });
-    const hasNext = state.selectedChapterIdx < book.chapters.length - 1;
+    const hasNext = state.selectedChapterIdx < 0 ? book.chapters.length > 0 : !!getNextChapterInfo(book, state.selectedChapterIdx);
     const rightArrowIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>';
     const cycleIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 6 12 11 17 6"/><polyline points="7 13 12 18 17 13"/></svg>';
 
@@ -6939,17 +6940,38 @@
     return labels[g] || labels[2];
   }
 
+  let isRenderingStagedUploads = false;
+  let stagedRenderQueued = false;
+
   function renderStagedUploads() {
-    const area = document.getElementById("upload-staged-area");
-    const btns = document.getElementById("upload-action-btns");
-    if (!area || !btns) return;
-    if (!stagedUploads.length) {
-      area.classList.add("hidden");
-      btns.classList.add("hidden");
+    if (isRenderingStagedUploads) {
+      stagedRenderQueued = true;
       return;
     }
-    area.classList.remove("hidden");
-    btns.classList.remove("hidden");
+    isRenderingStagedUploads = true;
+    try {
+      let _rsuLoop = 0;
+      do {
+        stagedRenderQueued = false;
+        const area = document.getElementById("upload-staged-area");
+        const btns = document.getElementById("upload-action-btns");
+        if (!area || !btns) return;
+        if (
+          document.activeElement &&
+          typeof area.contains === "function" &&
+          area.contains(document.activeElement) &&
+          typeof document.activeElement.blur === "function"
+        ) {
+          document.activeElement.blur();
+        }
+        if (!stagedUploads.length) {
+          area.innerHTML = "";
+          area.classList.add("hidden");
+          btns.classList.add("hidden");
+          continue;
+        }
+        area.classList.remove("hidden");
+        btns.classList.remove("hidden");
 
     const bookByHash = new Map();
     (state.books || []).forEach(function (b) {
@@ -7064,6 +7086,11 @@
         ].join("");
       })
       .join("");
+      } while (stagedRenderQueued && _rsuLoop++ < 4);
+    } finally {
+      isRenderingStagedUploads = false;
+      stagedRenderQueued = false;
+    }
   }
 
   // --- Staged Uploads Persistence ---
@@ -7224,6 +7251,7 @@
       delete fileProgressMap[k];
     });
     renderParseStatus();
+    renderStagedUploads();
 
     persistIndexOnly();
     renderLibraryView();
@@ -13404,6 +13432,10 @@
           state.books = savedProfile.books;
         if (savedProfile.currentBookId)
           state.currentBookId = savedProfile.currentBookId;
+        if (savedProfile.selectedChapterIdx !== undefined && savedProfile.selectedChapterIdx !== null) {
+          const _spChIdx = Number(savedProfile.selectedChapterIdx);
+          if (!isNaN(_spChIdx) && _spChIdx >= -1) state.selectedChapterIdx = _spChIdx;
+        }
         if (savedProfile.darkMode !== undefined)
           state.darkMode = !!savedProfile.darkMode;
         if (savedProfile.maskKeywords !== undefined)
@@ -13452,14 +13484,19 @@
     const _bootRS = loadReadingState();
     if (_bootRS && _bootRS.activeBookId) {
       const _bootBook = (state.books || []).find(function (b) {
-        return b.id === _bootRS.activeBookId;
+        return String(b.id) === String(_bootRS.activeBookId);
       });
       if (_bootBook) {
-        state.currentBookId = _bootRS.activeBookId;
-        if (_bootRS.activeChapterIdx >= 0 && Array.isArray(_bootBook.chapters) && _bootRS.activeChapterIdx < _bootBook.chapters.length) {
-          state.selectedChapterIdx = _bootRS.activeChapterIdx;
+        state.currentBookId = _bootBook.id;
+        const _rsChIdx = Number(_bootRS.activeChapterIdx);
+        if (!isNaN(_rsChIdx) && _rsChIdx >= 0 && findChapterPosByIdx(_bootBook, _rsChIdx) >= 0) {
+          state.selectedChapterIdx = _rsChIdx;
         }
       }
+    }
+    const _curBootBook = getCurrentBook();
+    if (_curBootBook && Array.isArray(_curBootBook.chapters) && _curBootBook.chapters.length > 0 && state.selectedChapterIdx >= 0 && findChapterPosByIdx(_curBootBook, state.selectedChapterIdx) < 0) {
+      state.selectedChapterIdx = getChapterIdx(_curBootBook.chapters[0], 0);
     }
 
     // Preload current book chapters
