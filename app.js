@@ -1224,8 +1224,21 @@
     status: "local", // "local" | "syncing" | "synced"
       debounceTimer: null,
       dirtyIndex: false,
-      dirtyBooks: {}, // bookId -> true
-      deletedBooks: {}, // bookId -> true
+      dirtyBooks: (function () { try { const raw = localStorage.getItem("xstudy_dirty_books_v1"); const obj = raw ? JSON.parse(raw) : {}; return obj && typeof obj === "object" ? obj : {}; } catch (e) { return {}; } })(),
+      deletedBooks: (function () { try { const raw = localStorage.getItem("xstudy_deleted_books_v1"); const obj = raw ? JSON.parse(raw) : {}; return obj && typeof obj === "object" ? obj : {}; } catch (e) { return {}; } })(),
+      persistSyncQueue() {
+        try {
+          const dKeys = Object.keys(this.dirtyBooks || {});
+          const xKeys = Object.keys(this.deletedBooks || {});
+          if (dKeys.length) localStorage.setItem("xstudy_dirty_books_v1", JSON.stringify(this.dirtyBooks));
+          else localStorage.removeItem("xstudy_dirty_books_v1");
+          if (xKeys.length) localStorage.setItem("xstudy_deleted_books_v1", JSON.stringify(this.deletedBooks));
+          else localStorage.removeItem("xstudy_deleted_books_v1");
+          if (this.dirtyIndex || dKeys.length || xKeys.length) {
+            localStorage.setItem("xstudy_pending_index_sync", "1");
+          }
+        } catch (e) {}
+      },
       inFlight: false,
       hydrated: false,
       cloudVersionBlocked: false,
@@ -1319,120 +1332,151 @@
         let skippedCount = 0;
         const remoteBooksMeta = (idxData && idxData.books) || [];
         const qStr = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
-        const listRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files?q=${qStr}&pageSize=1000&fields=files(id,name)`);
-        if (!listRes.ok) {
-          const errText = await listRes.text();
-          throw new Error(`讀取雲端檔案清單失敗 (HTTP ${listRes.status}): ${errText.slice(0, 200)}`);
-        }
-        const listData = await listRes.json();
-        const files = listData.files || [];
+        const files = [];
+        let pageToken = "";
+        do {
+          const ptParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
+          const listRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files?q=${qStr}&pageSize=1000&fields=nextPageToken,files(id,name,size,modifiedTime)${ptParam}`);
+          if (!listRes.ok) {
+            const errText = await listRes.text();
+            throw new Error(`讀取雲端檔案清單失敗 (HTTP ${listRes.status}): ${errText.slice(0, 200)}`);
+          }
+          const listData = await listRes.json();
+          if (Array.isArray(listData.files)) files.push.apply(files, listData.files);
+          pageToken = listData.nextPageToken || "";
+        } while (pageToken);
+        const groupedByName = {};
+        files.forEach(function (f) {
+          if (!groupedByName[f.name]) groupedByName[f.name] = [];
+          groupedByName[f.name].push(f);
+        });
         const fileMap = {};
-        files.forEach(function (f) { fileMap[f.name] = f.id; });
+        Object.keys(groupedByName).forEach(function (fname) {
+          const arr = groupedByName[fname];
+          if (arr.length === 1) { fileMap[fname] = arr[0].id; return; }
+          const picked = typeof pickBestDuplicateFile === "function" ? pickBestDuplicateFile(arr, {}) : { keep: arr[arr.length - 1] };
+          fileMap[fname] = (picked && picked.keep && picked.keep.id) || arr[arr.length - 1].id;
+        });
 
         const localBooksMap = {};
-        (state.books || []).forEach(function (b) { localBooksMap[b.id] = b; });
+        (state.books || []).forEach(function (b) { localBooksMap[String(b.id)] = b; });
+        let partialFailure = false;
+        const failedBookIds = [];
 
         for (let i = 0; i < remoteBooksMeta.length; i++) {
           const rBook = remoteBooksMeta[i];
           const bid = rBook.id;
-          const lBook = localBooksMap[bid];
+          const lBook = localBooksMap[String(bid)];
           const rUpdatedAt = rBook.updatedAt || 0;
           const lUpdatedAt = (lBook && lBook.updatedAt) || 0;
 
           let hasLocalChapters = false;
           if (lBook) {
-            const sampleChKey = chKey(bid, 0);
-            if (chapterCache[sampleChKey]) {
+            const chList = Array.isArray(lBook.chapters) ? lBook.chapters : [];
+            if (chList.length === 0) {
               hasLocalChapters = true;
             } else {
-              const localCh0 = await PersistentDB.getChapter(sampleChKey);
-              if (localCh0) {
-                chapterCache[sampleChKey] = localCh0;
+              const sampleIdx = (chList[0] && chList[0].index !== undefined && chList[0].index !== null) ? chList[0].index : 0;
+              const sampleChKey = chKey(bid, sampleIdx);
+              if (chapterCache[sampleChKey]) {
                 hasLocalChapters = true;
+              } else {
+                const localCh0 = await PersistentDB.getChapter(sampleChKey);
+                if (localCh0) {
+                  chapterCache[sampleChKey] = localCh0;
+                  hasLocalChapters = true;
+                }
               }
             }
           }
 
           const forcePull = !!(payload && payload.force);
-            const structDiff = !lBook || ((lBook.chapters || []).length !== (rBook.chapters || []).length);
-            const revDiff = (Number(rBook.bookRev) || 0) > (Number(lBook && lBook.bookRev) || 0);
-            if (!forcePull && !structDiff && !revDiff && lBook && hasLocalChapters && lUpdatedAt >= rUpdatedAt) {
-              skippedCount++;
-              continue;
-            }
+          const structDiff = !lBook || ((lBook.chapters || []).length !== (rBook.chapters || []).length);
+          const revDiff = (Number(rBook.bookRev) || 0) > (Number(lBook && lBook.bookRev) || 0);
+          if (!forcePull && !structDiff && !revDiff && lBook && hasLocalChapters && lUpdatedAt >= rUpdatedAt) {
+            skippedCount++;
+            continue;
+          }
 
-            const textFileId = fileMap[`book_${bid}.json`];
+          const textFileId = fileMap[`book_${bid}.json`];
           if (textFileId) {
             try {
               const tRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files/${textFileId}?alt=media`);
-              if (tRes.ok) {
-                const tText = await tRes.text();
-                const textBundle = JSON.parse(tText);
-                booksData[bid] = textBundle;
+              if (!tRes.ok) {
+                throw new Error(`HTTP ${tRes.status}`);
+              }
+              const tText = await tRes.text();
+              const textBundle = JSON.parse(tText);
+              booksData[bid] = textBundle;
 
-                let needCloudImgs = false;
-                if (textBundle && textBundle.chaptersData) {
-                  const cKeys = Object.keys(textBundle.chaptersData);
-                  for (let ci = 0; ci < cKeys.length; ci++) {
-                    const cIdx = parseInt(cKeys[ci], 10);
-                    if (!textBundle.chaptersData[cIdx].pageImages || Object.keys(textBundle.chaptersData[cIdx].pageImages).length === 0) {
-                      const k = chKey(bid, cIdx);
-                      let localCh = chapterCache[k];
-                      if (!localCh) {
-                        localCh = await PersistentDB.getChapter(k);
-                        if (localCh) chapterCache[k] = localCh;
-                      }
-                      if (localCh && localCh.pageImages && Object.keys(localCh.pageImages).length > 0) {
-                        textBundle.chaptersData[cIdx].pageImages = localCh.pageImages;
-                      } else {
-                        needCloudImgs = true;
-                      }
+              let needCloudImgs = false;
+              if (textBundle && textBundle.chaptersData) {
+                const cKeys = Object.keys(textBundle.chaptersData);
+                for (let ci = 0; ci < cKeys.length; ci++) {
+                  const cKeyRaw = cKeys[ci];
+                  const cIdx = parseInt(cKeyRaw, 10);
+                  const chEntry = textBundle.chaptersData[cKeyRaw];
+                  if (chEntry && (!chEntry.pageImages || Object.keys(chEntry.pageImages).length === 0)) {
+                    const k = chKey(bid, cIdx);
+                    let localCh = chapterCache[k];
+                    if (!localCh) {
+                      localCh = await PersistentDB.getChapter(k);
+                      if (localCh) chapterCache[k] = localCh;
+                    }
+                    if (localCh && localCh.pageImages && Object.keys(localCh.pageImages).length > 0) {
+                      chEntry.pageImages = localCh.pageImages;
                     } else {
-                      // Already has images in textBundle, keep it
+                      needCloudImgs = true;
                     }
                   }
                 }
+              }
 
-                if (needCloudImgs) {
-                  const imgFileId = fileMap[`book_${bid}_imgs.json`];
-                  if (imgFileId) {
-                    try {
-                      const iRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files/${imgFileId}?alt=media`);
-                      if (iRes.ok) {
-                        const iText = await iRes.text();
-                        const imgBundle = JSON.parse(iText);
-                        if (imgBundle && imgBundle.chaptersData && textBundle.chaptersData) {
-                          const imgKeys = Object.keys(imgBundle.chaptersData);
-                          for (let ii = 0; ii < imgKeys.length; ii++) {
-                            const icIdx = imgKeys[ii];
-                            const cloudImgs = imgBundle.chaptersData[icIdx] && imgBundle.chaptersData[icIdx].pageImages;
-                            if (cloudImgs && Object.keys(cloudImgs).length > 0) {
-                              const curImgs = textBundle.chaptersData[icIdx] && textBundle.chaptersData[icIdx].pageImages;
-                              if (!curImgs || Object.keys(curImgs).length === 0) {
-                                if (!textBundle.chaptersData[icIdx]) textBundle.chaptersData[icIdx] = {};
-                                textBundle.chaptersData[icIdx].pageImages = cloudImgs;
-                              }
-                            }
+              if (needCloudImgs) {
+                const imgFileId = fileMap[`book_${bid}_imgs.json`];
+                if (imgFileId) {
+                  try {
+                    const iRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files/${imgFileId}?alt=media`);
+                    if (!iRes.ok) throw new Error(`HTTP ${iRes.status}`);
+                    const iText = await iRes.text();
+                    const imgBundle = JSON.parse(iText);
+                    if (imgBundle && imgBundle.chaptersData && textBundle.chaptersData) {
+                      const imgKeys = Object.keys(imgBundle.chaptersData);
+                      for (let ii = 0; ii < imgKeys.length; ii++) {
+                        const icIdx = imgKeys[ii];
+                        const cloudImgs = imgBundle.chaptersData[icIdx] && imgBundle.chaptersData[icIdx].pageImages;
+                        if (cloudImgs && Object.keys(cloudImgs).length > 0) {
+                          const curImgs = textBundle.chaptersData[icIdx] && textBundle.chaptersData[icIdx].pageImages;
+                          if (!curImgs || Object.keys(curImgs).length === 0) {
+                            if (!textBundle.chaptersData[icIdx]) textBundle.chaptersData[icIdx] = {};
+                            textBundle.chaptersData[icIdx].pageImages = cloudImgs;
                           }
                         }
                       }
-                    } catch (e) {
-                      console.warn("[load_all] 讀取圖片檔失敗:", bid, e);
                     }
+                  } catch (e) {
+                    partialFailure = true;
+                    if (failedBookIds.indexOf(bid) === -1) failedBookIds.push(bid);
+                    console.warn("[load_all] 讀取圖片檔失敗:", bid, e);
                   }
                 }
-
-                updatedCount++;
               }
+
+              updatedCount++;
             } catch (e) {
+              partialFailure = true;
+              if (failedBookIds.indexOf(bid) === -1) failedBookIds.push(bid);
               console.warn("[load_all] 教材讀取失敗:", bid, e);
             }
+          } else if (rBook && Array.isArray(rBook.chapters) && rBook.chapters.length > 0) {
+            partialFailure = true;
+            if (failedBookIds.indexOf(bid) === -1) failedBookIds.push(bid);
           }
         }
 
         this.cfg.connected = true;
         await PersistentDB.setKV("drive_config", this.cfg);
-        return { ok: true, index: idxData, books: booksData, legacyChapters: null, summary: { updated: updatedCount, skipped: skippedCount } };
+        return { ok: !partialFailure, partialFailure: partialFailure, failedBookIds: failedBookIds, index: idxData, books: booksData, legacyChapters: null, summary: { updated: updatedCount, skipped: skippedCount } };
       }
       if (action === "archive_html") {
         const fileName = (payload && payload.fileName) || "X-Study_v6.0.html";
@@ -1483,11 +1527,13 @@
       },
 
       enqueueBook(bookId) {
-        if (!this.cfg.connected || !this.cfg.autoSync || !isGDriveLoggedIn()) return;
-        this.dirtyBooks[bookId] = true;
-        delete this.deletedBooks[bookId];
+        const bid = String(bookId || "");
+        if (!bid) return;
+        this.dirtyBooks[bid] = true;
+        delete this.deletedBooks[bid];
         this.dirtyIndex = true;
-        try { localStorage.setItem("xstudy_pending_index_sync", "1"); } catch (e) {}
+        this.persistSyncQueue();
+        if (!this.cfg.connected || !this.cfg.autoSync || !isGDriveLoggedIn()) return;
         if (!this.hydrated || this.cloudVersionBlocked) return;
         this.setStatus("syncing");
         clearTimeout(this.debounceTimer);
@@ -1496,11 +1542,13 @@
       },
 
       enqueueDeleteBook(bookId) {
-        if (!this.cfg.connected || !this.cfg.autoSync || !isGDriveLoggedIn()) return;
-        this.deletedBooks[bookId] = true;
-        delete this.dirtyBooks[bookId];
+        const bid = String(bookId || "");
+        if (!bid) return;
+        this.deletedBooks[bid] = true;
+        delete this.dirtyBooks[bid];
         this.dirtyIndex = true;
-        try { localStorage.setItem("xstudy_pending_index_sync", "1"); } catch (e) {}
+        this.persistSyncQueue();
+        if (!this.cfg.connected || !this.cfg.autoSync || !isGDriveLoggedIn()) return;
         if (!this.hydrated || this.cloudVersionBlocked) return;
         this.setStatus("syncing");
         clearTimeout(this.debounceTimer);
@@ -1554,27 +1602,25 @@
           const bookIds = Object.keys(this.dirtyBooks);
           for (let i = 0; i < bookIds.length; i++) {
             const bid = bookIds[i];
-            const book = state.books.find(function (b) { return b.id === bid; });
+            const book = state.books.find(function (b) { return String(b.id) === String(bid); });
             if (book) {
               book.updatedAt = Date.now();
               book.bookRev = (Number(book.bookRev) || 0) + 1;
               state.updatedAt = Date.now();
               const textBundle = await buildTextBookBundle(book);
               await this.call("save_book", { bookId: bid, data: textBundle });
-              if (!book._imgsSynced) {
-                const folderName = (this.cfg.folderName || "X-Study_推學教材庫").trim();
-                const folderId = await ensureGDriveFolder(folderName);
+              const curImgsRev = Number(book.bookRev) || 1;
+              if (!book._imgsSynced || Number(book._imgsSyncedRev || 0) !== curImgsRev) {
                 const imgBundle = await buildImageBookBundle(book);
                 if (imgBundle) {
-                  const imgFileId = await findGDriveFile(folderId, `book_${bid}_imgs.json`);
-                  if (!imgFileId) {
-                    await writeGDriveFile(folderId, `book_${bid}_imgs.json`, JSON.stringify(imgBundle), "application/json");
-                  }
+                  await this.call("save_book_imgs", { bookId: bid, data: imgBundle });
                 }
                 book._imgsSynced = true;
+                book._imgsSyncedRev = curImgsRev;
               }
             }
             delete this.dirtyBooks[bid];
+            this.persistSyncQueue();
           }
 
           if (this.dirtyIndex) {
@@ -1585,6 +1631,7 @@
             await this.call("save_index", { data: idxPayload });
             this.setLocalBaseRev(nextRev);
             this.dirtyIndex = false;
+            this.persistSyncQueue();
             try { localStorage.removeItem("xstudy_pending_index_sync"); } catch (e) {}
             if (typeof syncDriveReadmeFile === "function") {
               syncDriveReadmeFile(idxPayload, { silent: true }).catch(function () {});
@@ -1656,12 +1703,18 @@
 
           if (needSync) {
             const full = await this.call("load_all", { force: false });
-            const applyRes = await applyRestoredPayload(full.index || remoteIdx, full.books, full.legacyChapters, { source: "auto-boot" });
+            const applyRes = await applyRestoredPayload(full.index || remoteIdx, full.books, full.legacyChapters, { source: "auto-boot", partialFailure: !!(full && full.partialFailure) });
             if (!(applyRes && applyRes.aborted)) {
-              if (remoteRev > 0) this.setLocalBaseRev(remoteRev);
-              this.hydrated = true;
-              this.setStatus("synced");
-              showToast("已從雲端同步最新進度");
+              if (full && full.partialFailure) {
+                this.hydrated = false;
+                this.setStatus("local");
+                showToast("部分教材下載未完成，已保留待重試狀態");
+              } else {
+                if (remoteRev > 0) this.setLocalBaseRev(remoteRev);
+                this.hydrated = true;
+                this.setStatus("synced");
+                showToast("已從雲端同步最新進度");
+              }
             } else {
               // 使用者取消覆寫時維持本機並暫鎖自動上傳，避免立刻反推蓋掉雲端
               this.hydrated = false;
@@ -1673,6 +1726,7 @@
             this.setStatus("synced");
             if (localStorage.getItem("xstudy_pending_index_sync") === "1" || this.dirtyIndex || Object.keys(this.dirtyBooks).length || Object.keys(this.deletedBooks).length) {
               this.dirtyIndex = true;
+              this.persistSyncQueue();
               this.flush();
             }
           }
@@ -3924,6 +3978,7 @@
     updateCloudSettingsUI();
 
     if (
+      !opts.partialFailure &&
       indexData &&
       Number(indexData.syncRev) > 0 &&
       (opts.source === "auto-pull" || opts.source === "manual-pull" || opts.source === "auto-boot")
@@ -6583,6 +6638,9 @@
       if (state.chapterStats) delete state.chapterStats[k];
       await PersistentDB.deleteChapter(k);
     }
+    Object.keys(chapterCache).forEach(function (ck) {
+      if (ck.indexOf(chKeyPrefix) === 0) delete chapterCache[ck];
+    });
     if (state.chapterStats) {
       Object.keys(state.chapterStats).forEach(function (sk) {
         if (sk.indexOf(chKeyPrefix) === 0) delete state.chapterStats[sk];
@@ -6617,10 +6675,8 @@
       const nextBook = getCurrentBook();
       if (nextBook) await loadBookChapters(nextBook);
     }
-    state.updatedAt = Date.now();
-    PersistentDB.setKV("profile_v3", buildSettingsIndex());
-    PersistentDB.setKV("books_v3", state.books);
     DriveSync.enqueueDeleteBook(bookId);
+    persistIndexOnly();
 
     renderLibraryView();
     renderChapterBar();
@@ -7179,6 +7235,8 @@
         ) {
           overwrittenOldBook = state.books[dupIdx];
           newBook.id = overwrittenOldBook.id;
+          newBook._imgsSynced = false;
+          newBook._imgsSyncedRev = 0;
           if (typeof stopBookGeneration === "function") {
             stopBookGeneration(overwrittenOldBook.id, { silent: true });
           }
@@ -7827,9 +7885,14 @@
       showToast("正在上載教材與進度至雲端...");
       DriveSync.setStatus("syncing");
 
+      const delIds = Object.keys(DriveSync.deletedBooks || {});
+      for (let d = 0; d < delIds.length; d++) {
+        const delId = delIds[d];
+        await DriveSync.call("delete_book", { bookId: delId });
+        delete DriveSync.deletedBooks[delId];
+        DriveSync.persistSyncQueue();
+      }
       const totalBooks = state.books.length;
-      const folderName = (DriveSync.cfg.folderName || "X-Study_推學教材庫").trim();
-      const folderId = await ensureGDriveFolder(folderName);
       for (let i = 0; i < totalBooks; i++) {
         if (diag) diag.innerHTML = `正在上載教材 ${i + 1}/${totalBooks}...`;
         const b = state.books[i];
@@ -7837,16 +7900,12 @@
         b.bookRev = (Number(b.bookRev) || 0) + 1;
         const textBundle = await buildTextBookBundle(b);
         await DriveSync.call("save_book", { bookId: b.id, data: textBundle });
-        if (!b._imgsSynced) {
-          const imgBundle = await buildImageBookBundle(b);
-          if (imgBundle) {
-            const imgFileId = await findGDriveFile(folderId, `book_${b.id}_imgs.json`);
-            if (!imgFileId) {
-              await writeGDriveFile(folderId, `book_${b.id}_imgs.json`, JSON.stringify(imgBundle), "application/json");
-            }
-          }
-          b._imgsSynced = true;
+        const imgBundle = await buildImageBookBundle(b);
+        if (imgBundle) {
+          await DriveSync.call("save_book_imgs", { bookId: b.id, data: imgBundle });
         }
+        b._imgsSynced = true;
+        b._imgsSyncedRev = b.bookRev;
       }
       state.updatedAt = Date.now();
       const nextRev = Math.max(remoteRev, DriveSync.localBaseRev || 0) + 1;
@@ -7858,7 +7917,9 @@
       DriveSync.dirtyIndex = false;
       DriveSync.dirtyBooks = {};
       DriveSync.deletedBooks = {};
+      DriveSync.persistSyncQueue();
       try { localStorage.removeItem("xstudy_pending_index_sync"); } catch (e) {}
+      if (typeof syncDriveReadmeFile === "function") { syncDriveReadmeFile(idxPayload, { silent: true }).catch(function () {}); }
       DriveSync.setStatus("synced");
       if (diag) {
         diag.style.background = "rgba(16, 185, 129, 0.1)";
@@ -7924,7 +7985,8 @@
         const applyRes = await applyRestoredPayload(full.index, full.books, full.legacyChapters, {
           source: silent ? "auto-pull" : "manual-pull",
           snapshotReason: silent ? "背景同步前自動備份" : "手動下載前自動備份",
-          fromConflict: !!(opts && opts.fromConflict)
+          fromConflict: !!(opts && opts.fromConflict),
+          partialFailure: !!(full && full.partialFailure)
         });
         if (applyRes && applyRes.aborted) {
           DriveSync.hydrated = false;
@@ -7933,18 +7995,30 @@
           return;
         }
         const remoteRev = Number((full.index && full.index.syncRev) || 0);
-        if (remoteRev > 0) DriveSync.setLocalBaseRev(remoteRev);
-        DriveSync.hydrated = true;
-        DriveSync.setStatus("synced");
-        renderTimeMachineUI();
         const sum = full.summary || { updated: Object.keys(full.books || {}).length, skipped: 0 };
-        if (diag && !silent) {
-          diag.style.background = "rgba(16, 185, 129, 0.1)";
-          diag.style.borderColor = "rgba(16, 185, 129, 0.35)";
-          diag.style.color = "var(--text)";
-          diag.innerHTML = `雲端下載完成：更新 ${sum.updated} 本，略過 ${sum.skipped} 本未變更`;
+        if (full && full.partialFailure) {
+          DriveSync.hydrated = false;
+          DriveSync.setStatus("local");
+          if (diag && !silent) {
+            diag.style.background = "var(--rose-soft)";
+            diag.style.borderColor = "rgba(249, 24, 128, 0.35)";
+            diag.style.color = "var(--text)";
+            diag.innerHTML = `部分教材下載失敗（更新 ${sum.updated} 本，略過 ${sum.skipped} 本），已保留待重試狀態`;
+          }
+          if (!silent) showToast(`部分教材下載失敗，已保留待重試狀態`);
+        } else {
+          if (remoteRev > 0) DriveSync.setLocalBaseRev(remoteRev);
+          DriveSync.hydrated = true;
+          DriveSync.setStatus("synced");
+          if (diag && !silent) {
+            diag.style.background = "rgba(16, 185, 129, 0.1)";
+            diag.style.borderColor = "rgba(16, 185, 129, 0.35)";
+            diag.style.color = "var(--text)";
+            diag.innerHTML = `雲端下載完成：更新 ${sum.updated} 本，略過 ${sum.skipped} 本未變更`;
+          }
+          if (!silent) showToast(`同步完成：更新 ${sum.updated} 本，略過 ${sum.skipped} 本未變更`);
         }
-        if (!silent) showToast(`同步完成：更新 ${sum.updated} 本，略過 ${sum.skipped} 本未變更`);
+        renderTimeMachineUI();
       } else {
         DriveSync.hydrated = true;
         DriveSync.setStatus("synced");
@@ -11494,24 +11568,23 @@
       }
 
       liveBook.updatedAt = Date.now();
+      liveBook._imgsSynced = false;
+      liveBook._imgsSyncedRev = 0;
       state.updatedAt = Date.now();
-      persistIndexOnly();
       DriveSync.enqueueBook(liveBook.id);
+      persistIndexOnly();
 
       if (Object.keys(combinedImages).length > 0) {
-        liveBook._imgsSynced = false;
-        if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected && typeof buildImageBookBundle === "function") {
+        if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected && isGDriveLoggedIn() && DriveSync.hydrated && !DriveSync.cloudVersionBlocked && !DriveSync.inFlight && !drivePushInFlight && !drivePullInFlight && typeof buildImageBookBundle === "function") {
           try {
             const imgBundle = await buildImageBookBundle(liveBook);
             if (imgBundle) {
               await DriveSync.call("save_book_imgs", { bookId: liveBook.id, data: imgBundle });
               liveBook._imgsSynced = true;
+              liveBook._imgsSyncedRev = Number(liveBook.bookRev) || 0;
             }
           } catch (e) { console.warn("[executeChapterResplit] 儲存圖片雲端 bundle 失敗:", e); }
         }
-      }
-      if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
-        DriveSync.enqueueBook(bookId);
       }
 
       const modalBody = document.getElementById("chapter-adjust-modal-body");
