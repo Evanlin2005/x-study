@@ -5406,7 +5406,7 @@
     return -1;
   }
   function getChapterStatsText(book, ch, mapIdx) {
-    const cIdx = ch && typeof ch.idx === "number" ? ch.idx : mapIdx;
+    const cIdx = getChapterIdx(ch, mapIdx);
     const k = chKey(book.id, cIdx);
     const st = (state.chapterStats && state.chapterStats[k]) || {};
     const rounds = st.rounds || 0;
@@ -5717,7 +5717,8 @@
 
   function syncHeaderChapterUI(chIdx) {
     const book = getCurrentBook();
-    if (!book || !Array.isArray(book.chapters) || findChapterPosByIdx(book, chIdx) < 0) return;
+    const chPos = findChapterPosByIdx(book, chIdx);
+    if (!book || !Array.isArray(book.chapters) || chPos < 0) return;
     state.selectedChapterIdx = chIdx;
     document.querySelectorAll(".quick-ch-select").forEach(function (sel) {
       if (sel.value !== String(chIdx)) sel.value = String(chIdx);
@@ -5729,7 +5730,7 @@
     const track = document.getElementById("header-progress-track");
     const fill = document.getElementById("header-progress-fill");
     if (track) track.style.display = "";
-    if (fill) fill.style.width = (((chIdx + 1) / book.chapters.length) * 100) + "%";
+    if (fill) fill.style.width = (((chPos + 1) / book.chapters.length) * 100) + "%";
     if (typeof updateDrawerInfo === "function") updateDrawerInfo();
     setTimeout(function () {
       prefetchNextChapterIfNeeded(book, chIdx, false);
@@ -15529,6 +15530,7 @@
     let remoteCategorized = 0;
     let folderWipedCount = 0;
     let chapterStructMismatch = 0;
+    let chapterWipedCount = 0;
     remoteIdx.books.forEach(function (rb) {
       if (rb.folderId) remoteCategorized++;
       const lb = localMap[rb.id];
@@ -15536,13 +15538,18 @@
         if (lb.folderId && !rb.folderId) folderWipedCount++;
         const lLen = (lb.chapters || []).length;
         const rLen = (rb.chapters || []).length;
-        if (lLen > 0 && rLen > 0 && lLen !== rLen && (Number(lb.updatedAt) || 0) >= (Number(rb.updatedAt) || 0)) {
+        if (lLen > 0 && Array.isArray(rb.chapters) && rLen === 0) {
+          chapterWipedCount++;
+        } else if (lLen > 0 && rLen > 0 && lLen !== rLen && (Number(lb.updatedAt) || 0) >= (Number(rb.updatedAt) || 0)) {
           chapterStructMismatch++;
         }
       }
     });
     if (localCategorized > 0 && folderWipedCount > 0 && remoteCategorized === 0) {
       reasons.push(folderWipedCount + " 本已分類教材將退回未分類");
+    }
+    if (chapterWipedCount > 0) {
+      reasons.push(chapterWipedCount + " 本教材章節清單將被清空");
     }
     if (chapterStructMismatch > 0) {
       reasons.push(chapterStructMismatch + " 本教材章節數與本機較新版本不符");

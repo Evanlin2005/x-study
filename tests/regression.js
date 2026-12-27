@@ -173,7 +173,7 @@ function createEnv() {
       set genFailedTasks(v) { genFailedTasks = v; },
       get genErrorLogs() { return genErrorLogs; },
       chapterCache, classifyGenError, runWithBusyButton, handleDrivePush, splitPagesIntoExactChapters, moveBookToFolder, handleDrivePull,
-      DriveSync, PersistentDB, persistIndexOnly, findChapterByIdx,
+      DriveSync, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, removeSelectedQueueItems, renderGenRecoveryCard, syncHeaderChapterUI, buildRoundDividerHTML, get queueSelectedKeys() { return queueSelectedKeys; },
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
       deleteBookCompletely, deleteFolderById, confirmResetAll, renderGenQueuePanel, loadReadingState, saveReadingState,
@@ -1450,6 +1450,114 @@ function createEnv() {
     const gpNext = appSrc.slice(gpStart + 35).match(/\n  (?:async )?function /);
     const gpBody = appSrc.slice(gpStart, gpNext ? gpStart + 35 + gpNext.index : appSrc.length);
     assert(!gpBody.includes("state.books.find("), "renderGenQueuePanel 不得在渲染內使用 state.books.find");
+  });
+
+
+  await runTest("E21. v156 批次5通則：非連續章節共用索引、佇列實移數、跳號換章/進度條與跨裝置章節清空防呆", async () => {
+    const env = createEnv();
+    const { api, sandbox, getEl } = env;
+    sandbox.localStorage.setItem("xstudy_mute_toasts", "0");
+
+    // 1) 共用章節工具：非連續章節與空字串/越界不得退回 chapters[0] 誤配
+    const gapBook = {
+      id: "b_gap",
+      title: "跳號測試教材",
+      folderId: "f1",
+      updatedAt: 2000,
+      chapters: [
+        { index: 2, title: "第三單元微積分", status: "ready", postCount: 3 },
+        { index: 5, title: "第六單元線性代數", status: "pending", postCount: 0 }
+      ]
+    };
+    assert.strictEqual(api.findChapterByIdx(gapBook, 2).title, "第三單元微積分");
+    assert.strictEqual(api.findChapterByIdx(gapBook, 5).title, "第六單元線性代數");
+    assert.strictEqual(api.findChapterByIdx(gapBook, 0), null, "查不存在的 0 不得誤配回 chapters[0]");
+    assert.strictEqual(api.findChapterByIdx(gapBook, ""), null, "空字串不得轉 0 誤配");
+    assert.strictEqual(api.findChapterByIdx(gapBook, null), null);
+    assert.strictEqual(api.findChapterByIdx(gapBook, -1), null);
+    assert.strictEqual(api.getChapterIdx({ index: "", idx: "7" }, 1), 7, "index 為空字串時應退回有效 idx");
+    assert.strictEqual(api.getChapterIdx({ index: "", idx: "" }, 4), 4, "index 與 idx 皆空字串時應退回 fallbackIdx");
+
+    const nextFrom2 = api.getNextChapterInfo(gapBook, 2, false);
+    assert(nextFrom2 && nextFrom2.chIdx === 5 && nextFrom2.pos === 1, "index 2 的下一章應為 index 5");
+    assert.strictEqual(api.getNextChapterInfo(gapBook, 5, false), null, "非循環模式下末章後應回 null");
+    const wrapFrom5 = api.getNextChapterInfo(gapBook, 5, true);
+    assert(wrapFrom5 && wrapFrom5.chIdx === 2 && wrapFrom5.pos === 0, "循環模式下末章後應折返 index 2");
+
+    // 2) 中斷復原卡、頂部進度條、輪末分隔卡與下一章按鈕在跳號教材正確運作
+    api.state.books = [gapBook];
+    api.state.currentBookId = "b_gap";
+    api.state.selectedChapterIdx = 2;
+    api.state.customApiKey = "";
+
+    api.renderGenRecoveryCard("b_gap", 5, { label: "測試逾時", nextStep: "請重試" });
+    assert(getEl("scroll-sentinel").innerHTML.includes("第六單元線性代數"), "中斷復原卡須透過 findChapterByIdx 顯示跳號章節真實標題");
+
+    api.syncHeaderChapterUI(2);
+    assert.strictEqual(getEl("header-progress-fill").style.width, "50%", "跳號第 1/2 章頂部進度條應為 50% 而非 150%");
+    api.syncHeaderChapterUI(5);
+    assert.strictEqual(getEl("header-progress-fill").style.width, "100%", "跳號第 2/2 章頂部進度條應為 100% 而非 300%");
+
+    api.state.selectedChapterIdx = 2;
+    const divHtml2 = api.buildRoundDividerHTML(1, gapBook);
+    assert(divHtml2.includes('data-action="next-chapter"'), "停在跳號章節 index 2 時應顯示下一章按鈕");
+    api.state.selectedChapterIdx = 5;
+    const divHtml5 = api.buildRoundDividerHTML(1, gapBook);
+    assert(!divHtml5.includes('data-action="next-chapter"'), "停在末章 index 5 時不應顯示下一章按鈕");
+
+    api.state.selectedChapterIdx = 2;
+    await api.handleAction("next-chapter", { dataset: {} });
+    assert.strictEqual(api.state.selectedChapterIdx, 5, "點下一章應從跳號 index 2 精準切至 index 5");
+
+    // 3) removeSelectedQueueItems：僅回報實際移除數，殘留已消化鍵不虛報
+    const toastWrap = getEl("toast-wrap");
+    api.genQueue = [
+      { bookId: "b_gap", chapterIdx: 2 },
+      { bookId: "b_gap", chapterIdx: 5 }
+    ];
+    api.queueSelectedKeys.clear();
+    api.queueSelectedKeys.add("b_gap__2");
+    api.queueSelectedKeys.add("b_gap__99");
+    api.queueSelectedKeys.add("b_gone__0");
+    api.removeSelectedQueueItems();
+    assert.strictEqual(api.genQueue.length, 1, "僅應移除存在於佇列的 1 項");
+    const toast1 = toastWrap.children[toastWrap.children.length - 1].textContent;
+    assert(toast1.includes("1 項"), "Toast 須回報實際移除 1 項而非 3 項，實際：" + toast1);
+
+    api.queueSelectedKeys.clear();
+    api.queueSelectedKeys.add("b_already_done__7");
+    api.removeSelectedQueueItems();
+    const toast0 = toastWrap.children[toastWrap.children.length - 1].textContent;
+    assert(toast0.includes("不在排隊清單中"), "實際移除 0 項時應提示已不在排隊清單中，實際：" + toast0);
+
+    // 4) 跨裝置同步防呆：雲端章節被異常清空為 []（即使 updatedAt 較新）仍必觸發防倒退熔斷
+    api.DriveSync.localBaseRev = 5;
+    const wipedReasons = api.detectSyncRegression({
+      syncRev: 6,
+      books: [{ id: "b_gap", title: "跳號測試教材", folderId: "f1", updatedAt: 9999, chapters: [] }]
+    });
+    assert(wipedReasons.some((r) => r.includes("章節清單將被清空")), "雲端章節異常清空為 [] 時必須攔截，實際：" + JSON.stringify(wipedReasons));
+
+    const mismatchReasons = api.detectSyncRegression({
+      syncRev: 4,
+      books: [{ id: "b_gap", title: "跳號測試教材", folderId: "f1", updatedAt: 1000, chapters: [{ index: 0 }] }]
+    });
+    assert(mismatchReasons.some((r) => r.includes("章節數與本機較新版本不符")), "本機較新且章節數不符時必須攔截");
+
+    // 5) 靜態通則：核心函式不得回退為裸 book.chapters[chIdx] 或危險後備
+    const sliceFn = (sig) => {
+      const s = appSrc.indexOf(sig);
+      assert(s >= 0, "找不到函式：" + sig);
+      const next = appSrc.slice(s + sig.length).match(/\n  (?:async )?function /);
+      return appSrc.slice(s, next ? s + sig.length + next.index : appSrc.length);
+    };
+    assert(!sliceFn("function findChapterByIdx(").includes("book.chapters[target]"), "findChapterByIdx 不得保留危險下標後備");
+    assert(sliceFn("function recordGenErrorLog(").includes("findChapterByIdx("), "recordGenErrorLog 須走 findChapterByIdx");
+    assert(sliceFn("function abortActiveGenTask(").includes("findChapterByIdx("), "abortActiveGenTask 須走 findChapterByIdx");
+    assert(sliceFn("function renderGenRecoveryCard(").includes("findChapterByIdx("), "renderGenRecoveryCard 須走 findChapterByIdx");
+    assert(sliceFn("function buildRoundDividerHTML(").includes("getNextChapterInfo("), "buildRoundDividerHTML 須走 getNextChapterInfo");
+    assert(sliceFn("async function prefetchNextChapterIfNeeded(").includes("getNextChapterInfo("), "prefetchNextChapterIfNeeded 須走 getNextChapterInfo");
+    assert(sliceFn("function syncHeaderChapterUI(").includes("findChapterPosByIdx("), "syncHeaderChapterUI 須走 findChapterPosByIdx");
   });
 
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);
