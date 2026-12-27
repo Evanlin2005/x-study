@@ -80,6 +80,7 @@
 - **Playwright 無頭瀏覽器雙測試驗收紀律**：封版前必執行 `npm test` 與 `npm run test:ui`（手機 390×844 ＋ 平板 768×1024 雙視窗）；撰寫 Playwright 測試必遵守：(1) 離線攔截所有外網連線；(2) 停用 Service Worker（`serviceWorkers: "block"`）；(3) 涉及冷啟動或長佇列測試須開獨立乾淨分頁、先經同源靜態檔（如 `/manifest.json`）寫入模擬資料再進首頁，避開 `beforeunload` 自動存檔競爭；(4) 驗隱藏或關閉狀態須明確指定 `state: "hidden"`。
 - **狀態首次寫入防呆與 Playwright 關閉驗證**：判斷「值有變更才落盤」時，嚴禁用目標值作為 `load()` 為 `null` 的預設物件（須顯式判斷 `!existing || existing.k !== target`）；所有切書入口（書櫃卡片、`lib-open`、優先閱讀）必同步呼叫 `syncActiveChapterReadingState` 與 `persistIndexOnly()`。Playwright 驗證彈窗隱藏須等元素本體 `waitForSelector("#id", { state: "hidden" })`，嚴禁寫 `#id.hidden` 造成未關前即放行的假綠燈。
 - **前景監聽單一入口與生成管線語意閉環**：`app.js` 全檔僅允許單一 `visibilitychange` 監聽器（定時靜默續期須具防重入守衛 `_gdriveSilentRenewTimer`）；`generateChapterPosts` 任何提前結束點嚴禁裸回 `false`，須顯式區分正常略過（`SKIPPED`，落盤 `skipped` 且不記失敗清單）、缺原文暫停（`MISSING_CHAPTER_DATA`，`pauseQueue: true` 退回隊首防止後續排隊瞬間空轉燒光）、空原文（`EMPTY_SOURCE`）與中止（`ABORTED`）。
+- **非連續章節共用索引、失敗不誤配與精準回報底線**：章節陣列位置（`pos`）與真實編號（`index`/`idx`）嚴禁混用；查找、換章、預抓、進度條與錯誤顯示一律走共用工具（`getChapterIdx` / `findChapterPosByIdx` / `findChapterByIdx` / `getNextChapterInfo`），查無或遇空字串／越界須回 `null`／`-1`（嚴禁退回 `chapters[0]` 張冠李戴）；批次移除佇列以過濾前後差值回報實際筆數；跨裝置同步遇雲端 `chapters: []` 必觸發防倒退熔斷，由 `tests/regression.js` E21 守門。
 
 ## 見微知著三問（修 1 錯前，先查 1 類與上游）
 凡遇任何單點 Bug、畫面怪異或異常數值，**嚴禁頭痛醫頭腳痛醫腳**；動手修補前必先唯讀清查三件事：
@@ -88,11 +89,11 @@
 3. **升級成通則防線（Class-Level Invariant）**：改用共用元件或整類自動化通則測試一刀封死，不靠人腦記憶。
 
 ## 系統性風險雷達（Top 5 斷層帶，持續滾動更新）
-- **斷層 A（無防呆高危批次與自動排隊）**：如「全部生成」缺少確認窗、或快取未載入時誤判已生成章節為待生成。
-- **斷層 B（跨裝置分檔同步分裂）**：多裝置 `rev` 衝突、文／圖檔不同步或本機／雲端書本 ID 脫節。
-- **斷層 C（單檔大程式碼耦合）**：`app.js` 手動列舉清單（如分頁陣列）易與 `index.html` 脫節，須改自動掃描或加通則測試。
+- **斷層 A（無防呆高危批次與自動排隊｜v156 部分收斂）**：已封死「全部生成／清空佇列」確認防呆、`gen-ch` 延遲載入跨書防覆蓋與非連續章節共用索引（E11/E19/E21）；持續巡檢其餘章節與上傳批次動作。
+- **斷層 B（跨裝置分檔同步分裂｜v156 強化中）**：已補齊 `PersistentDB.clearAll`＋`__xstudyResetting` 防復活與雲端空章節 `[]` 防倒退熔斷（E20/E21）；持續關注多機 `rev` 衝突與文／圖檔同步邊界。
+- **斷層 C（單檔大程式碼耦合）**：`app.js` 手動列舉清單（如分頁陣列、動作分派）易與 `index.html` 脫節，持續以自動掃描與 E12/E19 零孤兒 action 通則測試守門。
 - **斷層 D（耗時按鈕缺乏統一生命週期｜v154 已收斂）**：全站 15 支雲端／備份／時光機耗時函式已全面納入 `runWithBusyButton`／`startDriveOpProgress` 與 E17 通則測試守門；未來新增任何耗時按鈕須持續接入共用引擎並補入清單。
-- **斷層 E（長佇列與大教材效能邊界）**：佇列與列表須維持線性演算法與分頁／上限渲染，避免 DOM 過載。
+- **斷層 E（長佇列與大教材效能邊界｜v156 強化中）**：書櫃與雙佇列面板已完成線性化與 50 筆上限渲染（E10/E19/E20）；待續查 `renderStagedUploads` 與大檔上傳／重切分邊界。
 
 ## 跨帳號技能同步紀律
 - **更新技能必附跨帳號升級母版**：凡建立或修改任何自訂技能（如「打包目前對話」），完成後必主動附上一段可直接複製貼給其他帳號同步升級的完整母版指令，避免跨帳號技能版本漂移。
