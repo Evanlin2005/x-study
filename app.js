@@ -2518,24 +2518,41 @@
   window.openGenErrorModal = openGenErrorModal;
   let genEpoch = 0;
   let isQueueDragging = false;
-  function findChapterByIdx(book, chIdx) {
-    if (!book || !Array.isArray(book.chapters)) return null;
-    if (chIdx === undefined || chIdx === null || (typeof chIdx === "string" && chIdx.trim() === "")) return null;
-    const target = Number(chIdx);
-    if (!Number.isFinite(target) || target < 0) return null;
+  function getChapterIdx(c, fallbackIdx) {
     const parseChNum = function (v) {
       if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) return NaN;
       const n = Number(v);
       return Number.isFinite(n) ? n : NaN;
     };
-    const found = book.chapters.find(function (c, i) {
-      if (!c) return false;
-      let ci = parseChNum(c.index);
-      if (isNaN(ci)) ci = parseChNum(c.idx);
-      if (isNaN(ci)) ci = i;
-      return ci === target;
+    if (!c) return fallbackIdx;
+    let ci = parseChNum(c.index);
+    if (isNaN(ci)) ci = parseChNum(c.idx);
+    return isNaN(ci) ? fallbackIdx : ci;
+  }
+  function findChapterPosByIdx(book, chIdx) {
+    if (!book || !Array.isArray(book.chapters)) return -1;
+    if (chIdx === undefined || chIdx === null || (typeof chIdx === "string" && chIdx.trim() === "")) return -1;
+    const target = Number(chIdx);
+    if (!Number.isFinite(target) || target < 0) return -1;
+    return book.chapters.findIndex(function (c, i) {
+      return !!c && getChapterIdx(c, i) === target;
     });
-    return found || null;
+  }
+  function findChapterByIdx(book, chIdx) {
+    const pos = findChapterPosByIdx(book, chIdx);
+    return pos >= 0 ? book.chapters[pos] : null;
+  }
+  function getNextChapterInfo(book, curChIdx, wrap) {
+    if (!book || !Array.isArray(book.chapters) || book.chapters.length === 0) return null;
+    const pos = findChapterPosByIdx(book, curChIdx);
+    let nextPos = pos >= 0 ? pos + 1 : -1;
+    if (nextPos < 0 || nextPos >= book.chapters.length) {
+      if (!wrap) return null;
+      nextPos = 0;
+    }
+    const ch = book.chapters[nextPos];
+    if (!ch) return null;
+    return { ch: ch, chIdx: getChapterIdx(ch, nextPos), pos: nextPos };
   }
   let activeGenTask = null;
   let genAbortRequested = false;
@@ -9195,8 +9212,8 @@
       window._waitingEtaTimer = null;
     }
 
-    const nextCh = book.chapters && book.chapters[nextIdx];
-    const chTitle = nextCh ? (nextCh.title || ("第 " + (nextIdx + 1) + " 章")) : ("第 " + (nextIdx + 1) + " 章");
+    const nextCh = findChapterByIdx(book, nextIdx);
+    const chTitle = nextCh ? (nextCh.title || ("第 " + (Number(nextIdx) + 1) + " 章")) : ("第 " + (Number(nextIdx) + 1) + " 章");
     const waitInfo = typeof estimateWaitForTarget === "function" ? estimateWaitForTarget(book.id, nextIdx) : { remainingMs: 30000 };
     const recs = findRecommendedReadyChapters(book.id, nextIdx, 2);
 
@@ -12114,7 +12131,7 @@
           (state.books || []).find(function (b) {
             return b.id === p._bookId;
           }) || getCurrentBook();
-        const chMeta = book && book.chapters && book.chapters[p._chIdx];
+        const chMeta = findChapterByIdx(book, p._chIdx);
         const chTitle = (chMeta && chMeta.title) || p.chapter || "核心重點";
         if (state.customApiKey && state.customApiKey.trim()) {
           const deepSchema = {
@@ -12893,17 +12910,13 @@
       }) || getCurrentBook();
       if (!book || !book.chapters) return;
 
-      const targetIndices = [chIdx, chIdx + 1];
+      const nextInfo = getNextChapterInfo(book, chIdx, false);
+      const targetIndices = nextInfo ? [chIdx, nextInfo.chIdx] : [chIdx];
 
       for (let c = 0; c < targetIndices.length; c++) {
         if (activeGenTask !== null || genQueue.length > 0 || window._isAutoGeneratingNextChapter || !isPregenDeepEnabled()) break;
         const curTargetIdx = targetIndices[c];
-        if (typeof curTargetIdx !== "number" || isNaN(curTargetIdx) || curTargetIdx < 0 || curTargetIdx >= book.chapters.length) continue;
-
-        const targetMeta = book.chapters.find(function (ch, idx) {
-          const cIdx = ch.index !== undefined && ch.index !== null ? ch.index : (ch.idx !== undefined && ch.idx !== null ? ch.idx : idx);
-          return cIdx === curTargetIdx;
-        }) || book.chapters[curTargetIdx];
+        const targetMeta = findChapterByIdx(book, curTargetIdx);
         if (!targetMeta) continue;
 
         await ensureChapter(bookId, curTargetIdx);
