@@ -5643,7 +5643,7 @@
             chActionBtnHTML = '<button class="btn" style="min-height:30px; padding:4px 10px; font-size:12px; font-weight:600; background:transparent; color:var(--text-muted); border:1px solid var(--border); border-radius:9999px; display:inline-flex; align-items:center; gap:4px;" disabled>' + clockIcon + ' 排隊</button>';
           } else if (!isReady) {
             chActionBtnHTML = '<div style="display:flex; align-items:center; gap:4px;">' +
-              '<button class="btn" style="min-height:30px; padding:4px 12px; font-size:12px; font-weight:700; background:var(--text); color:var(--bg); border-radius:9999px; border:none;" data-action="gen-ch" data-ch="' + chIdx + '" type="button">生成</button>' +
+              '<button class="btn" style="min-height:30px; padding:4px 12px; font-size:12px; font-weight:700; background:var(--text); color:var(--bg); border-radius:9999px; border:none;" data-action="gen-ch" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + chIdx + '" type="button">生成</button>' +
               menuBtnHTML +
               '</div>';
           } else {
@@ -5657,7 +5657,7 @@
             (isCurrent ? " active-book" : "") +
             '" data-chapter-row="true" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + chIdx + '"' + (isCurrent ? ' data-active-chapter="true"' : '') + '><div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">' +
             (isReady
-              ? '<div data-action="open-ch" data-ch="' +
+              ? '<div data-action="open-ch" data-book-id="' + escapeHtml(book.id) + '" data-ch="' +
                 chIdx +
                 '" style="cursor:pointer; flex:1; min-width:0;">'
               : '<div style="flex:1; min-width:0;">') +
@@ -8555,22 +8555,24 @@
       showToast("目前沒有可用的教材");
       return;
     }
-    const totalCh = book.chapters ? book.chapters.length : 0;
-    const curIdx = state.selectedChapterIdx >= 0 ? state.selectedChapterIdx : 0;
-    const pct = totalCh > 0 ? ((curIdx + 1) / totalCh) * 100 : 0;
+    const totalCh = Array.isArray(book.chapters) ? book.chapters.length : 0;
+    const rawCurPos = findChapterPosByIdx(book, state.selectedChapterIdx);
+    const curPos = rawCurPos >= 0 ? rawCurPos : 0;
+    const pct = totalCh > 0 ? Math.min(100, Math.max(0, ((curPos + 1) / totalCh) * 100)) : 0;
 
     let listHtml = "";
-    if (book.chapters && book.chapters.length > 0) {
+    if (totalCh > 0) {
       listHtml = book.chapters.map(function (ch, idx) {
-        const isCurrent = state.selectedChapterIdx === idx;
-        const k = chKey(book.id, idx);
+        const cIdx = getChapterIdx(ch, idx);
+        const isCurrent = state.selectedChapterIdx >= 0 && Number(state.selectedChapterIdx) === cIdx;
+        const k = chKey(book.id, cIdx);
         const st = (state.chapterStats && state.chapterStats[k]) || {};
         const rounds = st.rounds || 0;
         const cache = chapterCache[k];
         const isReady = ch.status === "ready" || (cache && cache.posts && cache.posts.length > 0);
         const statText = rounds > 0 ? "已滑 " + rounds + " 輪" : (isReady ? "已生成" : "");
         return [
-          '<div class="progress-item ' + (isCurrent ? "active-progress" : "") + '" data-action="jump-progress-chapter" data-ch="' + idx + '" style="display:flex; align-items:center; justify-content:space-between; padding:10px 14px; border-bottom:1px solid var(--border); cursor:pointer; background:' + (isCurrent ? 'var(--xblue-soft)' : 'transparent') + '; border-left:' + (isCurrent ? '4px solid var(--xblue)' : '4px solid transparent') + '; transition:background 0.15s ease;">',
+          '<div class="progress-item ' + (isCurrent ? "active-progress" : "") + '" data-action="jump-progress-chapter" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + cIdx + '" style="display:flex; align-items:center; justify-content:space-between; padding:10px 14px; border-bottom:1px solid var(--border); cursor:pointer; background:' + (isCurrent ? 'var(--xblue-soft)' : 'transparent') + '; border-left:' + (isCurrent ? '4px solid var(--xblue)' : '4px solid transparent') + '; transition:background 0.15s ease;">',
           '  <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">',
           '    <span style="font-weight:800; font-size:13px; color:var(--text); white-space:nowrap;">第 ' + (idx + 1) + ' 章</span>',
           '    <span style="font-size:13px; color:var(--text-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escapeHtml(ch.title || '第 ' + (idx + 1) + ' 章') + '</span>',
@@ -8587,7 +8589,7 @@
       '<div style="display:flex; flex-direction:column; gap:12px;">',
       '  <div style="display:flex; justify-content:space-between; align-items:center; font-size:13.5px; font-weight:800;">',
       '    <span>閱讀進度</span>',
-      '    <span>第 ' + (state.selectedChapterIdx >= 0 ? state.selectedChapterIdx + 1 : 1) + ' / ' + totalCh + ' 章</span>',
+      '    <span>第 ' + (totalCh > 0 ? (curPos + 1) : 0) + ' / ' + totalCh + ' 章</span>',
       '  </div>',
       '  <div style="width:100%; height:6px; background:var(--surface-2); border-radius:3px; overflow:hidden;">',
       '    <div style="width:' + pct + '%; height:100%; background:var(--xblue); border-radius:3px; transition:width 0.3s ease;"></div>',
@@ -11531,12 +11533,18 @@
       openProgressModal();
     } else if (action === "jump-progress-chapter") {
       const chIdx = parseInt(ds.ch, 10);
-      const _b = getCurrentBook();
-      if (_b && !isNaN(chIdx) && chIdx >= 0 && chIdx < _b.chapters.length) {
+      const targetBookId = ds.bookId || state.currentBookId;
+      const _b = ds.bookId
+        ? (state.books || []).find(function (x) { return String(x.id) === String(targetBookId); })
+        : getCurrentBook();
+      if (_b && !isNaN(chIdx) && findChapterPosByIdx(_b, chIdx) >= 0) {
         captureCurrentReadingAnchor();
+        state.currentBookId = _b.id;
         state.selectedChapterIdx = chIdx;
         state.activeTab = "recommend";
         renderedRounds = 1;
+        syncActiveChapterReadingState(_b.id, chIdx);
+        persistIndexOnly();
         renderChapterBar();
         renderFeed(true);
         closeModal("progress-modal");
@@ -12329,9 +12337,21 @@
             ? ds.chIdx
             : ds.index;
       const parsed = parseInt(rawCh, 10);
+      const targetBook = ds.bookId
+        ? (state.books || []).find(function (x) { return String(x.id) === String(ds.bookId); })
+        : getCurrentBook();
+      if (ds.bookId && !targetBook) return;
+      if (targetBook && String(state.currentBookId) !== String(targetBook.id)) {
+        captureCurrentReadingAnchor();
+        state.currentBookId = targetBook.id;
+      }
       state.selectedChapterIdx = isNaN(parsed) ? 0 : parsed;
+      if (targetBook && Array.isArray(targetBook.chapters) && targetBook.chapters.length > 0 && findChapterPosByIdx(targetBook, state.selectedChapterIdx) < 0) {
+        state.selectedChapterIdx = getChapterIdx(targetBook.chapters[0], 0);
+      }
       state.activeTab = "recommend";
       syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
+      persistIndexOnly();
       syncTabActiveUI();
       closeModal("library-modal");
       renderChapterBar();
@@ -12352,14 +12372,11 @@
       const targetBookId = ds.bookId || (getCurrentBook() ? getCurrentBook().id : state.currentBookId);
       const book = (state.books || []).find(function (x) {
         return String(x.id) === String(targetBookId);
-      }) || getCurrentBook();
+      }) || (ds.bookId ? null : getCurrentBook());
       const bookId = book ? book.id : targetBookId;
       const chIdx = parseInt(rawCh, 10);
       if (!book || isNaN(chIdx)) return;
-      const ch = book.chapters ? book.chapters.find(function (c, idx) {
-        const cIdx = c.index !== undefined && c.index !== null ? c.index : (c.idx !== undefined && c.idx !== null ? c.idx : idx);
-        return Number(cIdx) === chIdx;
-      }) : null;
+      const ch = findChapterByIdx(book, chIdx);
       const cache = chapterCache[chKey(book.id, chIdx)] || null;
       const posts = cache && Array.isArray(cache.posts) ? cache.posts : [];
       const hasExistingPosts = (Array.isArray(posts) && posts.length > 0) || (!cache && Number((ch && ch.postCount) || 0) > 0);
@@ -12400,9 +12417,9 @@
       const bookId = ds.bookId;
       const chIdx = parseInt(ds.ch, 10);
       const b = state.books.find(function (x) {
-        return x.id === bookId;
+        return String(x.id) === String(bookId);
       });
-      if (b) {
+      if (b && !isNaN(chIdx) && findChapterByIdx(b, chIdx)) {
         if (confirm("確定要將此章節的複習輪數歸零嗎？")) {
           const k = chKey(bookId, chIdx);
           if (state.chapterStats && state.chapterStats[k]) {
@@ -12731,13 +12748,10 @@
     } else if (action === "ai-ch-title") {
       const bookId = ds.bookId;
       const chIdx = parseInt(ds.ch, 10);
-      const book = state.books.find(function(b) { return b.id === bookId; });
+      const book = state.books.find(function(b) { return String(b.id) === String(bookId); });
       const titleIn = document.getElementById("dlg-ch-title");
-      if (!book) return;
-      const ch = book.chapters.find(function(c, i) {
-        const idx = c.index !== undefined && c.index !== null ? c.index : (c.idx !== undefined && c.idx !== null ? c.idx : i);
-        return idx === chIdx;
-      });
+      if (!book || isNaN(chIdx)) return;
+      const ch = findChapterByIdx(book, chIdx);
       if (!ch) return;
       const cacheKey = bookId + "_" + chIdx;
       if (aiChTitleCache.length > 0 && aiChLastKey === cacheKey) {
@@ -12812,14 +12826,11 @@
     } else if (action === "confirm-rename-ch") {
       const bookId = ds.bookId;
       const chIdx = parseInt(ds.ch, 10);
-      const book = state.books.find(function(b) { return b.id === bookId; });
+      const book = state.books.find(function(b) { return String(b.id) === String(bookId); });
       const titleIn = document.getElementById("dlg-ch-title");
       const newTitle = titleIn ? titleIn.value.trim() : "";
-      if (book && newTitle) {
-        const ch = book.chapters.find(function(c, i) {
-          const idx = c.index !== undefined && c.index !== null ? c.index : (c.idx !== undefined && c.idx !== null ? c.idx : i);
-          return idx === chIdx;
-        });
+      if (book && newTitle && !isNaN(chIdx)) {
+        const ch = findChapterByIdx(book, chIdx);
         if (ch) {
           ch.title = newTitle;
           book.updatedAt = Date.now();
