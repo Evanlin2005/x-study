@@ -17,6 +17,7 @@
 - **10 檔縮放封頂（防 3.5x 疊加與頂部卡死）**：工具彈窗／抽屜／Toast 僅在 `body > #id` 頂層套用 `--ui-chrome-zoom`（封頂 `1.25x`），嚴禁在 `.modal-box` 或 `.book-card` 重複套 `zoom`；`.modal-backdrop, .dialog-backdrop` 維持 `align-items: flex-start !important; overflow-y: auto !important;` 搭 `.modal-box { margin: auto !important; }`；浮動定位（`.x-popover-menu`、`.x-longpress-tip`）設 `left/top` 前須除以自身 `zoom`。
 - **長按、手勢與互動規範**：
   - 攔截放手誤觸的 `click` 監聽須掛在 **capture 階段（第三參數 `true`）**；長按目標為 `<button>` 時不可用 `e.target.closest("button")` 誤擋自身。
+  - **防誤觸鎖必隨新 `pointerdown`／`mousedown` 清零**：拖曳或長按放手後暫攔 `click` 的旗標或倒數鎖，須於 capture 階段偵測到下一次 `pointerdown`（或滑鼠 `mousedown`）立即清零，避免跨元件拖放未觸發合成 `click` 時吃掉使用者的下一次真實點擊；燈箱放大狀態須同時支援觸控與滑鼠拖曳平移（阻斷 `dragstart` 並設游標 `grab`/`grabbing`）。
   - 書名／章節卡長按改名固定 `1000ms`、位移 > `8px` 取消，彈窗／選單內點擊不受 `isLongPressTriggered` 攔截；按鈕長按氣泡獨立用 `isTipTriggered`（`500ms`、位移 > `8px` 取消）。
   - 雙擊判定須分開記錄 `downX/Y`（防拖曳）與 `lastTapX/Y`（判雙擊）；燈箱縮放與滑動以 JS 接管，放大時停用左右滑返回；點 `.modal-backdrop` 灰區自動關閉（測驗與 Reels 除外）。
 - **事件與參數檢查**：呼叫 `handleAction` 須用 `(action字串, btn)` 簽名；動態按鈕須帶齊 `data-book-id`、`data-ch` 等必要屬性。
@@ -77,6 +78,7 @@
 - **耗時／雲端按鈕防連點與還原規範**：凡涉及雲端、備份或網路等待的按鈕，一律優先共用 `runWithBusyButton` 或 `startDriveOpProgress`（防重入鎖、點擊瞬間禁用並改字、階段進度或跳動秒數、`finally` 強制還原；登入後狀態改字者設 `preserveTextOnFinish: true`），並由 `tests/regression.js` E16–E17 永久通則測試自動守門。
 - **工程施工細則（原心法整併入庫）**：(1) 先唯讀查清全部相關路徑再開刀，不邊猜邊貼補丁；(2) 跨模組鍵名、符號與檔名嚴禁憑印象猜測，必以邊界案例鎖死；(3) 改造舊按鈕前必先查清並拆除同名舊開關；(4) 備份／還原點一律做獨立深拷貝副本；(5) 節流防抖須同時比對內容是否重大變動；(6) 視覺底線同步轉入自動化檢查；(7) 封版前雙問體檢、封版後盤點 `.md` 形成閉環。
 - **Playwright 無頭瀏覽器雙測試驗收紀律**：封版前必執行 `npm test` 與 `npm run test:ui`（手機 390×844 ＋ 平板 768×1024 雙視窗）；撰寫 Playwright 測試必遵守：(1) 離線攔截所有外網連線；(2) 停用 Service Worker（`serviceWorkers: "block"`）；(3) 涉及冷啟動或長佇列測試須開獨立乾淨分頁、先經同源靜態檔（如 `/manifest.json`）寫入模擬資料再進首頁，避開 `beforeunload` 自動存檔競爭；(4) 驗隱藏或關閉狀態須明確指定 `state: "hidden"`。
+- **狀態首次寫入防呆與 Playwright 關閉驗證**：判斷「值有變更才落盤」時，嚴禁用目標值作為 `load()` 為 `null` 的預設物件（須顯式判斷 `!existing || existing.k !== target`）；所有切書入口（書櫃卡片、`lib-open`、優先閱讀）必同步呼叫 `syncActiveChapterReadingState` 與 `persistIndexOnly()`。Playwright 驗證彈窗隱藏須等元素本體 `waitForSelector("#id", { state: "hidden" })`，嚴禁寫 `#id.hidden` 造成未關前即放行的假綠燈。
 - **前景監聽單一入口與生成管線語意閉環**：`app.js` 全檔僅允許單一 `visibilitychange` 監聽器（定時靜默續期須具防重入守衛 `_gdriveSilentRenewTimer`）；`generateChapterPosts` 任何提前結束點嚴禁裸回 `false`，須顯式區分正常略過（`SKIPPED`，落盤 `skipped` 且不記失敗清單）、缺原文暫停（`MISSING_CHAPTER_DATA`，`pauseQueue: true` 退回隊首防止後續排隊瞬間空轉燒光）、空原文（`EMPTY_SOURCE`）與中止（`ABORTED`）。
 
 ## 見微知著三問（修 1 錯前，先查 1 類與上游）
