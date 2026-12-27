@@ -193,7 +193,7 @@ function createEnv() {
       set genFailedTasks(v) { genFailedTasks = v; },
       get genErrorLogs() { return genErrorLogs; },
       chapterCache, classifyGenError, runWithBusyButton, handleDrivePush, splitPagesIntoExactChapters, moveBookToFolder, handleDrivePull,
-      DriveSync, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, removeSelectedQueueItems, renderGenRecoveryCard, syncHeaderChapterUI, buildQuickChapterBarHTML, buildRoundDividerHTML, get queueSelectedKeys() { return queueSelectedKeys; }, get stagedUploads() { return stagedUploads; }, set stagedUploads(v) { stagedUploads = v; }, openProgressModal, renderStagedUploads, commitStagedUploads,
+      DriveSync, readGDriveJson, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, removeSelectedQueueItems, renderGenRecoveryCard, syncHeaderChapterUI, buildQuickChapterBarHTML, buildRoundDividerHTML, get queueSelectedKeys() { return queueSelectedKeys; }, get stagedUploads() { return stagedUploads; }, set stagedUploads(v) { stagedUploads = v; }, openProgressModal, renderStagedUploads, commitStagedUploads,
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
       deleteBookCompletely, deleteFolderById, confirmResetAll, renderGenQueuePanel, loadReadingState, saveReadingState,
@@ -2014,6 +2014,311 @@ function createEnv() {
         await triggerWindowEvent("DOMContentLoaded");
         assert.strictEqual(api.state.currentBookId, "book_gap_boot", "3C 開機須選中跳號書");
         assert.strictEqual(api.state.selectedChapterIdx, 2, "3C 失效章節號(99/0) 開機須自動回退至首章真實編號 2");
+      } finally {
+        cleanupTimers();
+      }
+    }
+  });
+
+  await runTest("E24. 同步 S1 防線：readGDriveJson 錯誤區分、統一互斥鎖、衝突不遞迴與索引版號清暫態", async () => {
+    const mkRes = (status, body) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      text: async () => body,
+      json: async () => JSON.parse(body)
+    });
+
+    // 1) readGDriveJson 區分查無檔案/404 與 HTTP 非 OK/空內容/損毀 JSON
+    {
+      const { api, setMockFetch, cleanupTimers } = createEnv();
+      try {
+        api.setGDriveLoggedIn(true);
+
+        // 1A) 查無檔案 -> null
+        setMockFetch(async () => mkRes(200, JSON.stringify({ files: [] })));
+        assert.strictEqual(await api.readGDriveJson("fid", "index.json"), null, "查無檔案應回傳 null");
+
+        // 1B) 檔案清單有 ID 但下載 404 -> null
+        setMockFetch(async (url) => {
+          if (url.includes("?q=")) return mkRes(200, JSON.stringify({ files: [{ id: "file_1" }] }));
+          return mkRes(404, "not found");
+        });
+        assert.strictEqual(await api.readGDriveJson("fid", "index.json"), null, "HTTP 404 應回傳 null");
+
+        // 1C) 下載 HTTP 503 -> 必須拋錯，絕不可回傳 null 擊穿 CAS
+        setMockFetch(async (url) => {
+          if (url.includes("?q=")) return mkRes(200, JSON.stringify({ files: [{ id: "file_1" }] }));
+          return mkRes(503, "Service Unavailable");
+        });
+        let err503 = null;
+        try { await api.readGDriveJson("fid", "index.json"); } catch (e) { err503 = e; }
+        assert(err503 && /503/.test(err503.message), "HTTP 503 必須拋錯而非吞成 null");
+
+        // 1D) 空白內容 -> 必須拋錯
+        setMockFetch(async (url) => {
+          if (url.includes("?q=")) return mkRes(200, JSON.stringify({ files: [{ id: "file_1" }] }));
+          return mkRes(200, "   ");
+        });
+        let errEmpty = null;
+        try { await api.readGDriveJson("fid", "index.json"); } catch (e) { errEmpty = e; }
+        assert(errEmpty && /空/.test(errEmpty.message), "空白內容必須拋錯而非回傳 null");
+
+        // 1E) JSON 損毀 -> 必須拋錯
+        setMockFetch(async (url) => {
+          if (url.includes("?q=")) return mkRes(200, JSON.stringify({ files: [{ id: "file_1" }] }));
+          return mkRes(200, "{broken_json");
+        });
+        let errJson = null;
+        try { await api.readGDriveJson("fid", "index.json"); } catch (e) { errJson = e; }
+        assert(errJson && /JSON/.test(errJson.message), "損毀 JSON 必須拋錯而非回傳 null");
+
+        // 1F) 正常 JSON -> 正確解析
+        setMockFetch(async (url) => {
+          if (url.includes("?q=")) return mkRes(200, JSON.stringify({ files: [{ id: "file_1" }] }));
+          return mkRes(200, JSON.stringify({ syncRev: 8, ok: true }));
+        });
+        const good = await api.readGDriveJson("fid", "index.json");
+        assert.strictEqual(good.syncRev, 8, "正常 JSON 須正確解析");
+      } finally {
+        cleanupTimers();
+      }
+    }
+
+    // 2) load_index 拋錯（HTTP 503 / 損毀）時 DriveSync.flush 絕不可寫入雲端
+    {
+      const { api, lsMap, cleanupTimers } = createEnv();
+      try {
+        api.DriveSync.cfg.connected = true;
+        api.setGDriveLoggedIn(true);
+        api.DriveSync.hydrated = true;
+        api.DriveSync.cloudVersionBlocked = false;
+        api.DriveSync.setLocalBaseRev(3);
+        api.DriveSync.dirtyIndex = true;
+        let saved = 0;
+        api.DriveSync.call = async (act) => {
+          if (act === "load_index") throw new Error("讀取雲端檔案 index.json 失敗（HTTP 503）");
+          if (act === "save_index" || act === "save_book") saved++;
+          return { ok: true };
+        };
+        await api.DriveSync.flush();
+        assert.strictEqual(saved, 0, "load_index 失敗時絕不可跳過 CAS 直接覆蓋雲端");
+        assert.strictEqual(api.DriveSync.dirtyIndex, true, "load_index 失敗須保留 dirtyIndex");
+        assert.strictEqual(lsMap.get("xstudy_pending_index_sync"), "1", "load_index 失敗須保留 pending 旗標");
+        assert.strictEqual(api.DriveSync.inFlight, false, "失敗後須釋放 inFlight");
+      } finally {
+        cleanupTimers();
+      }
+    }
+
+    // 3) 衝突改拉雲端：禁止 finally 遞迴重入、禁止搶跑反推、且 cancel 時鎖回 hydrated=false
+    {
+      const { api, lsMap, cleanupTimers } = createEnv();
+      try {
+        api.DriveSync.cfg.connected = true;
+        api.DriveSync.cfg.autoSync = true;
+        api.setGDriveLoggedIn(true);
+        api.DriveSync.hydrated = true;
+        api.DriveSync.cloudVersionBlocked = false;
+        api.DriveSync.setLocalBaseRev(2);
+        api.DriveSync.dirtyIndex = true;
+        lsMap.set("xstudy_pending_index_sync", "1");
+
+        let loadIndexCalls = 0;
+        let loadAllCalls = 0;
+        let saveIndexCalls = 0;
+        api.DriveSync.call = async (act) => {
+          if (act === "load_index") {
+            loadIndexCalls++;
+            return { ok: true, data: { syncRev: 5, lastWriterAppVerNum: 156, schemaVersion: 6 } };
+          }
+          if (act === "load_all") {
+            loadAllCalls++;
+            return {
+              ok: true,
+              index: { syncRev: 5, lastWriterAppVerNum: 156, schemaVersion: 6, folders: [], books: [] },
+              books: {}
+            };
+          }
+          if (act === "save_index") saveIndexCalls++;
+          return { ok: true };
+        };
+        await api.DriveSync.flush();
+        assert.strictEqual(loadIndexCalls, 1, "衝突拉取結束後絕不可遞迴重入第二次 load_index");
+        assert.strictEqual(loadAllCalls, 1, "衝突時應恰好拉取雲端一次");
+        assert.strictEqual(saveIndexCalls, 0, "衝突時不可覆蓋雲端");
+        assert.strictEqual(api.DriveSync.localBaseRev, 5, "衝突拉取成功後 localBaseRev 須推進至 5");
+        assert.strictEqual(api.DriveSync.debounceTimer, null, "衝突拉取後 applyRestoredPayload 不得排程反推 debounce");
+        assert.strictEqual(api.DriveSync.inFlight, false, "衝突拉取結束後 inFlight 須釋放");
+      } finally {
+        cleanupTimers();
+      }
+    }
+
+    // 3B) 衝突拉取時使用者取消套用 (aborted) -> 不可遞迴、localBaseRev 不動、hydrated 鎖回 false
+    {
+      const env = createEnv();
+      const { api, cleanupTimers } = env;
+      try {
+        api.DriveSync.cfg.connected = true;
+        api.DriveSync.cfg.autoSync = true;
+        api.setGDriveLoggedIn(true);
+        api.DriveSync.hydrated = true;
+        api.DriveSync.cloudVersionBlocked = false;
+        api.DriveSync.setLocalBaseRev(2);
+        api.state.folders = [{ id: "f1", name: "F", icon: "📁" }];
+        api.state.books = [{ id: "bk1", title: "本地書", folderId: "f1", updatedAt: 5000, chapters: [{ index: 0, title: "C0", status: "ready" }] }];
+        api.DriveSync.dirtyIndex = true;
+        let loadIndexCalls = 0;
+        let saveIndexCalls = 0;
+        api.DriveSync.call = async (act) => {
+          if (act === "load_index") {
+            loadIndexCalls++;
+            return { ok: true, data: { syncRev: 6, lastWriterAppVerNum: 156, schemaVersion: 6 } };
+          }
+          if (act === "load_all") {
+            return {
+              ok: true,
+              index: {
+                syncRev: 6, lastWriterAppVerNum: 156, schemaVersion: 6, folders: [],
+                books: [{ id: "bk1", title: "本地書", folderId: "", updatedAt: 1000, chapters: [] }]
+              },
+              books: {}
+            };
+          }
+          if (act === "save_index") saveIndexCalls++;
+          return { ok: true };
+        };
+        env.setConfirmResult(false);
+        await api.DriveSync.flush();
+        assert.strictEqual(loadIndexCalls, 1, "取消套用後絕不可遞迴觸發第二次 flush");
+        assert.strictEqual(saveIndexCalls, 0, "取消套用後不可上傳覆蓋雲端");
+        assert.strictEqual(api.DriveSync.localBaseRev, 2, "取消套用時 localBaseRev 不得前進");
+        assert.strictEqual(api.DriveSync.hydrated, false, "取消套用時 hydrated 須鎖回 false");
+        assert.strictEqual(api.DriveSync.inFlight, false, "取消套用後 inFlight 須釋放");
+      } finally {
+        cleanupTimers();
+      }
+    }
+
+    // 4) 統一同步互斥鎖：手動 push / 手動 pull / 背景 flush 任一進行中時，其餘入口必須擋下
+    {
+      const mkDeferred = () => {
+        let resolve;
+        const promise = new Promise((r) => { resolve = r; });
+        return { promise, resolve };
+      };
+
+      // 4A) handleDrivePush 進行中 -> 擋住 flush 與 handleDrivePull
+      {
+        const { api, cleanupTimers } = createEnv();
+        try {
+          api.DriveSync.cfg.connected = true;
+          api.setGDriveLoggedIn(true);
+          api.DriveSync.hydrated = true;
+          api.DriveSync.dirtyIndex = true;
+          const gate = mkDeferred();
+          let calls = [];
+          api.DriveSync.call = async (act) => {
+            calls.push(act);
+            if (act === "load_index") return await gate.promise;
+            return { ok: true };
+          };
+          const pushP = api.handleDrivePush();
+          await Promise.resolve();
+          await api.DriveSync.flush();
+          const pullRes = await api.handleDrivePull({ silent: true });
+          assert.strictEqual(pullRes && pullRes.busy, true, "push 進行中時 handleDrivePull 須回傳 busy");
+          assert.deepStrictEqual(calls, ["load_index"], "push 進行中時 flush 與 pull 不可再發請求");
+          gate.resolve({ ok: true, data: { syncRev: 1, schemaVersion: 7 } });
+          await pushP;
+          // 同時驗證 5) handleDrivePush 攔截 remoteSchema > 6
+          assert.strictEqual(api.DriveSync.cloudVersionBlocked, true, "handleDrivePush 遇 schemaVersion > 6 須鎖定上傳");
+        } finally {
+          cleanupTimers();
+        }
+      }
+
+      // 4B) handleDrivePull 進行中 -> 擋住 flush 與 handleDrivePush
+      {
+        const { api, cleanupTimers } = createEnv();
+        try {
+          api.DriveSync.cfg.connected = true;
+          api.setGDriveLoggedIn(true);
+          api.DriveSync.hydrated = true;
+          api.DriveSync.dirtyIndex = true;
+          const gate = mkDeferred();
+          let calls = [];
+          api.DriveSync.call = async (act) => {
+            calls.push(act);
+            if (act === "load_all") return await gate.promise;
+            return { ok: true };
+          };
+          const pullP = api.handleDrivePull({ silent: true });
+          await Promise.resolve();
+          await api.DriveSync.flush();
+          const pushRes = await api.handleDrivePush();
+          assert.strictEqual(pushRes && pushRes.busy, true, "pull 進行中時 handleDrivePush 須回傳 busy");
+          assert.deepStrictEqual(calls, ["load_all"], "pull 進行中時 flush 與 push 不可再發請求");
+          gate.resolve({ ok: true, index: null, books: {} });
+          await pullP;
+        } finally {
+          cleanupTimers();
+        }
+      }
+
+      // 4C) 背景 DriveSync.flush 進行中 -> 擋住 handleDrivePush 與外部 handleDrivePull
+      {
+        const { api, cleanupTimers } = createEnv();
+        try {
+          api.DriveSync.cfg.connected = true;
+          api.setGDriveLoggedIn(true);
+          api.DriveSync.hydrated = true;
+          api.DriveSync.dirtyIndex = true;
+          const gate = mkDeferred();
+          let calls = [];
+          api.DriveSync.call = async (act) => {
+            calls.push(act);
+            if (act === "load_index") return await gate.promise;
+            return { ok: true };
+          };
+          const flushP = api.DriveSync.flush();
+          await Promise.resolve();
+          const pushRes = await api.handleDrivePush();
+          const pullRes = await api.handleDrivePull({ silent: true });
+          assert.strictEqual(pushRes && pushRes.busy, true, "flush 進行中時 handleDrivePush 須回傳 busy");
+          assert.strictEqual(pullRes && pullRes.busy, true, "flush 進行中時外部 handleDrivePull 須回傳 busy");
+          assert.deepStrictEqual(calls, ["load_index"], "flush 進行中時外部推拉不可再發請求");
+          gate.resolve({ ok: true, data: { syncRev: 1, lastWriterAppVerNum: 156, schemaVersion: 6 } });
+          await flushP;
+        } finally {
+          cleanupTimers();
+        }
+      }
+    }
+
+    // 6) buildSettingsIndex 補版號、syncRev、selectedChapterIdx，濾除 _ 暫態欄位且不改動記憶體原物件
+    {
+      const { api, cleanupTimers } = createEnv();
+      try {
+        api.DriveSync.setLocalBaseRev(12);
+        api.state.selectedChapterIdx = 5;
+        const rawBook = {
+          id: "bk_clean_e24",
+          title: "乾淨索引測試",
+          chapters: [{ index: 2, title: "Ch2" }],
+          _imgsSynced: true,
+          _isPriority: true
+        };
+        api.state.books = [rawBook];
+        const idx = api.buildSettingsIndex();
+        assert.strictEqual(idx.lastWriterAppVerNum, api.getSyncAppVerNum(), "索引須帶 lastWriterAppVerNum");
+        assert.strictEqual(idx.lastWriterAppVer, "v" + api.getSyncAppVerNum(), "索引須帶 lastWriterAppVer");
+        assert.strictEqual(idx.syncRev, 12, "索引須帶目前 syncRev");
+        assert.strictEqual(idx.selectedChapterIdx, 5, "索引須帶 selectedChapterIdx");
+        assert.strictEqual(idx.books[0]._imgsSynced, undefined, "索引不得包含暫態欄位 _imgsSynced");
+        assert.strictEqual(idx.books[0]._isPriority, undefined, "索引不得包含暫態欄位 _isPriority");
+        assert.strictEqual(rawBook._imgsSynced, true, "不得破壞記憶體中原書本的 _imgsSynced");
+        assert.strictEqual(rawBook.updatedAt, undefined, "buildSettingsIndex 不得副作用改寫原書本 updatedAt");
       } finally {
         cleanupTimers();
       }
