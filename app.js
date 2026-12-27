@@ -6951,11 +6951,15 @@
     area.classList.remove("hidden");
     btns.classList.remove("hidden");
 
+    const bookByHash = new Map();
+    (state.books || []).forEach(function (b) {
+      if (b && b.contentHash && !bookByHash.has(b.contentHash)) {
+        bookByHash.set(b.contentHash, b);
+      }
+    });
     area.innerHTML = stagedUploads
       .map(function (item, sIdx) {
-        const dupBook = state.books.find(function (b) {
-          return b.contentHash && b.contentHash === item.contentHash;
-        });
+        const dupBook = item.contentHash ? (bookByHash.get(item.contentHash) || null) : null;
         const gran = item.granularity || 2;
         const currentFolderId = item.folderId || "";
         let folderOptions = '<option value="">未分類</option>';
@@ -6989,7 +6993,7 @@
           '    </select>',
           '    <button type="button" class="btn btn-ghost" style="padding:4px 8px; font-size:11.5px; color:var(--xblue); white-space:nowrap;" data-action="inline-new-folder" data-sidx="' + sIdx + '">+ 新增資料夾</button>',
           '  </div>',
-          '  <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:4px;">🖼️ 圖片模式: ' + escapeHtml(item.imageMode) + ' | 已擷取高畫質圖表: ' + imgCount + ' 張</div>',
+          '  <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:4px;">圖片模式: ' + escapeHtml(item.imageMode) + ' | 已擷取高畫質圖表: ' + imgCount + ' 張</div>',
           '  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin:8px 0 4px;">',
           '    <span style="font-size:11.5px; color:var(--text-muted);">直接指定切成幾章（1–' + maxExactCh + '）：</span>',
           '    <div style="display:flex; align-items:center; gap:6px;">',
@@ -7100,9 +7104,10 @@
         newBook._isPriority = true;
       }
 
-      const dupIdx = state.books.findIndex(function (b) {
-        return b.contentHash === item.contentHash;
-      });
+      let overwrittenOldBook = null;
+      const dupIdx = item.contentHash ? state.books.findIndex(function (b) {
+        return !!(b && b.contentHash && b.contentHash === item.contentHash);
+      }) : -1;
       if (dupIdx > -1) {
         if (
           confirm(
@@ -7111,19 +7116,59 @@
               "」，要覆蓋它嗎？\n(取消則另存為新教材)",
           )
         ) {
-          newBook.id = state.books[dupIdx].id;
+          overwrittenOldBook = state.books[dupIdx];
+          newBook.id = overwrittenOldBook.id;
+          if (typeof stopBookGeneration === "function") {
+            stopBookGeneration(overwrittenOldBook.id, { silent: true });
+          }
+          if (window.__activeResplitTask && String(window.__activeResplitTask.bookId) === String(overwrittenOldBook.id)) {
+            if (typeof abortActiveResplit === "function") abortActiveResplit();
+          }
+          if (Array.isArray(genFailedTasks)) {
+            genFailedTasks = genFailedTasks.filter(function (t) { return String(t.bookId) !== String(overwrittenOldBook.id); });
+          }
+          const oldPrefix = String(overwrittenOldBook.id) + "__";
+          const oldChapters = Array.isArray(overwrittenOldBook.chapters) ? overwrittenOldBook.chapters : [];
+          const oldDelKeys = new Set();
+          for (let oc = 0; oc < oldChapters.length; oc++) {
+            oldDelKeys.add(chKey(overwrittenOldBook.id, getChapterIdx(oldChapters[oc], oc)));
+          }
+          Object.keys(chapterCache).forEach(function (ck) {
+            if (ck.indexOf(oldPrefix) === 0) oldDelKeys.add(ck);
+          });
+          for (const dk of oldDelKeys) {
+            delete chapterCache[dk];
+            if (typeof PersistentDB !== "undefined" && typeof PersistentDB.deleteChapter === "function") {
+              await PersistentDB.deleteChapter(dk);
+            }
+          }
+          if (state.chapterStats) {
+            Object.keys(state.chapterStats).forEach(function (sk) {
+              if (sk.indexOf(oldPrefix) === 0) delete state.chapterStats[sk];
+            });
+          }
+          const oldRs = loadReadingState();
+          if (oldRs && oldRs.chapters) {
+            const rsPrefix = String(overwrittenOldBook.id) + "::";
+            let rsChanged = false;
+            Object.keys(oldRs.chapters).forEach(function (rk) {
+              if (rk.indexOf(rsPrefix) === 0) {
+                delete oldRs.chapters[rk];
+                rsChanged = true;
+              }
+            });
+            if (rsChanged) {
+              oldRs.updatedAt = Date.now();
+              saveReadingState(oldRs);
+            }
+          }
           state.books.splice(dupIdx, 1);
         }
       }
 
       for (let j = 0; j < item.chapters.length; j++) {
         const ch = item.chapters[j];
-        const chIdx =
-          ch.index !== undefined && ch.index !== null
-            ? ch.index
-            : ch.idx !== undefined && ch.idx !== null
-              ? ch.idx
-              : j;
+        const chIdx = getChapterIdx(ch, j);
         const chPosts = Array.isArray(ch.posts) ? sanitizePosts(ch.posts) : [];
         const isReady = chPosts.length > 0;
         const chMeta = {
@@ -7142,7 +7187,7 @@
         const k = chKey(newBook.id, chIdx);
         const chImages = {};
         let imgCount = 0;
-        Object.keys(item.pageImages).forEach(function (p) {
+        Object.keys(item.pageImages || {}).forEach(function (p) {
           const pn = parseInt(p);
           if (pn >= ch.startPage && pn <= ch.endPage) {
             chImages[p] = item.pageImages[p];
@@ -7164,12 +7209,11 @@
       }
 
       state.books.unshift(newBook);
+      if (overwrittenOldBook && String(state.currentBookId) === String(newBook.id) && newBook.chapters.length > 0 && findChapterPosByIdx(newBook, state.selectedChapterIdx) < 0) {
+        state.selectedChapterIdx = getChapterIdx(newBook.chapters[0], 0);
+      }
       for (let j = 0; j < newBook.chapters.length; j++) {
-        const chIdx =
-          newBook.chapters[j].index !== undefined &&
-          newBook.chapters[j].index !== null
-            ? newBook.chapters[j].index
-            : j;
+        const chIdx = getChapterIdx(newBook.chapters[j], j);
         await persistChapterAndBook(newBook, chIdx);
       }
       createdBooks.push(newBook);
@@ -7203,7 +7247,7 @@
       const chIndices = [];
       for (let j = 0; j < targetCount; j++) {
         const ch = b.chapters[j];
-        const chIdx = ch.index !== undefined && ch.index !== null ? ch.index : (ch.idx !== undefined && ch.idx !== null ? ch.idx : j);
+        const chIdx = getChapterIdx(ch, j);
         chIndices.push(chIdx);
       }
       if (b._isPriority) {
@@ -7216,10 +7260,7 @@
       const pBook = priorityBooks[0];
       state.currentBookId = pBook.id;
       const firstCh = pBook.chapters && pBook.chapters[0];
-      state.selectedChapterIdx =
-        firstCh && firstCh.index !== undefined && firstCh.index !== null
-          ? firstCh.index
-          : 0;
+      state.selectedChapterIdx = firstCh ? getChapterIdx(firstCh, 0) : 0;
       state.activeTab = "recommend";
       syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
       persistIndexOnly();
@@ -12494,10 +12535,11 @@
     } else if (action === "merge-staged-ch") {
       const s = parseInt(ds.sidx, 10),
         c = parseInt(ds.cidx, 10);
-      if (c > 0 && stagedUploads[s]) {
+      if (stagedUploads[s] && Array.isArray(stagedUploads[s].chapters) && c > 0 && c < stagedUploads[s].chapters.length) {
         const chs = stagedUploads[s].chapters;
         const prev = chs[c - 1];
         const curr = chs[c];
+        if (!prev || !curr) return;
         prev.endPage = Math.max(prev.endPage || 1, curr.endPage || prev.endPage || 1);
         const mergedRaw = [prev.rawText || "", curr.rawText || ""].filter(Boolean).join("\n\n").trim();
         prev.rawText = mergedRaw;
@@ -12510,6 +12552,12 @@
         prev.visualPages = uniqNums(prev.visualPages, curr.visualPages);
         prev.scannedPages = uniqNums(prev.scannedPages, curr.scannedPages);
         chs.splice(c, 1);
+        chs.forEach(function (chItem, idx) {
+          if (chItem) {
+            chItem.index = idx;
+            if (chItem.idx !== undefined) delete chItem.idx;
+          }
+        });
         renderStagedUploads();
       }
     } else if (action === "toggle-staged-expand") {
