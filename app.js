@@ -1127,12 +1127,18 @@
     const fileId = await findGDriveFile(folderId, fileName);
     if (!fileId) return null;
     const res = await fetchGDrive(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`);
-    if (!res.ok) return null;
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw new Error("讀取雲端檔案 " + fileName + " 失敗（HTTP " + res.status + "）");
+    }
+    const text = await res.text();
+    if (!text || !text.trim()) {
+      throw new Error("雲端檔案 " + fileName + " 內容為空或讀取不完整");
+    }
     try {
-      const text = await res.text();
       return JSON.parse(text);
     } catch (e) {
-      return null;
+      throw new Error("雲端檔案 " + fileName + " JSON 格式損毀：" + (e && e.message ? e.message : String(e)));
     }
   }
 
@@ -1503,7 +1509,7 @@
       },
 
       async flush() {
-        if (!this.cfg.connected || !isGDriveLoggedIn() || this.inFlight) return;
+        if (!this.cfg.connected || !isGDriveLoggedIn() || this.inFlight || drivePushInFlight || drivePullInFlight) return;
         if (!this.hydrated || this.cloudVersionBlocked) return;
         if (!this.dirtyIndex && !Object.keys(this.dirtyBooks).length && !Object.keys(this.deletedBooks).length) {
           this.setStatus("synced");
@@ -1512,6 +1518,7 @@
         this.inFlight = true;
         this.setStatus("syncing");
         let hadError = false;
+        let conflictHandled = false;
         try {
           // CAS 樂觀鎖與新舊版本檢查：上傳前必先核對雲端版本號
           const chk = await this.call("load_index");
@@ -1528,9 +1535,11 @@
             }
             const remoteRev = Number(remoteIdx.syncRev || 0);
             if (remoteRev > (this.localBaseRev || 0)) {
-              // 雲端已有較新修訂版：中止上傳，改為安全拉取合併
-              this.inFlight = false;
-              await handleDrivePull({ silent: true, fromConflict: true });
+              // 雲端已有較新修訂版：中止上傳並維持 inFlight 鎖住外部併發，結束後禁止 finally 遞迴重入
+              conflictHandled = true;
+              clearTimeout(this.debounceTimer);
+              this.debounceTimer = null;
+              await handleDrivePull({ silent: true, fromConflict: true, _allowDuringFlush: true });
               return;
             }
           }
@@ -1595,7 +1604,7 @@
           }
         } finally {
           this.inFlight = false;
-          if (!hadError && !this.cloudVersionBlocked && this.hydrated && (this.dirtyIndex || Object.keys(this.dirtyBooks).length || Object.keys(this.deletedBooks).length)) {
+          if (!hadError && !conflictHandled && !this.cloudVersionBlocked && this.hydrated && (this.dirtyIndex || Object.keys(this.dirtyBooks).length || Object.keys(this.deletedBooks).length)) {
             this.flush();
           }
         }
@@ -3462,17 +3471,28 @@
   }
 
   function buildSettingsIndex() {
-    if (Array.isArray(state.books)) {
-      state.books.forEach(function (b) {
-        if (!b.updatedAt) b.updatedAt = Date.now();
-      });
-    }
+    const _verNum = getSyncAppVerNum();
+    const cleanBooks = Array.isArray(state.books)
+      ? state.books.map(function (b) {
+          if (!b || typeof b !== "object") return b;
+          const copy = {};
+          Object.keys(b).forEach(function (k) {
+            if (k.charAt(0) === "_") return;
+            copy[k] = b[k];
+          });
+          return copy;
+        })
+      : [];
     return {
       schemaVersion: 6,
+      syncRev: Number((DriveSync && DriveSync.localBaseRev) || 0),
+      lastWriterAppVer: "v" + _verNum,
+      lastWriterAppVerNum: _verNum,
       updatedAt: state.updatedAt || Date.now(),
       folders: state.folders,
-      books: state.books,
+      books: cleanBooks,
       currentBookId: state.currentBookId,
+      selectedChapterIdx: state.selectedChapterIdx,
       readingState: loadReadingState() || null,
       etaStats: (function () { try { return JSON.parse(localStorage.getItem("xstudy_eta_stats_v1") || "{}"); } catch (e) { return {}; } })(),
       customApiKey: (
@@ -3903,7 +3923,21 @@
     updateReelsModalUI();
     updateCloudSettingsUI();
 
-    if (localStorage.getItem("xstudy_pending_index_sync") === "1" && DriveSync.cfg.connected && isGDriveLoggedIn()) {
+    if (
+      indexData &&
+      Number(indexData.syncRev) > 0 &&
+      (opts.source === "auto-pull" || opts.source === "manual-pull" || opts.source === "auto-boot")
+    ) {
+      DriveSync.setLocalBaseRev(Number(indexData.syncRev));
+    }
+    if (
+      !opts.fromConflict &&
+      localStorage.getItem("xstudy_pending_index_sync") === "1" &&
+      DriveSync.cfg.connected &&
+      isGDriveLoggedIn() &&
+      !DriveSync.cloudVersionBlocked &&
+      DriveSync.hydrated
+    ) {
       DriveSync.enqueueIndex();
     }
   }
@@ -7741,8 +7775,8 @@
       showToast("雲端資料由較新版本寫入，請先重新整理網頁更新版本");
       return;
     }
-    if (drivePushInFlight) {
-      showToast("正在上載中，請稍候...");
+    if (drivePushInFlight || drivePullInFlight || DriveSync.inFlight) {
+      showToast(drivePushInFlight ? "正在上載中，請稍候..." : "雲端同步進行中，請稍候...");
       return { ok: false, busy: true };
     }
     return runWithBusyButton("drive-push", {
@@ -7770,9 +7804,10 @@
       const remoteIdx = chk && chk.data;
       const localVerNum = getSyncAppVerNum();
       const remoteVerNum = Number((remoteIdx && remoteIdx.lastWriterAppVerNum) || 0);
-      if (remoteVerNum && remoteVerNum > localVerNum) {
+      const remoteSchema = Number((remoteIdx && remoteIdx.schemaVersion) || 0);
+      if ((remoteVerNum && remoteVerNum > localVerNum) || remoteSchema > 6) {
         DriveSync.cloudVersionBlocked = true;
-        showToast("雲端資料由較新版本（v" + remoteVerNum + "）寫入，已禁止舊版上傳，請重新整理網頁");
+        showToast("雲端資料由較新版本（" + (remoteVerNum ? ("v" + remoteVerNum) : ("schema " + remoteSchema)) + "）寫入，已禁止舊版上傳，請重新整理網頁");
         return;
       }
       const remoteRev = Number((remoteIdx && remoteIdx.syncRev) || 0);
@@ -7850,8 +7885,8 @@
 
   async function handleDrivePull(opts) {
     const silent = !!(opts && opts.silent);
-    if (drivePullInFlight) {
-      if (!silent) showToast("正在下載中，請稍候...");
+    if (drivePullInFlight || drivePushInFlight || (DriveSync.inFlight && !(opts && opts._allowDuringFlush))) {
+      if (!silent) showToast(drivePullInFlight ? "正在下載中，請稍候..." : "雲端同步進行中，請稍候...");
       return { ok: false, busy: true };
     }
     return runWithBusyButton("drive-pull", {
@@ -7888,9 +7923,11 @@
       if (full && (full.index || full.books)) {
         const applyRes = await applyRestoredPayload(full.index, full.books, full.legacyChapters, {
           source: silent ? "auto-pull" : "manual-pull",
-          snapshotReason: silent ? "背景同步前自動備份" : "手動下載前自動備份"
+          snapshotReason: silent ? "背景同步前自動備份" : "手動下載前自動備份",
+          fromConflict: !!(opts && opts.fromConflict)
         });
         if (applyRes && applyRes.aborted) {
+          DriveSync.hydrated = false;
           DriveSync.setStatus("local");
           if (diag && !silent) diag.innerHTML = "已取消套用，保留本機目前資料";
           return;
