@@ -1632,9 +1632,12 @@
           const delIds = Object.keys(this.deletedBooks);
           for (let i = 0; i < delIds.length; i++) {
             const id = delIds[i];
+            const startDelSeq = (this._delSeq && this._delSeq[id]) || 0;
             await this.call("delete_book", { bookId: id });
-            delete this.deletedBooks[id];
-            this.persistSyncQueue();
+            if (this.deletedBooks[id] && ((this._delSeq && this._delSeq[id]) || 0) === startDelSeq) {
+              delete this.deletedBooks[id];
+              this.persistSyncQueue();
+            }
           }
 
           const bookIds = Object.keys(this.dirtyBooks);
@@ -1835,7 +1838,7 @@
               this.dirtyIndex = true;
               this.persistSyncQueue();
               if (this.cfg.autoSync) {
-                this.setStatus("synced");
+                this.setStatus("syncing");
                 this.flush();
               } else {
                 this.setStatus("local");
@@ -8122,9 +8125,12 @@
       const delIds = Object.keys(DriveSync.deletedBooks || {});
       for (let d = 0; d < delIds.length; d++) {
         const delId = delIds[d];
+        const startDelSeq = (DriveSync._delSeq && DriveSync._delSeq[delId]) || 0;
         await DriveSync.call("delete_book", { bookId: delId });
-        delete DriveSync.deletedBooks[delId];
-        DriveSync.persistSyncQueue();
+        if (DriveSync.deletedBooks[delId] && ((DriveSync._delSeq && DriveSync._delSeq[delId]) || 0) === startDelSeq) {
+          delete DriveSync.deletedBooks[delId];
+          DriveSync.persistSyncQueue();
+        }
       }
       const booksToUpload = state.books.slice();
       const totalBooks = booksToUpload.length;
@@ -12490,23 +12496,39 @@
       if (btn && typeof btn.getBoundingClientRect === "function") {
         const rect = btn.getBoundingClientRect();
         const cz = parseFloat(getComputedStyle(popover).zoom) || 1;
-        const maxW = Math.max(120, Math.floor((window.innerWidth - 24) / cz));
-        popover.style.minWidth = Math.min(172, maxW) + "px";
-        popover.style.maxWidth = maxW + "px";
-        popover.style.maxHeight = Math.max(80, Math.floor((window.innerHeight - 24) / cz)) + "px";
+        const vv = window.visualViewport;
+        const vvOk = !!(vv && Math.abs((vv.scale || 1) - 1) < 0.01);
+        const vw = (vvOk && vv.width) ? vv.width : window.innerWidth;
+        const vh = (vvOk && vv.height) ? vv.height : window.innerHeight;
+        const vvTop = vvOk ? (vv.offsetTop || 0) : 0;
+        const vvLeft = vvOk ? (vv.offsetLeft || 0) : 0;
+        const _saProbe = document.createElement("div");
+        _saProbe.style.cssText = "position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);";
+        document.body.appendChild(_saProbe);
+        const _sa = getComputedStyle(_saProbe);
+        const safeLeft = vvLeft + Math.max(12, parseFloat(_sa.paddingLeft) || 0);
+        const safeRight = vvLeft + vw - Math.max(12, parseFloat(_sa.paddingRight) || 0);
+        const safeTop = vvTop + Math.max(12, parseFloat(_sa.paddingTop) || 0);
+        const safeBottom = vvTop + vh - Math.max(12, parseFloat(_sa.paddingBottom) || 0);
+        if (_saProbe.parentNode) _saProbe.parentNode.removeChild(_saProbe);
+        const availW = Math.max(120, Math.floor((safeRight - safeLeft) / cz));
+        const capW = Math.min(240, availW);
+        popover.style.minWidth = Math.min(172, capW) + "px";
+        popover.style.maxWidth = capW + "px";
+        popover.style.maxHeight = Math.max(80, Math.floor((safeBottom - safeTop) / cz)) + "px";
         const pRect = popover.getBoundingClientRect();
         let left = rect.left;
         let top = rect.bottom + 6;
-        if (left + pRect.width > window.innerWidth - 12) {
-          left = window.innerWidth - pRect.width - 12;
+        if (left + pRect.width > safeRight) {
+          left = safeRight - pRect.width;
         }
-        if (left < 12) left = 12;
-        if (top + pRect.height > window.innerHeight - 12) {
+        if (left < safeLeft) left = safeLeft;
+        if (top + pRect.height > safeBottom) {
           top = rect.top - pRect.height - 6;
         }
-        if (top < 12) top = 12;
-        if (top + pRect.height > window.innerHeight - 12) {
-          top = Math.max(12, window.innerHeight - pRect.height - 12);
+        if (top < safeTop) top = safeTop;
+        if (top + pRect.height > safeBottom) {
+          top = Math.max(safeTop, safeBottom - pRect.height);
         }
         popover.style.left = (left / cz) + "px";
         popover.style.top = (top / cz) + "px";
@@ -14104,7 +14126,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v157";
+     var APP_VER = "v158";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
@@ -15442,7 +15464,7 @@
       // Check 6: 本機與雲端版次與卡住佇列
       const remoteRev = Number((remoteIdx && remoteIdx.syncRev) || 0);
       const localRev = Number(DriveSync.localBaseRev || 0);
-      const hasPending = localStorage.getItem("xstudy_pending_index_sync") === "1" || DriveSync.dirtyIndex || Object.keys(DriveSync.dirtyBooks || {}).length > 0;
+      const hasPending = localStorage.getItem("xstudy_pending_index_sync") === "1" || DriveSync.dirtyIndex || Object.keys(DriveSync.dirtyBooks || {}).length > 0 || Object.keys(DriveSync.deletedBooks || {}).length > 0;
       if (DriveSync.cloudVersionBlocked) {
         addCheck("雙機同步與版次狀態", "error", "雲端資料由較新版本寫入，本分頁已鎖定上傳，請先更新重整網頁。");
       } else if (idxFileMissingOrCorrupt) {
@@ -15769,7 +15791,7 @@
     }
 
     // 合併前安全鎖：主資料夾必須健康，禁止在損毀、重複總目錄、版本鎖定或本機未上載狀態下硬合併
-    const hasPending = localStorage.getItem("xstudy_pending_index_sync") === "1" || DriveSync.dirtyIndex || Object.keys(DriveSync.dirtyBooks || {}).length > 0;
+    const hasPending = localStorage.getItem("xstudy_pending_index_sync") === "1" || DriveSync.dirtyIndex || Object.keys(DriveSync.dirtyBooks || {}).length > 0 || Object.keys(DriveSync.deletedBooks || {}).length > 0;
     const activeHasDupIdx = (activeFolder.idxInfo && activeFolder.idxInfo.candidates && activeFolder.idxInfo.candidates.length > 1);
     if (activeFolder.idxCorrupt) {
       if (!opts.silent) showToast("主資料夾總目錄損毀，已鎖定自動合併，請先在本機「立即上載」修復主資料夾");
@@ -16013,7 +16035,7 @@
 
   function getSyncAppVerNum() {
     if (typeof window !== "undefined" && window.__XSTUDY_VER_NUM__) return Number(window.__XSTUDY_VER_NUM__) || 151;
-    return 157;
+    return 158;
   }
 
   function detectSyncRegression(remoteIdx) {

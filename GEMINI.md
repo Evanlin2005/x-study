@@ -15,7 +15,7 @@
 - **頂部列護欄**：禁止在 `updateHeader()` 內呼叫 `showTopHeader()`。
 - **UI 統一風格與視覺鐵律（1A）**：維持 X 極簡黑白＋X 藍（`var(--xblue)`），禁用紫色系與花俏漸層；次要操作收進貼邊懸浮選單（`.x-popover-menu`），純圖示按鈕統一加 `data-tip`。所有介面按鈕、標題、選單、狀態列、空狀態與系統提示**嚴禁裝飾性 Emoji**（如 `⚠️✅⏳📋🔄💡✨🔥⚡📌` 等），一律用純文字或單色線條 SVG；僅保留個人頭像、資料夾自選圖示與選擇器、貼文 AI 角色頭像（勿誤刪 `showToast` 正規分類式與 `indexOf("🖼️")` 等程式邏輯）。
 - **10 檔縮放封頂（防 3.5x 疊加與頂部卡死）**：工具彈窗／抽屜／Toast 僅在 `body > #id` 頂層套用 `--ui-chrome-zoom`（封頂 `1.25x`），嚴禁在 `.modal-box` 或 `.book-card` 重複套 `zoom`；`.modal-backdrop, .dialog-backdrop` 維持 `align-items: flex-start !important; overflow-y: auto !important;` 搭 `.modal-box { margin: auto !important; }`；浮動定位（`.x-popover-menu`、`.x-longpress-tip`）設 `left/top` 前須除以自身 `zoom`。
-  - **`.x-popover-menu` 防裁切與鍵盤關閉（v157）**：`min-width`/`max-width` 須以 `min(..., calc((100vw - 24px) / var(--ui-chrome-zoom, 1)))` 限寬，`max-height` 同步依 `100vh`/`100dvh` 除以縮放並設 `overflow-y: auto; box-sizing: border-box;`，項目加 `overflow-wrap: anywhere;`；按 `Escape` 須關閉 `#ch-popover-menu`（由 `Q5` 守門）。
+  - **`.x-popover-menu` 防裁切與鍵盤關閉（v158）**：CSS `min-width`/`max-width` 限寬 `min(240px, ...)`、`max-height` 採 `100vh`/`100dvh` 搭 `env(safe-area-inset-*)` 退路並設 `overflow-y: auto; box-sizing: border-box;`，項目加 `overflow-wrap: anywhere;`；`app.js` 動態定位須同步保留 `240px` 上限、於 `visualViewport.scale ≈ 1` 時取 `visualViewport` 尺寸對齊 `dvh`、以探測節點讀取 `safe-area` 邊距；按 `Escape` 須關閉 `#ch-popover-menu`（由 `Q5` 守門）。
 - **長按、手勢與互動規範**：
   - 攔截放手誤觸的 `click` 監聽須掛在 **capture 階段（第三參數 `true`）**；長按目標為 `<button>` 時不可用 `e.target.closest("button")` 誤擋自身。
   - **防誤觸鎖必隨新 `pointerdown`／`mousedown` 清零**：拖曳或長按放手後暫攔 `click` 的旗標或倒數鎖，須於 capture 階段偵測到下一次 `pointerdown`（或滑鼠 `mousedown`）立即清零，避免跨元件拖放未觸發合成 `click` 時吃掉使用者的下一次真實點擊；燈箱放大狀態須同時支援觸控與滑鼠拖曳平移（阻斷 `dragstart` 並設游標 `grab`/`grabbing`）。
@@ -55,7 +55,7 @@
   - `PersistentDB.setKV` 嚴禁把 `books_v3`、`profile_v3` 等大型資料鏡像寫入 `localStorage`；並主動清理舊版 `xstudy_v3_`～`v5_` 殘留鍵。
   - 刪書（`deleteBookCompletely`）須同步中止該書生成佇列與重切分、清除章節統計（以雙底線前綴 `bookId + "__"` 避免誤傷他書）與閱讀進度，並容許書櫃為空（不再強制復活範例教材）。
 - **跨帳號開局必讀**：任何新視窗或新帳號開工前，須一併讀取本檔與 `CONCEPTS.md`（歷來開發觀念心法），將觀念內化後再動手（僅在踩出通用新洞見時才收錄進 `CONCEPTS.md`，不再硬湊條數）。
-- **永久回歸測試與雙壓力套件**：每次修改高風險功能或封版前，必執行 `node --check app.js && node --check sw.js`、`node tests/regression.js`、`node tests/cloud_sync_stress.js --all` 與 `node tests/ui_quirks_stress.js --all`，確認全數綠燈（續跑模式在 `app.js` 變動後會跳過已通過項目，封版前必加 `--all`）。
+- **永久回歸測試與全套壓測**：每次修改高風險功能或封版前，必執行 `node --check app.js && node --check sw.js && npm test && npm run test:ui && npm run test:sync && npm run test:quirks` 確認全數綠燈（`package.json` 的 `test:sync`／`test:quirks` 已預設帶 `--all`；開發中若直接跑 `node tests/cloud_sync_stress.js` 會使用續跑快取，封版前禁止略過）。
 - **協作與封版流程規範**：
   - 所有給使用者執行的 Codespaces 終端機指令，開頭一律加上 `clear &&`。
   - 餵給 CLI 的改碼一律拆成單一微小任務，採單行起訖錨點（嚴禁「用腳本修補腳本」）。
@@ -92,21 +92,21 @@
 
 ## 系統性風險雷達（Top 5 斷層帶，持續滾動更新）
 - **斷層 A（無防呆高危批次與自動排隊｜v156 部分收斂）**：已封死「全部生成／清空佇列」確認防呆、`gen-ch` 延遲載入跨書防覆蓋與非連續章節共用索引（E11/E19/E21）；持續巡檢其餘章節與上傳批次動作。
-- **斷層 B（跨裝置分檔同步分裂｜v157 強化）**：已補齊 `PersistentDB.clearAll`＋`__xstudyResetting` 防復活、雲端空章節 `[]` 防倒退熔斷（E20/E21）、`autoSync` 全路徑尊重、`dirtyBooks`/`deletedBooks` 序號條件清除、`load_all` 圖片失敗不升版不洗圖、被動停留 `localOnly`（`S0–S14` 15/15 鎖定）；持續關注真實 Google Drive 限流、多機 `rev` 衝突與實機 OAuth 續期。
+- **斷層 B（跨裝置分檔同步分裂｜v158 強化）**：已補齊 `PersistentDB.clearAll`＋`__xstudyResetting` 防復活、雲端空章節 `[]` 防倒退熔斷（E20/E21）、`autoSync` 全路徑尊重、`_dirtySeq`／`_delSeq` 雙佇列序號條件清除、`hasPending`（含健檢第 6 項與合併安全鎖）納入 `deletedBooks`、`load_all` 圖片失敗不升版不洗圖、被動停留 `localOnly`（`S0–S14` 15/15 鎖定）；持續關注真實 Google Drive 限流、多機 `rev` 衝突、實機 OAuth 續期與 `autoCheckRemoteOnBoot` 取消讚/書籤的逐筆判定。
 - **斷層 C（單檔大程式碼耦合）**：`app.js` 手動列舉清單（如分頁陣列、動作分派）易與 `index.html` 脫節，持續以自動掃描與 E12/E19 零孤兒 action 通則測試守門。
 - **斷層 D（耗時按鈕缺乏統一生命週期｜v154 已收斂）**：全站 15 支雲端／備份／時光機耗時函式已全面納入 `runWithBusyButton`／`startDriveOpProgress` 與 E17 通則測試守門；未來新增任何耗時按鈕須持續接入共用引擎並補入清單。
 - **斷層 E（長佇列與大教材效能邊界｜v156 強化中）**：書櫃與雙佇列面板已完成線性化與 50 筆上限渲染（E10/E19/E20）；待續查 `renderStagedUploads` 與大檔上傳／重切分邊界。
 
-## 8. 現行版本基準與跨視窗接手速查（v157）
-- **目前版本與基準**：`v157`（程式與測試 commit `973d38d`；`schemaVersion: 6`，與 `app.js` 內的 `APP_VERSION = "v6.0"` 為不同用途，勿混淆）。
-- **版本號全同步點**：升版須同時更新 `index.html`（`styles.css?v=157`、`app.js?v=157`）、`app.js`（`var APP_VER = "v157";`、`getSyncAppVerNum()` 回傳 `157`）、`sw.js`（`// sw-v157`），並將高版本鎖測試（`tests/cloud_sync_stress.js` `S13`、`tests/ui_quirks_stress.js` `Q11`）改測「新版 +1」（現行 `158`）；`tests/cloud_sync_stress.js` 預設假資料與 `tests/regression.js` 刻意維持 `156`，用來驗證舊版相容讀取。
-- **v157 已鎖定測試基線（82/82 全綠燈）**：`node tests/regression.js` **55/55**、`node tests/cloud_sync_stress.js --all` **15/15**（`S0–S14`）、`node tests/ui_quirks_stress.js --all` **12/12**（`Q1–Q12`）。
+## 8. 現行版本基準與跨視窗接手速查（v158）
+- **目前版本與基準**：`v158`（前版 `v157` 程式為 `973d38d`／文件 `fb4defd`；`schemaVersion: 6`，與 `app.js` 內的 `APP_VERSION = "v6.0"` 為不同用途，勿混淆）。
+- **版本號全同步點**：升版須同時更新 `index.html`（`styles.css?v=158`、`app.js?v=158`）、`app.js`（`var APP_VER = "v158";`、`getSyncAppVerNum()` 回傳 `158`）、`sw.js`（`// sw-v158`），並將高版本鎖測試（`tests/cloud_sync_stress.js` `S13`、`tests/ui_quirks_stress.js` `Q11`）改測「新版 +1」（現行 `159`）；`tests/cloud_sync_stress.js` 預設假資料與 `tests/regression.js` 刻意維持 `156`，用來驗證舊版相容讀取。
+- **v158 已鎖定測試基線（98/98 全綠燈）**：`npm test`（`regression.js`）**55/55**、`npm run test:ui`（`ui_stress.js` 手機＋平板雙視窗）**16/16**、`npm run test:sync`（`cloud_sync_stress.js --all`）**15/15**（`S0–S14`）、`npm run test:quirks`（`ui_quirks_stress.js --all`）**12/12**（`Q1–Q12`）。
 - **`autoSync` 全路徑護欄**：關閉 `autoSync` 時嚴禁任何背景路徑呼叫 `flush()`，且須保留待傳佇列並誠實顯示 `local`（不可亮已同步綠燈）。已收口：`initDriveSyncFromStorage`（還原 `gasAutoSync`／`cfg.autoSync`）、3 處 1500ms debounce timer、`autoCheckRemoteOnBoot`、`DriveSync.flush()` `finally` 續傳、`handleDrivePush()` `finally` 續傳與 `flushOnLeave`（`visibilitychange -> hidden`）。
 - **同步佇列與圖片檔不變量（`S0`/`S9`/`S12`）**：
-  - `dirtyBooks`／`deletedBooks` 存布林值 `true`，並搭配平行序號表（`_dirtySeq`／`_delSeq`）；`DriveSync.flush()` 與 `handleDrivePush()` 須快照 `startDirtySeq`，收尾只清除序號未變項目，防止上傳中新增編輯或刪書被清空，也防止連續刪書遇 `503` 遺漏續刪。
+  - `dirtyBooks`／`deletedBooks` 存布林值 `true`，並搭配平行序號表（`_dirtySeq`／`_delSeq`）；`DriveSync.flush()` 與 `handleDrivePush()` 須快照 `startDirtySeq`／`startDelSeq`，收尾皆只清除序號未變項目，防止上傳／刪除飛出期間新異動被誤清，也防止連續刪書遇 `503` 遺漏續刪。雲端健檢第 6 項與跨資料夾合併安全鎖的 `hasPending` 亦須納入 `deletedBooks`；`autoCheckRemoteOnBoot` 續傳 `flush()` 前改顯示 `"syncing"`。
   - 被動停留訊號（passive dwell）保持 `localOnly`，不誤觸雲端髒標記（`markBehaviorSignalModified`）。
   - `load_all` 讀雲端圖片包（`book_${bid}_imgs.json`）若遇 HTTP 失敗（如 `503`）或 JSON 損毀，須標記 `partialFailure = true` 並記入 `failedBookIds`，嚴禁升版 `syncRev` 或洗空本機既有 `pageImages`。
-- **舊教材相容性**：`v157` 未異動 `schemaVersion`（維持 `6`）與資料結構，既有 `v156` 本機與雲端教材可直接相容讀取，無須刪除或重匯。
+- **舊教材相容性**：`v158` 未異動 `schemaVersion`（維持 `6`）與資料結構，既有 `v156`／`v157` 本機與雲端教材可直接相容讀取，無須刪除或重匯。
 
 ## 跨帳號技能同步紀律
 - **更新技能必附跨帳號升級母版**：凡建立或修改任何自訂技能（如「打包目前對話」），完成後必主動附上一段可直接複製貼給其他帳號同步升級的完整母版指令，避免跨帳號技能版本漂移。

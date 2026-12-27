@@ -3,7 +3,9 @@
   "private": true,
   "scripts": {
     "test": "node tests/regression.js",
-    "test:ui": "node tests/ui_stress.js"
+    "test:ui": "node tests/ui_stress.js",
+    "test:sync": "node tests/cloud_sync_stress.js --all",
+    "test:quirks": "node tests/ui_quirks_stress.js --all"
   },
   "devDependencies": {
     "playwright": "^1.66.1"
