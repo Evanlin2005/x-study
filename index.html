@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>X-Study 推學 v6.0 — 全A旗艦即時同步與高畫質圖表版</title>
-  <link rel="stylesheet" href="styles.css?v=147">
+  <link rel="stylesheet" href="styles.css?v=148">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#1d9bf0">
@@ -278,7 +278,7 @@
     </div>
   </div>
 
-  <!-- ================= 彈窗：📖 閱讀進度表 ================= -->
+  <!-- ================= 彈窗：閱讀進度表 ================= -->
   <div id="progress-modal" class="modal-backdrop hidden">
     <div class="modal-box" style="max-width:520px;">
       <div class="modal-header">
@@ -486,7 +486,7 @@
             </div>
           </div>
 
-          <!-- 3. 🛡️ 系統自我健檢 -->
+          <!-- 3. 系統自我健檢 -->
           <div class="step-card">
             <div style="font-weight:800; font-size:14px;">系統自我健檢</div>
             <div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">一鍵自動驗證：核心 DOM 完整性、北歐與牙體雙教材、1400px 渲染參數與燈箱縮放、頭像過濾器、依知識含量分章、內容指紋去重與輕重分離同步佇列。</div>
@@ -556,6 +556,17 @@
             </div>
 
             <div id="drive-diag-box" class="diag-box hidden" style="margin-top:8px;"></div>
+          </div>
+
+          <div id="time-machine-box" class="step-card" style="padding:14px; display:flex; flex-direction:column; gap:10px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <div>
+                <div style="font-weight:800; font-size:13.5px;">本機時光機（自動還原點）</div>
+                <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">每次雲端同步覆寫前自動保留最近 3 份，異常時免翻雲端一鍵退回。</div>
+              </div>
+              <button class="btn btn-ghost" style="padding:4px 10px; font-size:12px; flex-shrink:0;" data-action="create-tm-snapshot" type="button">立即備份</button>
+            </div>
+            <div id="time-machine-list" style="display:flex; flex-direction:column; gap:6px;"></div>
           </div>
 
           <!-- 可折疊的 4 步驟 Google Apps Script 部署精靈 -->
@@ -894,6 +905,6 @@
     }
   </script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script src="app.js?v=147"></script>
+  <script src="app.js?v=148"></script>
 </body>
 </html>

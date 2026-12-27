@@ -40,3 +40,22 @@
 - **渲染順序不可顛倒**：`renderHighlightText` 須先抽離 `$$`/`\[`/`\(`/`$` 為 `@@KMATH_n@@` 佔位符（允許行內公式含中文）→ 執行 `escapeHtml()` → 還原安全標籤白名單（`strong`/`em`/`i`/`sub`/`sup`）與 Markdown 粗斜體 → 轉換公式外下標（跳過 HTML 標籤與 `@@KMATH_n@@`）→ 最後回填 KaTeX；`fixMathExpr` 須先保護 `\text{}`/`\mathrm{}` 再補齊 `\sqrt` 與希臘字母單反斜線。生成 Prompt 嚴禁輸出原始 HTML 標籤，並須依學科語意補齊 PDF 抽字常遺漏的根號與雙重反斜線。
 - **前景監聽器單一入口**：全檔只保留一組 `visibilitychange` 自動拉取／離開存檔入口（冷卻 `8000ms`），禁止重複註冊第二套。
 - **閱讀錨點規則（1B + 2B）**：貼文外層固定為 `article.tweet-card[data-post-id]`；未讀完章節還原至上次 `postId` 與偏移量（`baselineY = 80`，含 `_isRestoringAnchor` 鎖與 `350ms` 二次校正），已讀完（`completed: true`）重進回開頭；滑動 2000ms 防抖後透過 `persistIndexOnly()` 輕量推雲；`applyRestoredPayload` 合併 `readingState` 時須於函式頂層宣告 `remoteIsNewer` 與以 `window._preserveScrollOnce` 防止同裝置靜默同步彈回頂部。
+
+## 6. 雙機同步防呆、永久回歸測試與協作護欄
+- **雙機同步防呆（防舊機覆蓋新機）**：
+  - 連網開頁未完成雲端比對前，`DriveSync.hydrated` 必須維持 `false`，嚴禁背景推送。
+  - 每次索引同步須帶 `syncRev`（樂觀鎖）與 `lastWriterAppVerNum`（版號防呆）；舊版分頁偵測到新版雲端時自動鎖死上傳並提醒重整。
+  - 雲端上傳失敗必保留 `dirty` 標記不吞錯；嚴禁在背景操作直接觸發全量覆寫 `handleDrivePush()`；「立即下載雲端」須走強制拉取並檢查結構差異。
+  - 偵測到資料夾歸零、章節結構倒退或書數異常驟減時，必跳防倒退熔斷確認窗。
+  - 重大覆蓋前自動存「本機時光機」還原點（最近 3 份），30 秒節流須同時比對內容是否變動（書數／資料夾數／作答數任一變動不得跳過）。
+- **資料儲存與刪除底線**：
+  - `PersistentDB.setKV` 嚴禁把 `books_v3`、`profile_v3` 等大型資料鏡像寫入 `localStorage`；並主動清理舊版 `xstudy_v3_`～`v5_` 殘留鍵。
+  - 刪書（`deleteBookCompletely`）須同步中止該書生成佇列與重切分、清除章節統計（以雙底線前綴 `bookId + "__"` 避免誤傷他書）與閱讀進度，並容許書櫃為空（不再強制復活範例教材）。
+- **跨帳號開局必讀**：任何新視窗或新帳號開工前，須一併讀取本檔與 `CONCEPTS.md`（歷來開發觀念心法），將觀念內化後再動手；每完成一大階段新增的 2 條心法須同步追加回 `CONCEPTS.md`。
+- **永久回歸測試**：每次修改高風險功能或封版前，必執行 `node tests/regression.js` 與語法檢查 `node --check app.js && node --check sw.js`，確認全數綠燈。
+- **協作與封版流程規範**：
+  - 所有給使用者執行的 Codespaces 終端機指令，開頭一律加上 `clear &&`。
+  - 餵給 CLI 的改碼一律拆成單一微小任務，採單行起訖錨點（嚴禁「用腳本修補腳本」）。
+  - 每完成一個大階段，附 2 條不講程式碼的純觀念開發心法，並在全綠燈斷點提醒是否適合打包交接。
+  - 每次發布新版本必附一行「**舊教材處置聲明**」（明確說明既有教材是否需刪除重匯）。
+  - **封版前雙問體檢**：每次大改完成、準備提交推送前，AI 必須主動問使用者兩件事：（1）本次改動有沒有擔心的邊界或新潛在 Bug 想順手再掃一次？（2）有沒有新確立的「絕對不能壞的底線」要收進 `GEMINI.md` 並加入 `tests/regression.js` 由電腦每次自動驗證？
