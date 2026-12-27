@@ -13689,6 +13689,69 @@
     }
   }
 
+  let _lastDriveHealthReport = null;
+
+  function pickBestDuplicateFile(files, parsedIndexById) {
+    const list = Array.isArray(files) ? files.slice() : [];
+    if (list.length <= 1) return { keep: list[0] || null, trash: [] };
+    list.sort(function (a, b) {
+      const aSize = Number(a && a.size) || 0;
+      const bSize = Number(b && b.size) || 0;
+      const aNonZero = aSize > 0 ? 1 : 0;
+      const bNonZero = bSize > 0 ? 1 : 0;
+      if (aNonZero !== bNonZero) return bNonZero - aNonZero;
+
+      if (a && a.name === "settings_index.json" && parsedIndexById) {
+        const aObj = parsedIndexById[a.id];
+        const bObj = parsedIndexById[b.id];
+        const aValid = aObj ? 1 : 0;
+        const bValid = bObj ? 1 : 0;
+        if (aValid !== bValid) return bValid - aValid;
+        if (aObj && bObj) {
+          const aRev = Number(aObj.syncRev || 0);
+          const bRev = Number(bObj.syncRev || 0);
+          if (aRev !== bRev) return bRev - aRev;
+          const aBooks = Array.isArray(aObj.books) ? aObj.books.length : 0;
+          const bBooks = Array.isArray(bObj.books) ? bObj.books.length : 0;
+          if (aBooks !== bBooks) return bBooks - aBooks;
+        }
+      }
+
+      const aTime = Date.parse((a && a.modifiedTime) || "") || 0;
+      const bTime = Date.parse((b && b.modifiedTime) || "") || 0;
+      if (aTime !== bTime) return bTime - aTime;
+      return bSize - aSize;
+    });
+    return { keep: list[0], trash: list.slice(1) };
+  }
+
+  async function inspectFolderIndexCandidates(nonFolderFiles) {
+    const idxCandidates = (nonFolderFiles || []).filter(function (f) { return f && f.name === "settings_index.json"; });
+    const parsedIndexById = {};
+    for (let i = 0; i < idxCandidates.length; i++) {
+      const cand = idxCandidates[i];
+      if (Number(cand.size || 0) === 0 && cand.size !== undefined && cand.size !== null) continue;
+      try {
+        const iRes = await fetchGDrive("https://www.googleapis.com/drive/v3/files/" + cand.id + "?alt=media");
+        if (iRes.ok) {
+          const parsed = JSON.parse(await iRes.text());
+          if (parsed && typeof parsed === "object") parsedIndexById[cand.id] = parsed;
+        }
+      } catch (e) {}
+    }
+    const picked = pickBestDuplicateFile(idxCandidates, parsedIndexById);
+    const bestFile = picked.keep;
+    const bestData = bestFile ? (parsedIndexById[bestFile.id] || null) : null;
+    const idxCorrupt = idxCandidates.length > 0 && !bestData;
+    return {
+      candidates: idxCandidates,
+      parsedIndexById: parsedIndexById,
+      bestFile: bestFile,
+      bestData: bestData,
+      idxCorrupt: idxCorrupt
+    };
+  }
+
   async function runDriveFolderHealthCheck(opts) {
     opts = opts || {};
     const reportEl = document.getElementById("drive-health-report");
@@ -13703,7 +13766,17 @@
       folders: [],
       issues: [],
       checks: [],
-      summary: { totalFiles: 0, totalSizeMB: 0, indexedBooks: 0, orphanFiles: 0, duplicateNames: 0 }
+      summary: { totalFiles: 0, totalSizeMB: 0, indexedBooks: 0, orphanFiles: 0, duplicateNames: 0 },
+      cleanupPlan: {
+        zeroFiles: [],
+        duplicateGroups: [],
+        orphanFiles: [],
+        protectedLocalOrphans: [],
+        orphanSafeToClean: true,
+        orphanLockedReason: "",
+        totalSafeTrashCount: 0,
+        uniqueSafeTrashFiles: []
+      }
     };
 
     const addCheck = function (title, level, detail) {
@@ -13716,6 +13789,7 @@
     // Check 7: 授權與連線狀態
     if (!isGDriveLoggedIn()) {
       addCheck("Google 授權狀態", "error", "尚未登入或登入憑證已過期，請先點上方「登入 Google 同步」。");
+      _lastDriveHealthReport = report;
       if (reportEl) renderDriveHealthReport(report);
       return report;
     }
@@ -13724,7 +13798,7 @@
 
     try {
       const fName = report.folderName;
-      // Check 1: 掃描所有同名推學資料夾（揪出多資料夾分裂問題）
+      // Check 1: 掃描所有同名推學資料夾（揪出多資料夾分裂問題並讀取各自書數與版次）
       const qFld = encodeURIComponent("name = '" + fName + "' and mimeType = 'application/vnd.google-apps.folder' and trashed = false");
       const fldRes = await fetchGDrive("https://www.googleapis.com/drive/v3/files?q=" + qFld + "&orderBy=createdTime&fields=files(id,name,createdTime,modifiedTime)");
       if (!fldRes.ok) throw new Error("查詢同名資料夾失敗（HTTP " + fldRes.status + "）");
@@ -13740,26 +13814,75 @@
         const lRes = await fetchGDrive("https://www.googleapis.com/drive/v3/files?q=" + qList + "&pageSize=1000&fields=files(id,name,size,mimeType,modifiedTime)");
         const lData = lRes.ok ? await lRes.json() : { files: [] };
         const files = Array.isArray(lData.files) ? lData.files : [];
+        const nfFiles = files.filter(function (f) { return f.mimeType !== "application/vnd.google-apps.folder"; });
+        const bytes = nfFiles.reduce(function (s, f) { return s + (Number(f.size) || 0); }, 0);
+        const idxInfo = await inspectFolderIndexCandidates(nfFiles);
+        const fBooks = (idxInfo.bestData && Array.isArray(idxInfo.bestData.books)) ? idxInfo.bestData.books : [];
+        const latestModTs = nfFiles.reduce(function (mx, f) {
+          const ts = Date.parse((f && f.modifiedTime) || "") || 0;
+          return ts > mx ? ts : mx;
+        }, Date.parse(mf.modifiedTime || mf.createdTime || "") || 0);
+
         folderDetails.push({
           id: mf.id,
           name: mf.name,
           createdTime: mf.createdTime,
           modifiedTime: mf.modifiedTime,
+          latestModTs: latestModTs,
           isActive: mf.id === activeId,
-          files: files
+          files: files,
+          nonFolderFiles: nfFiles,
+          totalSizeMB: Math.round((bytes / (1024 * 1024)) * 100) / 100,
+          idxInfo: idxInfo,
+          indexData: idxInfo.bestData,
+          idxCorrupt: idxInfo.idxCorrupt,
+          syncRev: Number((idxInfo.bestData && idxInfo.bestData.syncRev) || 0),
+          bookCount: fBooks.length,
+          books: fBooks,
+          missingBooks: [],
+          overlapBooks: []
         });
       }
+
+      const activeFolder = folderDetails.find(function (fd) { return fd.isActive; }) || folderDetails[0];
+      const activeIdxInfo = activeFolder ? activeFolder.idxInfo : { candidates: [], parsedIndexById: {}, bestFile: null, bestData: null, idxCorrupt: false };
+      const remoteIdx = activeIdxInfo.bestData;
+      const idxCorrupt = activeIdxInfo.idxCorrupt;
+      const remoteBooks = (remoteIdx && Array.isArray(remoteIdx.books)) ? remoteIdx.books : [];
+      const activeBookIdSet = new Set(remoteBooks.map(function (b) { return String(b.id); }));
+
+      // 計算每個未連線同名資料夾裡「主資料夾缺少的教材」與「重疊教材」
+      folderDetails.forEach(function (fd) {
+        if (fd.isActive) return;
+        const fdFileNames = new Set(fd.nonFolderFiles.map(function (f) { return f.name; }));
+        fd.books.forEach(function (b) {
+          const bid = String(b.id);
+          const item = {
+            id: bid,
+            title: b.title || bid,
+            folderId: b.folderId || "",
+            hasTextFile: fdFileNames.has("book_" + bid + ".json"),
+            hasImgFile: fdFileNames.has("book_" + bid + "_imgs.json")
+          };
+          if (!activeBookIdSet.has(bid)) fd.missingBooks.push(item);
+          else fd.overlapBooks.push(item);
+        });
+      });
+
       report.folders = folderDetails;
 
       if (folderDetails.length > 1) {
         const desc = folderDetails.map(function (fd, idx) {
+          const extraMissing = (!fd.isActive && fd.missingBooks.length > 0)
+            ? ("，含主資料夾缺少的 " + fd.missingBooks.length + " 本書")
+            : "";
           return "資料夾 #" + (idx + 1) + (fd.isActive ? "（目前連線中）" : "（未連線）") +
-            "：共 " + fd.files.length + " 檔，建立於 " + formatTaipeiTime(fd.createdTime);
+            "：" + fd.bookCount + " 本書、rev " + fd.syncRev + "、共 " + fd.nonFolderFiles.length + " 檔（" + fd.totalSizeMB + " MB），建立於 " + formatTaipeiTime(fd.createdTime) + extraMissing;
         }).join("；");
         addCheck(
           "同名推學資料夾檢查",
           "error",
-          "發現 " + folderDetails.length + " 個同名「" + fName + "」資料夾！若手機與平板各自連到不同資料夾會互不同步。" + desc + "。建議在雲端確認較舊或空的那個移至垃圾桶，只留目前連線中這一個。"
+          "發現 " + folderDetails.length + " 個同名「" + fName + "」資料夾！若手機與平板各自連到不同資料夾會互不同步。" + desc + "。"
         );
       } else if (folderDetails.length === 1) {
         addCheck("同名推學資料夾檢查", "ok", "唯一「" + fName + "」資料夾，無分裂風險。");
@@ -13767,42 +13890,41 @@
         addCheck("同名推學資料夾檢查", "warn", "雲端尚未建立同步資料夾，請先按「立即上載」。");
       }
 
-      const activeFolder = folderDetails.find(function (fd) { return fd.isActive; }) || folderDetails[0];
       const files = activeFolder ? activeFolder.files : [];
-      const nonFolderFiles = files.filter(function (f) { return f.mimeType !== "application/vnd.google-apps.folder"; });
+      const nonFolderFiles = activeFolder ? activeFolder.nonFolderFiles : [];
       report.summary.totalFiles = nonFolderFiles.length;
-      const totalBytes = nonFolderFiles.reduce(function (s, f) { return s + (Number(f.size) || 0); }, 0);
-      report.summary.totalSizeMB = Math.round((totalBytes / (1024 * 1024)) * 100) / 100;
+      report.summary.totalSizeMB = activeFolder ? activeFolder.totalSizeMB : 0;
 
-      // Check 2: 資料夾內同名重複檔
-      const nameCount = {};
+      // Check 2: 資料夾內同名重複檔（並排出建議保留與移至垃圾桶副本）
+      const filesByName = {};
       nonFolderFiles.forEach(function (f) {
-        nameCount[f.name] = (nameCount[f.name] || 0) + 1;
+        if (!filesByName[f.name]) filesByName[f.name] = [];
+        filesByName[f.name].push(f);
       });
-      const dupNames = Object.keys(nameCount).filter(function (nm) { return nameCount[nm] > 1; });
+      const dupNames = Object.keys(filesByName).filter(function (nm) { return filesByName[nm].length > 1; });
       report.summary.duplicateNames = dupNames.length;
+      dupNames.forEach(function (nm) {
+        const picked = pickBestDuplicateFile(filesByName[nm], nm === "settings_index.json" ? activeIdxInfo.parsedIndexById : null);
+        if (picked.keep && picked.trash.length > 0) {
+          report.cleanupPlan.duplicateGroups.push({
+            name: nm,
+            keep: picked.keep,
+            trash: picked.trash
+          });
+        }
+      });
       if (dupNames.length > 0) {
         addCheck("資料夾內同名重複檔", "error", "發現重複檔名：" + dupNames.join("、") + "（可能造成不同裝置讀到不同版本）。");
       } else {
         addCheck("資料夾內同名重複檔", "ok", "無同名重複檔。");
       }
 
-      // 讀取雲端 settings_index.json 檢查損毀與對照書單
-      const idxFile = nonFolderFiles.find(function (f) { return f.name === "settings_index.json"; });
-      let remoteIdx = null;
-      let idxCorrupt = false;
-      if (idxFile) {
-        try {
-          const iRes = await fetchGDrive("https://www.googleapis.com/drive/v3/files/" + idxFile.id + "?alt=media");
-          if (!iRes.ok) idxCorrupt = true;
-          else remoteIdx = JSON.parse(await iRes.text());
-        } catch (e) {
-          idxCorrupt = true;
-        }
-      }
-
-      // Check 4: 0 位元組空檔、JSON 損毀與 >20MB 肥檔預警
-      const zeroFiles = nonFolderFiles.filter(function (f) { return Number(f.size || 0) === 0; }).map(function (f) { return f.name; });
+      // Check 4: 0 位元組空檔、JSON 損毀與超過 20MB 肥檔預警
+      const zeroFileObjs = nonFolderFiles.filter(function (f) { return Number(f.size || 0) === 0; });
+      const zeroFiles = zeroFileObjs.map(function (f) { return f.name; });
+      report.cleanupPlan.zeroFiles = zeroFileObjs.map(function (f) {
+        return { id: f.id, name: f.name, size: Number(f.size || 0), reason: "0 位元組空檔" };
+      });
       const hugeFiles = nonFolderFiles.filter(function (f) { return Number(f.size || 0) > 20 * 1024 * 1024; }).map(function (f) {
         return f.name + "（" + Math.round((Number(f.size) / (1024 * 1024)) * 10) / 10 + " MB）";
       });
@@ -13818,9 +13940,9 @@
 
       // Check 3 & Check 5: 文／圖成對缺漏、目錄失聯書與孤兒殘留檔
       const fileSet = new Set(nonFolderFiles.map(function (f) { return f.name; }));
-      const remoteBooks = (remoteIdx && Array.isArray(remoteIdx.books)) ? remoteIdx.books : [];
       report.summary.indexedBooks = remoteBooks.length;
-      const indexedIds = new Set(remoteBooks.map(function (b) { return String(b.id); }));
+      const indexedIds = activeBookIdSet;
+      const localBookIds = new Set((Array.isArray(state.books) ? state.books : []).map(function (b) { return String(b.id); }));
 
       const missingTextBooks = [];
       const missingImgBooks = [];
@@ -13835,21 +13957,38 @@
         }
       });
 
+      const idxFileMissingOrCorrupt = !activeIdxInfo.bestFile || idxCorrupt;
       const orphanFiles = [];
+      const orphanFileObjs = [];
+      const protectedLocalOrphans = [];
       const imgOnlyBooks = [];
-      nonFolderFiles.forEach(function (f) {
-        const mText = f.name.match(/^book_(.+).json$/);
-        if (!mText) return;
-        const raw = mText[1];
-        if (raw.slice(-5) === "_imgs") {
-          const bid = raw.slice(0, -5);
-          if (!indexedIds.has(bid)) orphanFiles.push(f.name);
-          else if (!fileSet.has("book_" + bid + ".json")) imgOnlyBooks.push(bid);
-        } else {
-          if (!indexedIds.has(raw)) orphanFiles.push(f.name);
-        }
-      });
+
+      if (!idxFileMissingOrCorrupt) {
+        nonFolderFiles.forEach(function (f) {
+          const mText = f.name.match(/^book_(.+).json$/);
+          if (!mText) return;
+          const raw = mText[1];
+          if (raw.slice(-5) === "_imgs") {
+            const bid = raw.slice(0, -5);
+            if (!indexedIds.has(bid)) {
+              orphanFiles.push(f.name);
+              if (localBookIds.has(bid)) protectedLocalOrphans.push(f.name);
+              else orphanFileObjs.push({ id: f.id, name: f.name, size: Number(f.size || 0), reason: "未登記孤兒圖片檔" });
+            } else if (!fileSet.has("book_" + bid + ".json")) {
+              imgOnlyBooks.push(bid);
+            }
+          } else {
+            if (!indexedIds.has(raw)) {
+              orphanFiles.push(f.name);
+              if (localBookIds.has(raw)) protectedLocalOrphans.push(f.name);
+              else orphanFileObjs.push({ id: f.id, name: f.name, size: Number(f.size || 0), reason: "未登記孤兒文字檔" });
+            }
+          }
+        });
+      }
       report.summary.orphanFiles = orphanFiles.length;
+      report.cleanupPlan.orphanFiles = orphanFileObjs;
+      report.cleanupPlan.protectedLocalOrphans = protectedLocalOrphans;
 
       if (missingTextBooks.length > 0 || missingImgBooks.length > 0 || imgOnlyBooks.length > 0) {
         const parts = [];
@@ -13861,8 +14000,13 @@
         addCheck("文／圖成對與失聯檢查", "ok", "目錄內 " + remoteBooks.length + " 本教材的文字檔與圖片檔皆完整成對。");
       }
 
-      if (orphanFiles.length > 0) {
-        addCheck("孤兒殘留檔檢查", "warn", "發現 " + orphanFiles.length + " 個未登記在目錄中的殘留檔：" + orphanFiles.slice(0, 6).join("、") + (orphanFiles.length > 6 ? " 等" : "") + "（不影響閱讀，但佔雲端空間）。");
+      if (idxFileMissingOrCorrupt) {
+        addCheck("孤兒殘留檔檢查", "warn", "總目錄 settings_index.json 缺失或損毀，為防誤判正常書檔，已暫停孤兒檔判定與清理。");
+      } else if (orphanFiles.length > 0) {
+        const protNote = protectedLocalOrphans.length > 0
+          ? ("（其中 " + protectedLocalOrphans.length + " 個仍存在於本機書櫃，已自動保護不列為清理對象）")
+          : "";
+        addCheck("孤兒殘留檔檢查", "warn", "發現 " + orphanFiles.length + " 個未登記在目錄中的殘留檔：" + orphanFiles.slice(0, 6).join("、") + (orphanFiles.length > 6 ? " 等" : "") + "（不影響閱讀，但佔雲端空間）" + protNote + "。");
       } else {
         addCheck("孤兒殘留檔檢查", "ok", "無未登記的殘留書檔。");
       }
@@ -13881,6 +14025,34 @@
         addCheck("雙機同步與版次狀態", "ok", "本機與雲端一致（rev " + remoteRev + "），無卡住佇列。");
       }
 
+      // 設定孤兒檔清理安全鎖，並彙整去重後的一鍵安全清理清單
+      let orphanLockedReason = "";
+      if (idxFileMissingOrCorrupt) orphanLockedReason = "總目錄缺失或損毀，暫鎖孤兒檔清理";
+      else if (dupNames.indexOf("settings_index.json") !== -1) orphanLockedReason = "存在多份同名總目錄，先保留孤兒檔待總目錄去重後再判定";
+      else if (DriveSync.cloudVersionBlocked) orphanLockedReason = "雲端資料由較新版本寫入，已鎖定孤兒檔清理";
+      else if (hasPending) orphanLockedReason = "本機尚有未上載變更，暫鎖孤兒檔清理以防誤刪剛建立的教材";
+      report.cleanupPlan.orphanLockedReason = orphanLockedReason;
+      report.cleanupPlan.orphanSafeToClean = !orphanLockedReason;
+
+      const seenTrashIds = new Set();
+      const uniqueTrash = [];
+      const pushUniqueTrash = function (item) {
+        if (!item || !item.id || seenTrashIds.has(item.id)) return;
+        seenTrashIds.add(item.id);
+        uniqueTrash.push(item);
+      };
+      report.cleanupPlan.zeroFiles.forEach(pushUniqueTrash);
+      report.cleanupPlan.duplicateGroups.forEach(function (g) {
+        g.trash.forEach(function (tf) {
+          pushUniqueTrash({ id: tf.id, name: tf.name, size: Number(tf.size || 0), reason: "重複副本（保留較新版）" });
+        });
+      });
+      if (report.cleanupPlan.orphanSafeToClean) {
+        report.cleanupPlan.orphanFiles.forEach(pushUniqueTrash);
+      }
+      report.cleanupPlan.uniqueSafeTrashFiles = uniqueTrash;
+      report.cleanupPlan.totalSafeTrashCount = uniqueTrash.length;
+
       // 順手確認中文說明檔是否存在
       if (!fileSet.has(DRIVE_README_FILENAME)) {
         addCheck("雲端中文導覽說明檔", "warn", "資料夾內尚未建立「" + DRIVE_README_FILENAME + "」，點右上「更新說明檔」即可立即建立。");
@@ -13891,6 +14063,7 @@
       addCheck("雲端掃描過程", "error", "掃描失敗：" + ((err && err.message) || String(err)));
     }
 
+    _lastDriveHealthReport = report;
     if (reportEl) renderDriveHealthReport(report);
     return report;
   }
