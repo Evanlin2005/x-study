@@ -171,7 +171,7 @@ function createEnv() {
       get genFailedTasks() { return genFailedTasks; },
       set genFailedTasks(v) { genFailedTasks = v; },
       get genErrorLogs() { return genErrorLogs; },
-      chapterCache, classifyGenError, runWithBusyButton, handleDrivePush, handleDrivePull,
+      chapterCache, classifyGenError, runWithBusyButton, handleDrivePush, splitPagesIntoExactChapters, moveBookToFolder, handleDrivePull,
       DriveSync, PersistentDB, persistIndexOnly, findChapterByIdx,
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
@@ -1232,7 +1232,8 @@ function createEnv() {
       "async function runDriveQuickCleanup",
       "async function switchActiveDriveFolder",
       "async function trashDuplicateDriveFolder",
-      "async function mergeAndTrashDuplicateDriveFolder"
+      "async function mergeAndTrashDuplicateDriveFolder",
+      "async function commitStagedUploads"
     ];
     for (const sig of requiredProtected) {
       const start = lines.findIndex((l) => l.includes(sig));
@@ -1251,6 +1252,49 @@ function createEnv() {
       const hasManualGuard = body.includes("disabled =") && body.includes("finally");
       assert(hasEngine || hasManualGuard, sig + " 缺少統一耗時按鈕生命週期防線（runWithBusyButton / startDriveOpProgress / disabled+finally）");
     }
+  });
+
+  await runTest("E18. v155 指定章數純函式、共用資料夾移動與高頻防連點／長按拖曳守門", async () => {
+    const env = createEnv();
+    const { api } = env;
+    const topics = ["糖解作用關鍵限速酵素", "檸檬酸循環與調節位點", "氧化磷酸化電子傳遞鏈", "脂肪酸貝他氧化路徑", "胺基酸脫胺與尿素循環", "核酸合成與調控機轉"];
+    const samplePages = topics.map((topic, i) => {
+      const lns = [
+        topic,
+        "本頁詳述" + topic + "在細胞內的核心反應步驟與能量轉換機制。",
+        "關鍵輔酶與調控因子包含 NAD+、FAD 與異位調節分子（段落 " + (i + 1) + "）。",
+      ];
+      return {
+        pageNum: i + 1,
+        text: lns.join("\n"),
+        lines: lns,
+        hasVisual: i === 1 || i === 4,
+        isScanned: i === 5,
+      };
+    });
+    const exact3 = api.splitPagesIntoExactChapters(samplePages, 3);
+    assert.strictEqual(exact3.length, 3, "指定 3 章應精準輸出 3 章");
+    assert(exact3[0].rawText.includes("=== [PAGE 1] ==="), "指定章數切分須保留頁碼標記");
+    const allVisual = exact3.reduce((acc, c) => acc.concat(c.visualPages || []), []);
+    const allScanned = exact3.reduce((acc, c) => acc.concat(c.scannedPages || []), []);
+    assert.deepStrictEqual(allVisual, [2, 5], "指定章數切分須保留圖表頁碼陣列");
+    assert.deepStrictEqual(allScanned, [6], "指定章數切分須保留掃描頁碼陣列");
+    assert.strictEqual(api.splitPagesIntoExactChapters(samplePages, 0).length, 1, "輸入 0 應自動夾回 1 章");
+    assert.strictEqual(api.splitPagesIntoExactChapters(samplePages, 99).length, 6, "超過總頁數應自動夾回總頁數");
+
+    api.state.folders = [{ id: "f_bio", name: "生化", icon: "🧬" }];
+    api.state.books = [{ id: "b1", title: "酵素學", folderId: "", updatedAt: 1, chapters: [] }];
+    assert.strictEqual(api.moveBookToFolder("b1", "f_bio"), true, "移入自訂資料夾應成功");
+    assert.strictEqual(api.state.books[0].folderId, "f_bio", "書本 folderId 應更新為目標資料夾");
+    assert(api.state.books[0].updatedAt > 1, "移動資料夾須更新 updatedAt");
+    assert.strictEqual(api.moveBookToFolder("b1", "uncategorized"), true, "移回未分類應成功");
+    assert.strictEqual(api.state.books[0].folderId, "", "移回未分類應正規化為空字串");
+
+    const appSrc = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+    assert(appSrc.includes('data-name-id="dlg-rn-name"'), "重命名資料夾對話框須具備 AI 選 Emoji 按鈕");
+    assert(appSrc.includes('"ai-folder-emoji"') && appSrc.includes('"ai-book-title"') && appSrc.includes('"ai-ch-title"'), "三支 AI 命名須納入 runWithBusyButton");
+    assert(appSrc.includes('closeModal("chapter-adjust-modal")'), "重切分確認送出後須自動關閉彈窗");
+    assert(appSrc.includes("bindLibraryDragToFolder"), "書櫃須具備長按拖曳進資料夾引擎");
   });
 
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);

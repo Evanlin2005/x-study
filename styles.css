@@ -2213,3 +2213,38 @@ html.dark .x-longpress-tip {
   border-color: var(--xblue);
   color: #ffffff;
 }
+
+/* v155 書櫃長按拖曳移資料夾視覺回饋（1A 單色 + X 藍） */
+.book-card.lib-dragging-card {
+  opacity: 0.45 !important;
+  outline: 1.5px dashed var(--xblue);
+}
+#lib-folder-bar.lib-drag-active .folder-pill[data-action="lib-filter-folder"]:not([data-fid="all"]) {
+  border-style: dashed !important;
+  border-color: var(--xblue) !important;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+#lib-folder-bar .folder-pill.drop-target-hover {
+  background: var(--xblue) !important;
+  color: #ffffff !important;
+  border-color: var(--xblue) !important;
+  transform: scale(1.06);
+}
+.lib-drag-ghost {
+  position: fixed;
+  z-index: 99999;
+  pointer-events: none;
+  transform: translate(-50%, -100%);
+  background: var(--bg);
+  color: var(--text-1);
+  border: 1.5px solid var(--xblue);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 12.5px;
+  font-weight: 700;
+  max-width: 240px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}

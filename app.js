@@ -5877,7 +5877,168 @@
   // =========================================================================
   // 10. 教材庫、自訂資料夾 CRUD、刪除教材、移動資料夾、單本匯出
   // =========================================================================
+  function moveBookToFolder(bookId, fid) {
+    const b = state.books.find(function (x) {
+      return String(x.id) === String(bookId);
+    });
+    if (!b) return false;
+    const nextFid = !fid || fid === "uncategorized" ? "" : String(fid);
+    const curFid = !b.folderId || b.folderId === "uncategorized" || !getFolderById(b.folderId) ? "" : String(b.folderId);
+    if (curFid === nextFid) {
+      const sameName = nextFid ? ((getFolderById(nextFid) && getFolderById(nextFid).name) || "該資料夾") : "未分類";
+      showToast("「" + (b.title || "教材") + "」已在「" + sameName + "」中");
+      return false;
+    }
+    b.folderId = nextFid;
+    b.updatedAt = Date.now();
+    persistIndexOnly();
+    renderLibraryView();
+    if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
+      DriveSync.enqueueIndex();
+    }
+    const targetFolder = nextFid ? getFolderById(nextFid) : null;
+    const targetName = targetFolder ? targetFolder.name : "未分類";
+    showToast("已將「" + (b.title || "教材") + "」移至「" + targetName + "」");
+    return true;
+  }
+
+  function bindLibraryDragToFolder() {
+    if (typeof document === "undefined" || window.__libDragToFolderBound) return;
+    window.__libDragToFolderBound = true;
+    let pressTimer = null;
+    let dragging = false;
+    let dragBookId = "";
+    let dragCard = null;
+    let ghostEl = null;
+    let activePill = null;
+    let startX = 0, startY = 0, lastX = 0, lastY = 0;
+    let suppressClickUntil = 0;
+
+    function findDropFolderPill(x, y) {
+      const bar = document.getElementById("lib-folder-bar");
+      if (!bar) return null;
+      const pills = bar.querySelectorAll('.folder-pill[data-action="lib-filter-folder"]');
+      if (typeof document.elementFromPoint === "function") {
+        const hit = document.elementFromPoint(x, y);
+        const hitPill = hit && hit.closest ? hit.closest('#lib-folder-bar .folder-pill[data-action="lib-filter-folder"]') : null;
+        if (hitPill && hitPill.dataset && hitPill.dataset.fid !== "all") return hitPill;
+      }
+      for (let i = 0; i < pills.length; i++) {
+        const p = pills[i];
+        if (!p.dataset || p.dataset.fid === "all") continue;
+        const r = p.getBoundingClientRect ? p.getBoundingClientRect() : null;
+        if (r && x >= r.left - 4 && x <= r.right + 4 && y >= r.top - 4 && y <= r.bottom + 4) return p;
+      }
+      return null;
+    }
+
+    function setHoverPill(pill) {
+      if (activePill && activePill !== pill) activePill.classList.remove("drop-target-hover");
+      activePill = pill || null;
+      if (activePill) activePill.classList.add("drop-target-hover");
+    }
+
+    function cleanupDrag() {
+      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+      if (dragCard) dragCard.classList.remove("lib-dragging-card");
+      if (ghostEl && ghostEl.parentNode) ghostEl.parentNode.removeChild(ghostEl);
+      ghostEl = null;
+      setHoverPill(null);
+      const bar = document.getElementById("lib-folder-bar");
+      if (bar) bar.classList.remove("lib-drag-active");
+      dragging = false;
+      dragBookId = "";
+      dragCard = null;
+    }
+
+    document.addEventListener("click", function (ev) {
+      if (suppressClickUntil && Date.now() < suppressClickUntil) {
+        ev.stopImmediatePropagation();
+        ev.preventDefault();
+        suppressClickUntil = 0;
+      }
+    }, true);
+
+    document.addEventListener("pointerdown", function (ev) {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      const card = ev.target && ev.target.closest ? ev.target.closest("#library-list .book-card[data-book-id]") : null;
+      if (!card) return;
+      if (ev.target.closest && ev.target.closest("button, input, select, a")) return;
+      cleanupDrag();
+      startX = lastX = ev.clientX;
+      startY = lastY = ev.clientY;
+      dragCard = card;
+      dragBookId = card.dataset.bookId || "";
+      if (!dragBookId) { cleanupDrag(); return; }
+      pressTimer = setTimeout(function () {
+        pressTimer = null;
+        if (!dragCard || !dragCard.isConnected) { cleanupDrag(); return; }
+        dragging = true;
+        if (typeof navigator !== "undefined" && navigator.vibrate) {
+          try { navigator.vibrate(15); } catch (_) {}
+        }
+        dragCard.classList.add("lib-dragging-card");
+        const bar = document.getElementById("lib-folder-bar");
+        if (bar) bar.classList.add("lib-drag-active");
+        const b = state.books.find(function (x) { return String(x.id) === String(dragBookId); });
+        ghostEl = document.createElement("div");
+        ghostEl.className = "lib-drag-ghost";
+        ghostEl.textContent = "移至資料夾：" + ((b && b.title) || "教材");
+        ghostEl.style.left = lastX + "px";
+        ghostEl.style.top = (lastY - 22) + "px";
+        document.body.appendChild(ghostEl);
+        setHoverPill(findDropFolderPill(lastX, lastY));
+      }, 280);
+    });
+
+    document.addEventListener("pointermove", function (ev) {
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      if (pressTimer && !dragging) {
+        if (Math.abs(ev.clientX - startX) > 8 || Math.abs(ev.clientY - startY) > 8) {
+          clearTimeout(pressTimer);
+          pressTimer = null;
+          dragCard = null;
+          dragBookId = "";
+        }
+        return;
+      }
+      if (!dragging) return;
+      if (ghostEl) {
+        ghostEl.style.left = ev.clientX + "px";
+        ghostEl.style.top = (ev.clientY - 22) + "px";
+      }
+      setHoverPill(findDropFolderPill(ev.clientX, ev.clientY));
+    });
+
+    document.addEventListener("touchmove", function (ev) {
+      if (dragging && ev.cancelable) ev.preventDefault();
+    }, { passive: false });
+
+    function finishLibDrag(ev) {
+      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+      if (!dragging) {
+        dragCard = null;
+        dragBookId = "";
+        return;
+      }
+      const bId = dragBookId;
+      const dropPill = (ev && ev.type === "pointerup")
+        ? (activePill || findDropFolderPill(ev.clientX, ev.clientY))
+        : null;
+      suppressClickUntil = Date.now() + 450;
+      cleanupDrag();
+      if (dropPill && dropPill.dataset && dropPill.dataset.fid && dropPill.dataset.fid !== "all") {
+        moveBookToFolder(bId, dropPill.dataset.fid);
+      }
+    }
+
+    document.addEventListener("pointerup", finishLibDrag);
+    document.addEventListener("pointercancel", finishLibDrag);
+  }
+
   function renderLibraryView() {
+    bindLibraryDragToFolder();
     const folderBar = document.getElementById("lib-folder-bar");
     const folderActions = document.getElementById("lib-folder-actions");
     const folderLabel = document.getElementById("lib-active-folder-label");
@@ -11318,8 +11479,8 @@
     else if (action === "queue-move-top") {
       const qIdx = parseInt(ds.qidx, 10);
       if (!isNaN(qIdx) && qIdx > 0 && qIdx < genQueue.length) {
-        genQueue.unshift(genQueue.splice(qIdx, 1)[0]);
-        saveGenQueueSnapshot(); refreshGenerationUI(); renderSettingsQueueTab();
+        reorderGenQueue(qIdx, 0);
+        showToast("已將該章節置頂插隊");
       }
     } else if (action === "queue-clear-all") {
       genQueue.length = 0; settingsQueueShowAll = false; saveGenQueueSnapshot(); refreshGenerationUI(); renderSettingsQueueTab();
@@ -12539,15 +12700,8 @@
       openDeleteBookDialog(ds.bookId);
     } else if (action === "open-move-book") openMoveBookDialog(ds.bookId);
     else if (action === "confirm-move-book") {
-      const b = state.books.find(function (x) {
-        return x.id === ds.bookId;
-      });
-      if (b) {
-        b.folderId = ds.fid;
-        persistIndexOnly();
-        renderLibraryView();
-        closeCustomDialog();
-      }
+      moveBookToFolder(ds.bookId, ds.fid);
+      closeCustomDialog();
     } else if (action === "open-delete-book") openDeleteBookDialog(ds.bookId);
     else if (action === "confirm-delete-book") {
       await deleteBookCompletely(ds.bookId);
@@ -12742,7 +12896,8 @@
     }
 
     document.addEventListener("mousedown", function(e) {
-      const bookCard = e.target.closest(".book-card[data-book-id]");
+      const rawBookCard = e.target.closest(".book-card[data-book-id]");
+      const bookCard = rawBookCard && !rawBookCard.closest("#library-list") ? rawBookCard : null;
       const chCard = e.target.closest('.book-card.x-list-row[data-chapter-row="true"]');
       const headerBtn = e.target.closest("#header-title-btn");
       const targetEl = bookCard || chCard || headerBtn;
@@ -12772,7 +12927,8 @@
     });
 
     document.addEventListener("touchstart", function(e) {
-      const bookCard = e.target.closest(".book-card[data-book-id]");
+      const rawBookCard = e.target.closest(".book-card[data-book-id]");
+      const bookCard = rawBookCard && !rawBookCard.closest("#library-list") ? rawBookCard : null;
       const chCard = e.target.closest('.book-card.x-list-row[data-chapter-row="true"]');
       const headerBtn = e.target.closest("#header-title-btn");
       const targetEl = bookCard || chCard || headerBtn;
@@ -13258,7 +13414,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v154";
+     var APP_VER = "v155";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
@@ -13883,7 +14039,7 @@
       parts.push('<div style="border:1px solid var(--border);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">生成中 · 已耗時 ' + sec + 's · ' + escapeHtml(activeEtaTxt) + '</div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(bTitle) + '</div><div style="font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(chTitle) + '</div></div><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;flex-shrink:0;" data-action="queue-stop-all">暫停</button></div>');
     }
 
-    parts.push('<div style="font-size:12.5px;font-weight:700;color:var(--muted);margin-top:4px;">待處理佇列（' + genQueue.length + '）— 按住左側把手可拖曳排序</div>');
+    parts.push('<div style="font-size:12.5px;font-weight:700;color:var(--muted);margin-top:4px;">待處理佇列（' + genQueue.length + '）— 按住把手或長按整列可拖曳排序</div>');
     if (genQueue.length === 0) {
       parts.push('<div style="font-size:13px;color:var(--muted);padding:12px;text-align:center;border:1px dashed var(--border);border-radius:10px;">目前無待處理章節</div>');
     } else {
@@ -13937,17 +14093,63 @@
     if (!list || list.__dragBound) return;
     list.__dragBound = true;
     let dragFrom = -1, dragOver = -1;
-    list.addEventListener("pointerdown", function (ev) {
-      const handle = ev.target && ev.target.closest ? ev.target.closest(".queue-drag-handle") : null;
-      if (!handle) return;
-      ev.preventDefault();
+    let longPressTimer = null;
+    let startX = 0, startY = 0;
+    let suppressQueueClickUntil = 0;
+
+    function startQueueDrag(row, captureEl, pointerId) {
+      if (!row || !row.isConnected) return;
       isQueueDragging = true;
-      dragFrom = parseInt(handle.dataset.qidx, 10); dragOver = dragFrom;
-      const row = handle.closest(".queue-drag-row");
-      if (row) row.style.opacity = "0.55";
-      if (handle.setPointerCapture) { try { handle.setPointerCapture(ev.pointerId); } catch (_) {} }
+      dragFrom = parseInt(row.dataset.qidx, 10);
+      dragOver = dragFrom;
+      row.style.opacity = "0.55";
+      row.style.borderColor = "var(--xblue)";
+      if (captureEl && captureEl.setPointerCapture && pointerId !== undefined) {
+        try { captureEl.setPointerCapture(pointerId); } catch (_) {}
+      }
+    }
+
+    list.addEventListener("click", function (ev) {
+      if (suppressQueueClickUntil && Date.now() < suppressQueueClickUntil) {
+        ev.stopImmediatePropagation();
+        ev.preventDefault();
+        suppressQueueClickUntil = 0;
+      }
+    }, true);
+
+    list.addEventListener("pointerdown", function (ev) {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      const handle = ev.target && ev.target.closest ? ev.target.closest(".queue-drag-handle") : null;
+      if (handle) {
+        ev.preventDefault();
+        const row = handle.closest(".queue-drag-row");
+        startQueueDrag(row, handle, ev.pointerId);
+        return;
+      }
+      if (ev.target && ev.target.closest && ev.target.closest("button, input, select, a")) return;
+      const row = ev.target && ev.target.closest ? ev.target.closest(".queue-drag-row") : null;
+      if (!row) return;
+      if (longPressTimer) clearTimeout(longPressTimer);
+      startX = ev.clientX;
+      startY = ev.clientY;
+      const pid = ev.pointerId;
+      longPressTimer = setTimeout(function () {
+        longPressTimer = null;
+        if (typeof navigator !== "undefined" && navigator.vibrate) {
+          try { navigator.vibrate(15); } catch (_) {}
+        }
+        startQueueDrag(row, row, pid);
+      }, 280);
     });
+
     list.addEventListener("pointermove", function (ev) {
+      if (longPressTimer && dragFrom < 0) {
+        if (Math.abs(ev.clientX - startX) > 8 || Math.abs(ev.clientY - startY) > 8) {
+          clearTimeout(longPressTimer);
+          longPressTimer = null;
+        }
+        return;
+      }
       if (dragFrom < 0) return;
       const rows = list.querySelectorAll(".queue-drag-row");
       let targetIdx = dragOver;
@@ -13959,11 +14161,18 @@
       dragOver = targetIdx;
       if (rows[dragOver]) rows[dragOver].style.borderColor = "var(--xblue)";
     });
+
+    list.addEventListener("touchmove", function (ev) {
+      if (dragFrom >= 0 && ev.cancelable) ev.preventDefault();
+    }, { passive: false });
+
     function finishDrag() {
+      if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
       if (dragFrom < 0) return;
       const f = dragFrom, t = dragOver;
       dragFrom = -1; dragOver = -1;
       isQueueDragging = false;
+      suppressQueueClickUntil = Date.now() + 350;
       if (f !== t && t >= 0) reorderGenQueue(f, t); else renderSettingsQueueTab();
     }
     list.addEventListener("pointerup", finishDrag);
@@ -15110,7 +15319,7 @@
 
   function getSyncAppVerNum() {
     if (typeof window !== "undefined" && window.__XSTUDY_VER_NUM__) return Number(window.__XSTUDY_VER_NUM__) || 151;
-    return 154;
+    return 155;
   }
 
   function detectSyncRegression(remoteIdx) {
