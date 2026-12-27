@@ -42,9 +42,15 @@ function startStaticServer() {
 async function openIsolatedPage(browser, baseUrl, viewport) {
   const context = await browser.newContext({ viewport, serviceWorkers: "block" });
   const pageErrors = [];
-  await context.route("**/*", (route) => {
+  let releaseHeldAi = () => {};
+  const holdAiPromise = new Promise((r) => { releaseHeldAi = r; });
+  await context.route("**/*", async (route) => {
     const u = route.request().url();
     if (u.startsWith(baseUrl) || u.startsWith("data:") || u.startsWith("blob:")) return route.continue();
+    if (u.includes("generativelanguage.googleapis.com")) {
+      await holdAiPromise;
+      return route.abort().catch(() => {});
+    }
     const ct = u.endsWith(".css") ? "text/css" : "application/javascript";
     return route.fulfill({ status: 200, contentType: ct, body: "" });
   });
@@ -52,7 +58,7 @@ async function openIsolatedPage(browser, baseUrl, viewport) {
   page.on("pageerror", (err) => pageErrors.push(err.message || String(err)));
   await page.goto(baseUrl + "/", { waitUntil: "domcontentloaded" });
   await page.waitForSelector('.nav-item[data-action="open-settings"]', { state: "visible", timeout: 10000 });
-  return { context, page, pageErrors };
+  return { context, page, pageErrors, releaseHeldAi };
 }
 
 async function runSuite() {
@@ -74,7 +80,7 @@ async function runSuite() {
   try {
     for (const vp of VIEWPORTS) {
       console.log("\n[Viewport]", vp.name);
-      const { context, page, pageErrors } = await openIsolatedPage(browser, url, { width: vp.width, height: vp.height });
+      const { context, page, pageErrors, releaseHeldAi } = await openIsolatedPage(browser, url, { width: vp.width, height: vp.height });
       try {
         await check("U1 開機乾淨無報錯且導覽列可見", async () => {
           assert.strictEqual(pageErrors.length, 0, "偵測到頁面未捕捉 JS 錯誤: " + pageErrors.join(" | "));
@@ -138,7 +144,105 @@ async function runSuite() {
           assert.strictEqual(pageErrors.length, 0, "縮放與切換過程觸發 JS 錯誤: " + pageErrors.join(" | "));
         });
       } finally {
+        releaseHeldAi();
         await context.close();
+      }
+
+      const qCtx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, serviceWorkers: "block" });
+      const qErrors = [];
+      let releaseQAi = () => {};
+      const holdQAi = new Promise((r) => { releaseQAi = r; });
+      await qCtx.route("**/*", async (route) => {
+        const u = route.request().url();
+        if (u.startsWith(url) || u.startsWith("data:") || u.startsWith("blob:")) return route.continue();
+        if (u.includes("generativelanguage.googleapis.com")) {
+          await holdQAi;
+          return route.abort().catch(() => {});
+        }
+        const ct = u.endsWith(".css") ? "text/css" : "application/javascript";
+        return route.fulfill({ status: 200, contentType: ct, body: "" });
+      });
+      const qPage = await qCtx.newPage();
+      qPage.on("pageerror", (err) => qErrors.push(err.message || String(err)));
+      try {
+        await check("U4 80 筆長佇列預設 50 筆預覽、展開全部與收合正常", async () => {
+          await qPage.goto(url + "/manifest.json", { waitUntil: "domcontentloaded" });
+          await qPage.evaluate(async () => {
+            const total = 81;
+            const chapters = [];
+            const qSnap = [];
+            for (let i = 0; i < total; i++) {
+              chapters.push({ index: i, title: "第 " + (i + 1) + " 章 壓力測試單元", postCount: 0, generated: false, rawText: "測試內文段落 " + i });
+              qSnap.push({ bookId: "ui_stress_book", chapterIdx: i });
+            }
+            const book = { id: "ui_stress_book", title: "Playwright 長佇列壓力測試教材", folderId: "default", chapters };
+            const db = await new Promise((res, rej) => {
+              const req = indexedDB.open("XStudyPersistentDB_v6", 6);
+              req.onupgradeneeded = () => {
+                if (!req.result.objectStoreNames.contains("kv")) req.result.createObjectStore("kv");
+                if (!req.result.objectStoreNames.contains("chapters")) req.result.createObjectStore("chapters");
+              };
+              req.onsuccess = () => res(req.result);
+              req.onerror = () => rej(req.error);
+            });
+            await new Promise((res, rej) => {
+              const tx = db.transaction(["kv", "chapters"], "readwrite");
+              tx.objectStore("kv").put([book], "books_v3");
+              tx.objectStore("kv").put({ books: [book], currentBookId: "ui_stress_book" }, "profile_v3");
+              const sampleBody = "粒線體電子傳遞鏈位於內膜，透過 NADH 與 FADH2 傳遞電子建立質子梯度並驅動 ATP 合成酶進行氧化磷酸化。".repeat(8);
+              tx.objectStore("chapters").put({ rawText: sampleBody, posts: [], pageImages: {}, imageMode: "smart" }, "ui_stress_book__0");
+              tx.oncomplete = () => res();
+              tx.onerror = () => rej(tx.error);
+            });
+            db.close();
+            localStorage.setItem("xstudy_font_size", "sm");
+            localStorage.setItem("xstudy_gemini_api_key", "AIzaSyFakePlaywrightTestKey00000000");
+            localStorage.setItem("xstudy_gen_queue_v1", JSON.stringify(qSnap));
+          });
+
+          await qPage.goto(url + "/", { waitUntil: "domcontentloaded" });
+          await qPage.waitForSelector('.nav-item[data-action="open-settings"]', { state: "visible", timeout: 10000 });
+
+          const toast = qPage.locator("#toast-wrap .toast-item", { hasText: "點此繼續" });
+          await toast.waitFor({ state: "visible", timeout: 6000 });
+          await toast.click();
+
+          await qPage.locator('.nav-item[data-action="open-settings"]').click();
+          await qPage.waitForSelector("#settings-modal:not(.hidden)", { timeout: 5000 });
+          await qPage.locator('#settings-sub-tabs .sub-tab[data-stab="queue"]').click();
+          await qPage.waitForSelector("#settings-queue-list .queue-drag-row", { timeout: 5000 });
+
+          const initCount = await qPage.locator("#settings-queue-list .queue-drag-row").count();
+          assert.strictEqual(initCount, 50, "預設應只渲染 50 筆，實際為 " + initCount);
+          const expandBtn = qPage.locator('#stab-queue button[data-action="queue-show-all"]');
+          await expandBtn.waitFor({ state: "visible", timeout: 5000 });
+          const expandTxt = (await expandBtn.textContent()) || "";
+          assert(expandTxt.includes("30"), "展開鈕未顯示剩餘 30 筆: " + expandTxt);
+
+          const overflow = await qPage.evaluate(() => {
+            const list = document.getElementById("settings-queue-list");
+            return list ? list.scrollWidth - list.clientWidth : 0;
+          });
+          assert(overflow <= 2, "佇列列表發生橫向爆版: +" + overflow + "px");
+
+          const t0 = Date.now();
+          await expandBtn.click();
+          const collapseBtn = qPage.locator('#stab-queue button[data-action="queue-collapse-list"]');
+          await collapseBtn.waitFor({ state: "visible", timeout: 5000 });
+          const expandMs = Date.now() - t0;
+          const fullCount = await qPage.locator("#settings-queue-list .queue-drag-row").count();
+          assert.strictEqual(fullCount, 80, "展開全部後應為 80 筆，實際為 " + fullCount);
+          assert(expandMs < 2000, "展開 80 筆耗時過長: " + expandMs + "ms");
+
+          await collapseBtn.click();
+          await expandBtn.waitFor({ state: "visible", timeout: 5000 });
+          const collapsedCount = await qPage.locator("#settings-queue-list .queue-drag-row").count();
+          assert.strictEqual(collapsedCount, 50, "收合後應回到 50 筆，實際為 " + collapsedCount);
+          assert.strictEqual(qErrors.length, 0, "長佇列操作觸發 JS 錯誤: " + qErrors.join(" | "));
+        });
+      } finally {
+        releaseQAi();
+        await qCtx.close();
       }
     }
   } finally {
