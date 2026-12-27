@@ -1042,6 +1042,10 @@
     cachedFolderName = "";
   }
 
+  function escapeDriveQueryValue(val) {
+    return String(val || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  }
+
   async function ensureGDriveFolder(folderName) {
     const name = (folderName || "X-Study_推學教材庫").trim();
     if (!cachedFolderId) {
@@ -1080,7 +1084,7 @@
     gdriveFolderPromiseName = name;
     gdriveFolderPromise = (async () => {
       try {
-        const q = encodeURIComponent(`name = '${name}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`);
+        const q = encodeURIComponent(`name = '${escapeDriveQueryValue(name)}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`);
         const res = await fetchGDrive(`https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime&fields=files(id,name,createdTime)`);
         if (!res.ok) throw new Error("查詢雲端資料夾失敗");
         const data = await res.json();
@@ -1113,7 +1117,7 @@
   }
 
   async function findGDriveFile(folderId, fileName) {
-    const q = encodeURIComponent(`'${folderId}' in parents and name = '${fileName}' and trashed = false`);
+    const q = encodeURIComponent(`'${escapeDriveQueryValue(folderId)}' in parents and name = '${escapeDriveQueryValue(fileName)}' and trashed = false`);
     const res = await fetchGDrive(`https://www.googleapis.com/drive/v3/files?q=${q}`);
     if (!res.ok) throw new Error("查詢雲端檔案失敗");
     const data = await res.json();
@@ -1189,13 +1193,7 @@
   async function deleteGDriveFile(folderId, fileName) {
     const fileId = await findGDriveFile(folderId, fileName);
     if (!fileId) return { ok: true };
-    const res = await fetchGDrive(`https://www.googleapis.com/drive/v3/files/${fileId}`, {
-      method: "DELETE"
-    });
-    if (!res.ok && res.status !== 404) {
-      throw new Error("刪除雲端檔案失敗");
-    }
-    return { ok: true };
+    return await trashGDriveFileById(fileId);
   }
 
   async function trashGDriveFileById(fileId) {
@@ -1481,7 +1479,7 @@
       if (action === "archive_html") {
         const fileName = (payload && payload.fileName) || "X-Study_v6.0.html";
         const htmlContent = (payload && payload.htmlContent) || "";
-        const vFolderRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`'${folderId}' in parents and name = 'Versions' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`)}`);
+        const vFolderRes = await fetchGDrive(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`'${escapeDriveQueryValue(folderId)}' in parents and name = 'Versions' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`)}`);
         let vFolderId = null;
         if (vFolderRes.ok) {
           const vData = await vFolderRes.json();
@@ -1619,12 +1617,40 @@
                 book._imgsSyncedRev = curImgsRev;
               }
             }
-            delete this.dirtyBooks[bid];
-            this.persistSyncQueue();
+            if (book || state.books.length > 0) {
+              if (!book) {
+                console.warn("[DriveSync.flush] 書庫中找不到待同步教材，已移出 dirtyBooks:", bid);
+              }
+              delete this.dirtyBooks[bid];
+              this.persistSyncQueue();
+            }
           }
 
           if (this.dirtyIndex) {
-            const remoteRevNow = Number((remoteIdx && remoteIdx.syncRev) || 0);
+            let remoteRevNow = Number((remoteIdx && remoteIdx.syncRev) || 0);
+            if (delIds.length > 0 || bookIds.length > 0) {
+              const rechk = await this.call("load_index");
+              const latestIdx = rechk && rechk.data;
+              if (latestIdx) {
+                const latestVerNum = Number(latestIdx.lastWriterAppVerNum || 0);
+                const latestSchema = Number(latestIdx.schemaVersion || 0);
+                if ((latestVerNum && latestVerNum > localVerNum) || latestSchema > 6) {
+                  this.cloudVersionBlocked = true;
+                  this.setStatus("local");
+                  showToast("雲端資料由較新版本寫入，已鎖定上傳以防覆蓋，請重新整理網頁更新");
+                  return;
+                }
+                const latestRev = Number(latestIdx.syncRev || 0);
+                if (latestRev > Math.max(remoteRevNow, this.localBaseRev || 0)) {
+                  conflictHandled = true;
+                  clearTimeout(this.debounceTimer);
+                  this.debounceTimer = null;
+                  await handleDrivePull({ silent: true, fromConflict: true, _allowDuringFlush: true });
+                  return;
+                }
+                remoteRevNow = Math.max(remoteRevNow, latestRev);
+              }
+            }
             const nextRev = Math.max(remoteRevNow, this.localBaseRev || 0) + 1;
             const idxPayload = buildSettingsIndex();
             idxPayload.syncRev = nextRev;
@@ -3719,21 +3745,29 @@
         }
       }
       if (Array.isArray(indexData.folders)) state.folders = indexData.folders;
-      if (Array.isArray(indexData.books) && indexData.books.length) {
+      if (Array.isArray(indexData.books)) {
         const remoteBookIds = {};
-        indexData.books.forEach(function (b) { remoteBookIds[b.id] = true; });
-        state.books = state.books.filter(function (b) { return remoteBookIds[b.id]; });
+        indexData.books.forEach(function (b) { if (b && b.id !== undefined) remoteBookIds[String(b.id)] = true; });
+        state.books = state.books.filter(function (b) { return remoteBookIds[String(b.id)]; });
         indexData.books.forEach(function (rB) {
-          const existing = state.books.find(function (b) { return b.id === rB.id; });
+          if (!rB || rB.id === undefined) return;
+          const existing = state.books.find(function (b) { return String(b.id) === String(rB.id); });
           if (existing) {
             Object.assign(existing, rB);
           } else {
             state.books.push(rB);
           }
         });
+        if (state.books.length === 0) {
+          state.currentBookId = "";
+          state.selectedChapterIdx = 0;
+        }
       }
-      if (indexData.currentBookId && (!state.currentBookId || !state.books.some(function (b) { return b.id === state.currentBookId; })))
+      if (state.currentBookId && !state.books.some(function (b) { return String(b.id) === String(state.currentBookId); })) {
+        state.currentBookId = (indexData.currentBookId && state.books.some(function (b) { return String(b.id) === String(indexData.currentBookId); })) ? indexData.currentBookId : (state.books[0] ? state.books[0].id : "");
+      } else if (indexData.currentBookId && !state.currentBookId && state.books.some(function (b) { return String(b.id) === String(indexData.currentBookId); })) {
         state.currentBookId = indexData.currentBookId;
+      }
       if (indexData.darkMode !== undefined)
         state.darkMode = !!indexData.darkMode;
       if (indexData.maskKeywords !== undefined)
@@ -3897,9 +3931,14 @@
         const bundle = booksData[bid];
         if (bundle && bundle.chaptersData) {
           const cKeys = Object.keys(bundle.chaptersData);
+          const keepIdxSet = new Set();
           for (let ci = 0; ci < cKeys.length; ci++) {
-            const cIdx = parseInt(cKeys[ci], 10);
-            const cData = bundle.chaptersData[cIdx];
+            const rawKey = cKeys[ci];
+            const cIdx = parseInt(rawKey, 10);
+            if (isNaN(cIdx)) continue;
+            const cData = bundle.chaptersData[rawKey];
+            if (!cData || typeof cData !== "object") continue;
+            keepIdxSet.add(String(cIdx));
             const k = chKey(bid, cIdx);
             cData.posts = sanitizePosts(cData.posts || []);
             if (!cData.pageImages || Object.keys(cData.pageImages).length === 0) {
@@ -3912,6 +3951,24 @@
             }
             chapterCache[k] = cData;
             await PersistentDB.setChapter(k, cData);
+          }
+          if (cKeys.length > 0) {
+            const rBookMeta = (indexData && Array.isArray(indexData.books)) ? indexData.books.find(function (b) { return b && String(b.id) === String(bid); }) : null;
+            if (rBookMeta && Array.isArray(rBookMeta.chapters)) {
+              rBookMeta.chapters.forEach(function (ch, pos) { keepIdxSet.add(String(getChapterIdx(ch, pos))); });
+            }
+            const prefix = String(bid) + "__";
+            const cachedKeys = Object.keys(chapterCache);
+            for (let ki = 0; ki < cachedKeys.length; ki++) {
+              const ck = cachedKeys[ki];
+              if (ck.indexOf(prefix) === 0) {
+                const suffix = ck.slice(prefix.length);
+                if (!keepIdxSet.has(suffix)) {
+                  delete chapterCache[ck];
+                  await PersistentDB.deleteChapter(ck);
+                }
+              }
+            }
           }
         }
       }
@@ -3945,9 +4002,10 @@
     if (indexData && indexData.readingState && indexData.readingState.activeBookId && remoteIsNewer) {
       const rBookId = indexData.readingState.activeBookId;
       const rChIdx = indexData.readingState.activeChapterIdx;
-      const targetBook = state.books.find(function (b) { return b.id === rBookId; });
+      const targetBook = state.books.find(function (b) { return String(b.id) === String(rBookId); });
       const nowTs = Date.now();
-      if (targetBook && rChIdx >= 0 && rChIdx < (targetBook.chaptersCount || (targetBook.chapters && targetBook.chapters.length) || 9999) && (nowTs - _lastUserScrollTs > 3000)) {
+      const hasValidRemoteCh = !!(targetBook && (Array.isArray(targetBook.chapters) && targetBook.chapters.length > 0 ? findChapterPosByIdx(targetBook, rChIdx) >= 0 : (rChIdx >= 0 && rChIdx < (targetBook.chaptersCount || 9999))));
+      if (hasValidRemoteCh && (nowTs - _lastUserScrollTs > 3000)) {
         const key = rBookId + "::" + rChIdx;
         const remotePostId = indexData.readingState.chapters && indexData.readingState.chapters[key] ? indexData.readingState.chapters[key].postId : "";
 
@@ -7789,38 +7847,82 @@
       return;
     }
 
+    if (!isGDriveLoggedIn()) {
+      showToast("請先登入 Google 帳號，再進行連線還原");
+      return { ok: false, authRequired: true };
+    }
+    if (drivePullInFlight || drivePushInFlight || DriveSync.inFlight) {
+      showToast("雲端同步進行中，請稍候...");
+      return { ok: false, busy: true };
+    }
     return runWithBusyButton("confirm-restore-package", {
       btn: btn,
       selector: '[data-action="confirm-restore-package"]',
       busyLabel: "還原拉取中...",
       busyToast: "正在還原連線並拉取雲端，請稍候..."
     }, async function () {
+      drivePullInFlight = true;
+      const prevCfg = Object.assign({}, DriveSync.cfg);
       DriveSync.cfg.url = u;
       DriveSync.cfg.secret = s;
       DriveSync.cfg.folderName = f;
-      DriveSync.cfg.connected = true;
-
       localStorage.setItem("gasUrl", u);
       localStorage.setItem("gasSecret", s);
       localStorage.setItem("gasFolder", f);
-      await PersistentDB.setKV("drive_config", DriveSync.cfg);
-
-      updateCloudSettingsUI();
       closeCustomDialog();
       showToast("正在連線並拉取雲端教材庫...");
-
       try {
-        const full = await DriveSync.call("load_all");
+        const full = await DriveSync.call("load_all", { force: true });
+        const remoteIdx = full && full.index;
+        if (remoteIdx) {
+          const localVerNum = getSyncAppVerNum();
+          const remoteVerNum = Number(remoteIdx.lastWriterAppVerNum || 0);
+          const remoteSchema = Number(remoteIdx.schemaVersion || 0);
+          if ((remoteVerNum && remoteVerNum > localVerNum) || remoteSchema > 6) {
+            DriveSync.cloudVersionBlocked = true;
+            DriveSync.setStatus("local");
+            showToast("雲端資料由較新版本寫入，已鎖定上傳以防覆蓋，請重新整理網頁更新");
+            return { ok: false, versionBlocked: true };
+          }
+        }
+        DriveSync.cfg.connected = true;
+        await PersistentDB.setKV("drive_config", DriveSync.cfg);
+        updateCloudSettingsUI();
         if (full && (full.index || full.books)) {
-          await applyRestoredPayload(full.index, full.books, full.legacyChapters);
+          const applyRes = await applyRestoredPayload(full.index, full.books, full.legacyChapters, {
+            source: "manual-pull",
+            snapshotReason: "還原連線包前自動備份",
+            partialFailure: !!(full && full.partialFailure)
+          });
+          if (applyRes && applyRes.aborted) {
+            DriveSync.hydrated = false;
+            DriveSync.setStatus("local");
+            return { ok: false, aborted: true };
+          }
+          if (full && full.partialFailure) {
+            DriveSync.hydrated = false;
+            DriveSync.setStatus("local");
+            showToast("部分教材下載未完成，已保留待重試狀態");
+            return { ok: false, partialFailure: true };
+          }
+          const remoteRev = Number((full.index && full.index.syncRev) || 0);
+          if (remoteRev > 0) DriveSync.setLocalBaseRev(remoteRev);
+          DriveSync.hydrated = true;
+          DriveSync.setStatus("synced");
           showToast("雲端連線與資料還原成功！已同步所有教材與進度");
         } else {
+          DriveSync.hydrated = true;
+          DriveSync.setStatus("synced");
           showToast("已成功連線至雲端硬碟！");
         }
         return { ok: true };
       } catch (err) {
-        showToast("連線成功但拉取失敗：" + err.message);
+        DriveSync.cfg = prevCfg;
+        DriveSync.setStatus("local");
+        showToast("連線或拉取失敗：" + err.message);
         return { ok: false, error: err && err.message };
+      } finally {
+        drivePullInFlight = false;
       }
     });
   }
@@ -7907,8 +8009,31 @@
         b._imgsSynced = true;
         b._imgsSyncedRev = b.bookRev;
       }
+      let remoteRevNow = remoteRev;
+      if (delIds.length > 0 || totalBooks > 0) {
+        const rechk = await DriveSync.call("load_index");
+        const latestIdx = rechk && rechk.data;
+        if (latestIdx) {
+          const latestVerNum = Number(latestIdx.lastWriterAppVerNum || 0);
+          const latestSchema = Number(latestIdx.schemaVersion || 0);
+          if ((latestVerNum && latestVerNum > localVerNum) || latestSchema > 6) {
+            DriveSync.cloudVersionBlocked = true;
+            showToast("雲端資料由較新版本寫入，已中止覆蓋總目錄，請重新整理網頁");
+            return;
+          }
+          const latestRev = Number(latestIdx.syncRev || 0);
+          if (latestRev > Math.max(remoteRevNow, DriveSync.localBaseRev || 0)) {
+            DriveSync.setStatus("local");
+            DriveSync.dirtyIndex = true;
+            DriveSync.persistSyncQueue();
+            showToast("偵測到其他裝置剛寫入較新版本（#" + latestRev + "），已中止覆蓋總目錄，請先下載合併");
+            return;
+          }
+          remoteRevNow = Math.max(remoteRevNow, latestRev);
+        }
+      }
       state.updatedAt = Date.now();
-      const nextRev = Math.max(remoteRev, DriveSync.localBaseRev || 0) + 1;
+      const nextRev = Math.max(remoteRevNow, DriveSync.localBaseRev || 0) + 1;
       const idxPayload = buildSettingsIndex();
       idxPayload.syncRev = nextRev;
       await DriveSync.call("save_index", { data: idxPayload });
@@ -15728,9 +15853,10 @@
       return reasons;
     }
     const localMap = {};
+    const remoteMap = {};
     let localCategorized = 0;
     state.books.forEach(function (b) {
-      localMap[b.id] = b;
+      localMap[String(b.id)] = b;
       if (b.folderId) localCategorized++;
     });
     let remoteCategorized = 0;
@@ -15738,8 +15864,10 @@
     let chapterStructMismatch = 0;
     let chapterWipedCount = 0;
     remoteIdx.books.forEach(function (rb) {
+      if (!rb || rb.id === undefined) return;
+      remoteMap[String(rb.id)] = rb;
       if (rb.folderId) remoteCategorized++;
-      const lb = localMap[rb.id];
+      const lb = localMap[String(rb.id)];
       if (lb) {
         if (lb.folderId && !rb.folderId) folderWipedCount++;
         const lLen = (lb.chapters || []).length;
@@ -15751,7 +15879,7 @@
         }
       }
     });
-    if (localCategorized > 0 && folderWipedCount > 0 && remoteCategorized === 0) {
+    if (localCategorized > 0 && folderWipedCount > 0 && (remoteCategorized === 0 || folderWipedCount >= 2)) {
       reasons.push(folderWipedCount + " 本已分類教材將退回未分類");
     }
     if (chapterWipedCount > 0) {
@@ -15759,6 +15887,15 @@
     }
     if (chapterStructMismatch > 0) {
       reasons.push(chapterStructMismatch + " 本教材章節數與本機較新版本不符");
+    }
+    const dirtyMap = (DriveSync && DriveSync.dirtyBooks) || {};
+    let unsyncedDropCount = 0;
+    state.books.forEach(function (lb) {
+      const key = String(lb.id);
+      if (!remoteMap[key] && dirtyMap[key]) unsyncedDropCount++;
+    });
+    if (unsyncedDropCount > 0) {
+      reasons.push("本機尚有 " + unsyncedDropCount + " 本未上傳新教材將被移除");
     }
     const localBookCount = state.books.length;
     const remoteBookCount = remoteIdx.books.length;
