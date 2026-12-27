@@ -4,3 +4,4 @@ playwright-report/
 tests/.artifacts/
 *.log
 .DS_Store
+tests/.*_passed.json

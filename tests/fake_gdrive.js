@@ -139,6 +139,21 @@ function createFakeGoogleDrive(options) {
       return jsonResponse(200, cloneFile(created));
     }
 
+    const mediaPatchMatch = /^\/upload\/drive\/v3\/files\/([^/]+)$/.exec(pathname);
+    if (method === "PATCH" && mediaPatchMatch && parsed.searchParams.get("uploadType") === "media") {
+      const existing = files.find((f) => f.id === mediaPatchMatch[1]);
+      if (!existing) return jsonResponse(404, { error: { code: 404, message: "Not found" } });
+      if (faults.writeFailByName[existing.name] > 0) {
+        faults.writeFailByName[existing.name] -= 1;
+        return jsonResponse(503, { error: { code: 503, message: "Write failed: " + existing.name } });
+      }
+      const content = String(body || "");
+      existing.content = content;
+      existing.size = Buffer.byteLength(content, "utf8");
+      existing.modifiedTime = new Date().toISOString();
+      return jsonResponse(200, cloneFile(existing));
+    }
+
     // POST /drive/v3/files (create folder/metadata)
     if (method === "POST" && pathname === "/drive/v3/files") {
       let meta = {};

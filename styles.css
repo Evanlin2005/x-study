@@ -1949,8 +1949,12 @@ html.dark .x-menu-item:hover {
 .x-popover-menu {
   position: fixed;
   z-index: 120;
-  min-width: 172px;
-  max-width: 240px;
+  min-width: min(172px, calc((100vw - 24px) / var(--ui-chrome-zoom, 1)));
+  max-width: min(240px, calc((100vw - 24px) / var(--ui-chrome-zoom, 1)));
+  max-height: calc((100vh - 24px) / var(--ui-chrome-zoom, 1));
+  max-height: calc((100dvh - 24px) / var(--ui-chrome-zoom, 1));
+  overflow-y: auto;
+  box-sizing: border-box;
   padding: 6px;
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.92);
@@ -1980,6 +1984,7 @@ html.dark .x-popover-menu {
   border: none;
   color: var(--text);
   cursor: pointer;
+  overflow-wrap: anywhere;
 }
 .x-popover-menu .x-menu-item:hover { background: var(--surface-hover); }
 .x-popover-menu .x-menu-item.danger { color: #f4212e; }
