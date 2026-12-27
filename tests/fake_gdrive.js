@@ -56,8 +56,11 @@ function createFakeGoogleDrive(options) {
     if (/mimeType\s*=\s*'application\/vnd\.google-apps\.folder'/i.test(q) && file.mimeType !== "application/vnd.google-apps.folder") {
       return false;
     }
-    const nameMatch = /\bname\s*=\s*'([^']+)'/i.exec(q);
-    if (nameMatch && file.name !== nameMatch[1]) return false;
+    const nameMatch = /\bname\s*=\s*'((?:\\.|[^'\\])+)'/i.exec(q);
+    if (nameMatch) {
+      const expectedName = nameMatch[1].replace(/\\'/g, "'").replace(/\\\\/g, "\\");
+      if (file.name !== expectedName) return false;
+    }
     return true;
   }
 

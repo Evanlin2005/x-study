@@ -193,7 +193,7 @@ function createEnv() {
       set genFailedTasks(v) { genFailedTasks = v; },
       get genErrorLogs() { return genErrorLogs; },
       chapterCache, classifyGenError, runWithBusyButton, handleDrivePush, splitPagesIntoExactChapters, moveBookToFolder, handleDrivePull,
-      DriveSync, readGDriveJson, chapterCache, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, removeSelectedQueueItems, renderGenRecoveryCard, syncHeaderChapterUI, buildQuickChapterBarHTML, buildRoundDividerHTML, get queueSelectedKeys() { return queueSelectedKeys; }, get stagedUploads() { return stagedUploads; }, set stagedUploads(v) { stagedUploads = v; }, openProgressModal, renderStagedUploads, commitStagedUploads,
+      DriveSync, readGDriveJson, ensureGDriveFolder, writeGDriveFile, deleteGDriveFile, detectSyncRegression, handleConfirmRestorePackage, chapterCache, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, removeSelectedQueueItems, renderGenRecoveryCard, syncHeaderChapterUI, buildQuickChapterBarHTML, buildRoundDividerHTML, get queueSelectedKeys() { return queueSelectedKeys; }, get stagedUploads() { return stagedUploads; }, set stagedUploads(v) { stagedUploads = v; }, openProgressModal, renderStagedUploads, commitStagedUploads,
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
       deleteBookCompletely, deleteFolderById, confirmResetAll, renderGenQueuePanel, loadReadingState, saveReadingState,
@@ -2445,6 +2445,154 @@ function createEnv() {
         await env.api.DriveSync.autoCheckRemoteOnBoot();
         assert.strictEqual(env.api.DriveSync.localBaseRev, 7, "分頁重試成功後須推進 localBaseRev 至 7");
         assert.strictEqual(env.api.DriveSync.hydrated, true, "分頁重試成功後須解鎖 hydrated=true");
+      } finally {
+        env.cleanupTimers();
+      }
+    }
+  });
+
+
+  await runTest("E26. 同步 S3 雙機模擬：TOCTOU 二次核對、清空書單與未同步防護、跳號跳轉、縮章清幽靈、單引號與垃圾桶刪除", async () => {
+    const { createFakeGoogleDrive } = require("./fake_gdrive");
+
+    // 1) TOCTOU：手機寫完書檔、尚未寫 index.json 時平板搶先推進 rev -> 手機中止覆蓋並保留平板書單
+    {
+      const drive = createFakeGoogleDrive();
+      const folder = drive.seedFolder("X-Study_推學教材庫", "fld_toctou");
+      const bookPhone = { id: "bk_phone", title: "手機書", updatedAt: 1000, bookRev: 1, chapters: [{ index: 0, title: "Ch0", status: "ready" }] };
+      const bookTablet = { id: "bk_tab", title: "平板書", updatedAt: 2000, bookRev: 1, chapters: [{ index: 0, title: "Ch0", status: "ready" }] };
+      drive.seedFile(folder.id, "index.json", { schemaVersion: 6, syncRev: 1, lastWriterAppVerNum: 156, books: [bookPhone] });
+      drive.seedFile(folder.id, "book_bk_tab.json", { meta: bookTablet, chaptersData: { 0: { posts: [], pageImages: {} } } });
+
+      let injected = false;
+      const interceptFetch = async (url, init) => {
+        const res = await drive.fetch(url, init);
+        if (!injected && init && init.method === "POST" && String(url).includes("uploadType=multipart") && String(init.body || "").includes("book_bk_phone.json")) {
+          injected = true;
+          const idxFile = drive.listFiles().find((f) => f.name === "index.json");
+          const tabRes = await drive.fetch(`https://www.googleapis.com/upload/drive/v3/files/${idxFile.id}?uploadType=multipart`, {
+            method: "PATCH",
+            headers: { "Content-Type": "multipart/related; boundary=b_tab" },
+            body:
+              "\r\n--b_tab\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" +
+              JSON.stringify({ name: "index.json", mimeType: "application/json" }) +
+              "\r\n--b_tab\r\nContent-Type: application/json\r\n\r\n" +
+              JSON.stringify({ schemaVersion: 6, syncRev: 5, lastWriterAppVerNum: 156, books: [bookPhone, bookTablet] }) +
+              "\r\n--b_tab--\r\n"
+          });
+          assert.strictEqual(tabRes.ok, true, "平板搶寫 index.json 須成功");
+        }
+        return res;
+      };
+
+      const env = createEnv();
+      try {
+        env.setMockFetch(interceptFetch);
+        env.api.DriveSync.cfg.connected = true;
+        env.api.setGDriveLoggedIn(true);
+        env.api.DriveSync.hydrated = true;
+        env.api.DriveSync.setLocalBaseRev(1);
+        env.api.state.books = [bookPhone];
+        env.api.chapterCache["bk_phone__0"] = { bookId: "bk_phone", index: 0, posts: [], pageImages: {} };
+        env.api.DriveSync.dirtyBooks = { bk_phone: true };
+        env.api.DriveSync.dirtyIndex = true;
+        env.setConfirmResult(true);
+
+        await env.api.DriveSync.flush();
+        const remoteIdx = JSON.parse(drive.getFileContent("index.json", folder.id));
+        assert.strictEqual(injected, true, "測試須成功注入平板搶寫事件");
+        assert.strictEqual(remoteIdx.syncRev, 5, "TOCTOU 偵測到搶寫後，手機絕不可覆蓋平板的 rev 5");
+        assert(remoteIdx.books.some((b) => b.id === "bk_tab"), "平板剛寫入的 bk_tab 不可被抹掉");
+      } finally {
+        env.cleanupTimers();
+      }
+    }
+
+    // 2) 雲端清空書單 (books: []) + detectSyncRegression 未同步新書與部分資料夾盲區
+    {
+      const env = createEnv();
+      try {
+        env.api.DriveSync.setLocalBaseRev(5);
+        env.api.state.books = [
+          { id: "b1", title: "已上傳1", folderId: "f1", updatedAt: 1000, chapters: [{ index: 0 }] },
+          { id: "b2", title: "已上傳2", folderId: "f1", updatedAt: 1000, chapters: [{ index: 0 }] },
+          { id: "b3", title: "已上傳3", folderId: "f1", updatedAt: 1000, chapters: [{ index: 0 }] },
+          { id: "b_local", title: "離線新增", folderId: "", updatedAt: 5000, chapters: [{ index: 0 }] }
+        ];
+        env.api.DriveSync.dirtyBooks = { b_local: true };
+        const reasons = env.api.detectSyncRegression({
+          syncRev: 9,
+          books: [
+            { id: "b1", title: "已上傳1", folderId: "f1", updatedAt: 2000, chapters: [{ index: 0 }] },
+            { id: "b2", title: "已上傳2", folderId: "", updatedAt: 2000, chapters: [{ index: 0 }] },
+            { id: "b3", title: "已上傳3", folderId: "", updatedAt: 2000, chapters: [{ index: 0 }] }
+          ]
+        });
+        assert(reasons.some((r) => r.includes("未上傳新教材")), "高 rev 雲端缺 dirtyBooks 新書須警告");
+        assert(reasons.some((r) => r.includes("退回未分類")), "雲端仍有 1 本分類時，2 本退回未分類也須警告");
+
+        env.api.DriveSync.dirtyBooks = {};
+        env.setConfirmResult(true);
+        await env.api.applyRestoredPayload({ schemaVersion: 6, syncRev: 10, folders: [], books: [] }, {}, null, { source: "manual-pull" });
+        assert.strictEqual(env.api.state.books.length, 0, "雲端空書單 [] 後本機須同步清空");
+        assert.strictEqual(env.api.state.currentBookId, "", "清空書單後 currentBookId 須歸空");
+      } finally {
+        env.cleanupTimers();
+      }
+    }
+
+    // 3) 跳號教材自動跳轉 + 縮章清除幽靈舊章節
+    {
+      const env = createEnv();
+      try {
+        env.api.state.books = [{ id: "bk_jump", title: "跳號書", chapters: [{ index: 2, title: "Ch2" }, { index: 5, title: "Ch5" }, { index: 8, title: "Ch8" }] }];
+        env.api.state.currentBookId = "";
+        env.api.state.selectedChapterIdx = 0;
+        env.api.chapterCache["bk_jump__2"] = { posts: [], pageImages: {} };
+        env.api.chapterCache["bk_jump__5"] = { posts: [], pageImages: {} };
+        env.api.chapterCache["bk_jump__8"] = { posts: [], pageImages: {} };
+        env.setConfirmResult(true);
+        await env.api.applyRestoredPayload(
+          {
+            schemaVersion: 6, syncRev: 11,
+            books: [{ id: "bk_jump", title: "跳號書", chapters: [{ index: 2, title: "Ch2" }, { index: 5, title: "Ch5" }] }],
+            readingState: { updatedAt: Date.now() + 5000, activeBookId: "bk_jump", activeChapterIdx: 5, chapters: { "bk_jump::5": { postId: "p5" } } }
+          },
+          { bk_jump: { chaptersData: { 2: { posts: [], pageImages: {} }, 5: { posts: [], pageImages: {} } } } },
+          null,
+          { source: "manual-pull" }
+        );
+        assert.strictEqual(env.api.state.selectedChapterIdx, 5, "跳號書遠端停在真實 index 5 須正確跳轉");
+        assert.strictEqual(env.api.chapterCache["bk_jump__8"], undefined, "縮章移除 Ch8 後幽靈鍵須清除");
+        assert(env.api.chapterCache["bk_jump__5"] !== undefined, "有效章節鍵 bk_jump__5 須保留");
+      } finally {
+        env.cleanupTimers();
+      }
+    }
+
+    // 4) 單引號跳脫 & deleteGDriveFile 改移垃圾桶 & handleConfirmRestorePackage 守門
+    {
+      const drive = createFakeGoogleDrive();
+      const env = createEnv();
+      try {
+        env.setMockFetch(drive.fetch);
+        env.api.setGDriveLoggedIn(true);
+        const fid = await env.api.ensureGDriveFolder("Evan's Books");
+        assert(fid, "含單引號資料夾名須正常建立與查詢");
+        await env.api.writeGDriveFile(fid, "book_a'b.json", JSON.stringify({ ok: true }), "application/json");
+        const readBack = await env.api.readGDriveJson(fid, "book_a'b.json");
+        assert.strictEqual(readBack.ok, true, "含單引號檔名須正常讀寫");
+
+        await env.api.deleteGDriveFile(fid, "book_a'b.json");
+        assert.strictEqual(drive.listFiles(false).some((f) => f.name === "book_a'b.json"), false, "刪檔後不得留在非垃圾桶清單");
+        assert.strictEqual(drive.listFiles(true).some((f) => f.name === "book_a'b.json" && f.trashed === true), true, "刪檔必須移至垃圾桶而非永久 DELETE");
+
+        env.api.setGDriveLoggedIn(false);
+        env.api.DriveSync.cfg.connected = false;
+        env.getEl("dlg-sync-pkg-input").value = "https://script.google.com/macros/s/test/exec";
+        const authRes = await env.api.handleConfirmRestorePackage();
+        assert.strictEqual(authRes && authRes.authRequired, true, "未登入還原連線包須提示登入並中止");
+        assert.strictEqual(env.api.DriveSync.cfg.connected, false, "未登入不得先寫死 connected=true");
       } finally {
         env.cleanupTimers();
       }
