@@ -173,7 +173,7 @@ function createEnv() {
       set genFailedTasks(v) { genFailedTasks = v; },
       get genErrorLogs() { return genErrorLogs; },
       chapterCache, classifyGenError, runWithBusyButton, handleDrivePush, splitPagesIntoExactChapters, moveBookToFolder, handleDrivePull,
-      DriveSync, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, removeSelectedQueueItems, renderGenRecoveryCard, syncHeaderChapterUI, buildRoundDividerHTML, get queueSelectedKeys() { return queueSelectedKeys; },
+      DriveSync, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, removeSelectedQueueItems, renderGenRecoveryCard, syncHeaderChapterUI, buildRoundDividerHTML, get queueSelectedKeys() { return queueSelectedKeys; }, get stagedUploads() { return stagedUploads; }, set stagedUploads(v) { stagedUploads = v; }, openProgressModal, renderStagedUploads, commitStagedUploads,
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
       deleteBookCompletely, deleteFolderById, confirmResetAll, renderGenQueuePanel, loadReadingState, saveReadingState,
@@ -1558,6 +1558,229 @@ function createEnv() {
     assert(sliceFn("function buildRoundDividerHTML(").includes("getNextChapterInfo("), "buildRoundDividerHTML 須走 getNextChapterInfo");
     assert(sliceFn("async function prefetchNextChapterIfNeeded(").includes("getNextChapterInfo("), "prefetchNextChapterIfNeeded 須走 getNextChapterInfo");
     assert(sliceFn("function syncHeaderChapterUI(").includes("findChapterPosByIdx("), "syncHeaderChapterUI 須走 findChapterPosByIdx");
+  });
+
+
+  await runTest("E22. v156 批次7通則：進度彈窗跳號、跨書data-book-id、無hash防誤蓋、覆蓋舊書停任務清殘留與暫存列表線性化", async () => {
+    const env = createEnv();
+    const { api, sandbox, getEl, deletedChapters, setConfirmResult, getConfirmCalls } = env;
+    sandbox.localStorage.setItem("xstudy_mute_toasts", "0");
+
+    // 1) openProgressModal + jump-progress-chapter + open-ch + gen-ch 跨書與跳號防呆
+    const gapBook = {
+      id: "b_gap",
+      title: "跳號進度教材",
+      folderId: "",
+      chapters: [
+        { index: 2, title: "單元甲", status: "ready", postCount: 1 },
+        { index: 5, title: "單元乙", status: "pending", postCount: 0 }
+      ]
+    };
+    const otherBook = {
+      id: "b_other",
+      title: "他書教材",
+      folderId: "",
+      chapters: [
+        { index: 2, title: "他書單元甲", status: "pending", postCount: 0 }
+      ]
+    };
+    api.state.books = [gapBook, otherBook];
+    api.state.currentBookId = "b_gap";
+    api.state.selectedChapterIdx = 5;
+    api.openProgressModal();
+    const pmHtml = getEl("progress-modal-body").innerHTML;
+    assert(pmHtml.includes("第 2 / 2 章"), "跳號末章進度文字應為第 2 / 2 章而非第 6 / 2 章");
+    assert(pmHtml.includes("width:100%"), "跳號末章進度條寬度應封頂為 100% 而非 300%");
+    assert(pmHtml.includes('data-book-id="b_gap" data-ch="2"'), "進度彈窗項目須帶真實 data-book-id 與非連續 data-ch");
+    assert(pmHtml.includes('active-progress" data-action="jump-progress-chapter" data-book-id="b_gap" data-ch="5"'), "目前跳號章節須正確標記 active-progress");
+
+    await api.handleAction("jump-progress-chapter", { dataset: { bookId: "b_gap", ch: "2" } });
+    assert.strictEqual(api.state.selectedChapterIdx, 2, "jump-progress-chapter 須成功切到跳號章節 2");
+    const rsAfterJump = api.loadReadingState();
+    assert.strictEqual(rsAfterJump.activeBookId, "b_gap");
+    assert.strictEqual(rsAfterJump.activeChapterIdx, 2, "jump-progress-chapter 須同步更新閱讀進度錨點");
+
+    await api.handleAction("jump-progress-chapter", { dataset: { bookId: "b_other", ch: "2" } });
+    assert.strictEqual(api.state.currentBookId, "b_other", "帶 data-book-id 跳轉須切至目標書");
+
+    await api.handleAction("open-ch", { dataset: { bookId: "b_missing", ch: "2" } });
+    assert.strictEqual(api.state.currentBookId, "b_other", "open-ch 查無指定書時不得靜默切書");
+
+    await api.handleAction("open-ch", { dataset: { bookId: "b_gap", ch: "99" } });
+    assert.strictEqual(api.state.currentBookId, "b_gap");
+    assert.strictEqual(api.state.selectedChapterIdx, 2, "open-ch 遇失效章節號應安全退回首章真實 index 2");
+
+    api.genQueue = [];
+    await api.handleAction("gen-ch", { dataset: { bookId: "b_missing", ch: "2" } });
+    assert.strictEqual(api.genQueue.length, 0, "gen-ch 查無指定書時不得誤排隊到目前書");
+
+    // 2) merge-staged-ch 越界保護與合併後重編索引（清除殘留 idx）
+    api.stagedUploads = [{
+      fileName: "合併測試.pdf",
+      contentHash: "",
+      imageMode: "none",
+      pageImages: {},
+      pages: [{ pageNum: 1 }, { pageNum: 2 }, { pageNum: 3 }],
+      chapters: [
+        { index: 0, idx: 99, title: "A", startPage: 1, endPage: 1, rawText: "aaa" },
+        { index: 2, idx: 88, title: "B", startPage: 2, endPage: 2, rawText: "bbb" },
+        { index: 5, idx: 77, title: "C", startPage: 3, endPage: 3, rawText: "ccc" }
+      ]
+    }];
+    await api.handleAction("merge-staged-ch", { dataset: { sidx: "0", cidx: "9" } });
+    assert.strictEqual(api.stagedUploads[0].chapters.length, 3, "merge-staged-ch 越界 cidx 須忽略");
+    await api.handleAction("merge-staged-ch", { dataset: { sidx: "0", cidx: "1" } });
+    const mergedChs = api.stagedUploads[0].chapters;
+    assert.strictEqual(mergedChs.length, 2, "合併後應剩 2 章");
+    assert.strictEqual(mergedChs[0].endPage, 2);
+    assert.strictEqual(mergedChs[0].rawText, "aaa\n\nbbb");
+    assert.strictEqual(mergedChs[0].index, 0);
+    assert.strictEqual(mergedChs[1].index, 1);
+    assert.strictEqual(mergedChs[0].idx, undefined, "合併重編索引須清除舊 idx 避免讀到過期編號");
+    assert.strictEqual(mergedChs[1].idx, undefined);
+
+    // 3) 無 contentHash 不得誤判重複覆蓋；renderStagedUploads 須去除裝飾 Emoji
+    const noHashBook = {
+      id: "b_nohash",
+      title: "無Hash舊教材",
+      contentHash: "",
+      folderId: "",
+      chapters: [{ index: 0, title: "舊章", status: "ready", postCount: 1 }]
+    };
+    api.state.books = [noHashBook];
+    api.stagedUploads = [{
+      fileName: "無Hash新教材.pdf",
+      contentHash: "",
+      imageMode: "none",
+      pageImages: undefined,
+      chapters: [{ index: 0, title: "新章", startPage: 1, endPage: 1, rawText: "hello" }]
+    }];
+    api.renderStagedUploads();
+    const stagedHtmlNoHash = getEl("upload-staged-area").innerHTML;
+    assert(!stagedHtmlNoHash.includes("書庫已存在相同內容的教材"), "空 contentHash 不得顯示重複教材警告");
+    assert(!stagedHtmlNoHash.includes("🖼️"), "renderStagedUploads UI 文案不得殘留裝飾性 Emoji");
+
+    let releaseBgGen = null;
+    api.setMockGenerate(() => new Promise((resolve) => { releaseBgGen = resolve; }));
+    setConfirmResult(true);
+    const confirmsBeforeNoHash = getConfirmCalls();
+    await api.commitStagedUploads();
+    assert.strictEqual(getConfirmCalls(), confirmsBeforeNoHash, "雙方無 contentHash 時 commitStagedUploads 不得彈出覆蓋確認窗");
+    assert.strictEqual(api.state.books.length, 2, "無 contentHash 匯入應另存新教材而非抹掉既有教材");
+    assert(api.state.books.some((b) => b.id === "b_nohash"), "既有無 hash 教材須完整保留");
+    api.activeGenTask = null;
+    api.genQueue = [];
+    if (releaseBgGen) releaseBgGen({ skipped: true, reason: "SKIPPED" });
+
+    // 4) 同 contentHash 覆蓋舊書：必先停任務、清舊章節快取/IDB/統計/閱讀錨點（嚴格 __ 與 :: 前綴防誤傷相似書）
+    const oldDupBook = {
+      id: "book_dup",
+      title: "舊版重複書",
+      contentHash: "hash_same_7b",
+      folderId: "",
+      chapters: [
+        { index: 0, title: "舊0", status: "ready", postCount: 1 },
+        { index: 1, title: "舊1", status: "ready", postCount: 1 },
+        { index: 2, title: "舊2", status: "ready", postCount: 1 }
+      ]
+    };
+    const siblingBook = {
+      id: "book_dup_2",
+      title: "相似前綴書",
+      contentHash: "hash_other_7b",
+      folderId: "",
+      chapters: [{ index: 0, title: "鄰0", status: "ready", postCount: 1 }]
+    };
+    api.state.books = [oldDupBook, siblingBook];
+    api.state.currentBookId = "book_dup";
+    api.state.selectedChapterIdx = 2;
+    api.chapterCache["book_dup__2"] = { rawText: "old2", posts: [{ id: "p_old2" }] };
+    api.chapterCache["book_dup__99"] = { rawText: "ghost99", posts: [] };
+    api.chapterCache["book_dup_2__0"] = { rawText: "sib0", posts: [{ id: "p_sib" }] };
+    await api.PersistentDB.setChapter("book_dup__2", { rawText: "old2", posts: [] });
+    await api.PersistentDB.setChapter("book_dup__99", { rawText: "ghost99", posts: [] });
+    await api.PersistentDB.setChapter("book_dup_2__0", { rawText: "sib0", posts: [] });
+    api.state.chapterStats = {
+      "book_dup__2": { rounds: 3, answered: 5, correct: 4 },
+      "book_dup_2__0": { rounds: 2, answered: 1, correct: 1 }
+    };
+    api.saveReadingState({
+      updatedAt: 500,
+      activeBookId: "book_dup",
+      activeChapterIdx: 2,
+      chapters: {
+        "book_dup::2": { postId: "p_old2", chIdx: 2 },
+        "book_dup_2::0": { postId: "p_sib", chIdx: 0 }
+      }
+    });
+    api.genFailedTasks = [
+      { bookId: "book_dup", chapterIdx: 1 },
+      { bookId: "book_dup_2", chapterIdx: 0 }
+    ];
+    let aborted = false;
+    api.activeGenTask = { bookId: "book_dup", chapterIdx: 0 };
+    api.activeGenAbortCtrl = { abort() { aborted = true; } };
+    api.genQueue = [
+      { bookId: "book_dup", chapterIdx: 1 },
+      { bookId: "book_dup_2", chapterIdx: 0 }
+    ];
+    deletedChapters.length = 0;
+
+    api.stagedUploads = [{
+      fileName: "新版覆蓋書.pdf",
+      contentHash: "hash_same_7b",
+      imageMode: "none",
+      pageImages: null,
+      chapters: [{ index: 0, title: "新0", startPage: 1, endPage: 2, rawText: "new text" }]
+    }];
+    api.renderStagedUploads();
+    assert(getEl("upload-staged-area").innerHTML.includes("書庫已存在相同內容的教材"), "相同非空 contentHash 須顯示重複教材警告");
+
+    setConfirmResult(true);
+    await api.commitStagedUploads();
+    assert.strictEqual(aborted, true, "覆蓋舊書前必須中止該書進行中的生成任務");
+    assert.strictEqual(api.chapterCache["book_dup__2"], undefined, "覆蓋後須清除舊書多餘章節快取");
+    assert.strictEqual(api.chapterCache["book_dup__99"], undefined, "覆蓋後須清除舊書殘留幽靈快取鍵");
+    assert(api.chapterCache["book_dup_2__0"] !== undefined, "覆蓋 book_dup 不得誤傷相似前綴 book_dup_2 快取");
+    assert(deletedChapters.includes("book_dup__2") && deletedChapters.includes("book_dup__99"), "覆蓋後須同步刪除 IndexedDB 舊章節");
+    assert(!deletedChapters.includes("book_dup_2__0"), "覆蓋 book_dup 不得誤刪 IndexedDB 中 book_dup_2 章節");
+    assert.strictEqual(api.state.chapterStats["book_dup__2"], undefined, "覆蓋後須清除舊書章節統計");
+    assert(api.state.chapterStats["book_dup_2__0"] !== undefined, "覆蓋後不得誤傷相似前綴書統計");
+    const rsAfterOverwrite = api.loadReadingState();
+    assert.strictEqual(rsAfterOverwrite.chapters["book_dup::2"], undefined, "覆蓋後須清除舊書閱讀進度錨點");
+    assert(rsAfterOverwrite.chapters["book_dup_2::0"] !== undefined, "覆蓋後不得誤傷相似前綴書閱讀錨點");
+    assert(api.genFailedTasks.length === 1 && api.genFailedTasks[0].bookId === "book_dup_2", "覆蓋後須清掉舊書失敗清單但保留他書");
+    assert.strictEqual(api.state.selectedChapterIdx, 0, "覆蓋後若原閱讀章節號失效應回退至新書首章 index 0");
+
+    api.activeGenTask = null;
+    api.genQueue = [];
+    if (releaseBgGen) releaseBgGen({ skipped: true, reason: "SKIPPED" });
+
+    // 5) 靜態通則：renderStagedUploads 線性 Map、章節列補齊 data-book-id、各動作收斂共用查找工具
+    const sliceFn = (sig) => {
+      const s = appSrc.indexOf(sig);
+      assert(s >= 0, "找不到函式：" + sig);
+      const next = appSrc.slice(s + sig.length).match(/\n  (?:async )?function /);
+      return appSrc.slice(s, next ? s + sig.length + next.index : appSrc.length);
+    };
+    const rsuBody = sliceFn("function renderStagedUploads(");
+    assert(rsuBody.includes("new Map()") && !rsuBody.includes("state.books.find("), "renderStagedUploads 須使用 Map 線性比對 contentHash");
+    assert(!rsuBody.includes("🖼️"), "renderStagedUploads 不得含裝飾性 Emoji");
+    assert(appSrc.includes('data-action="gen-ch" data-book-id="'), "章節列 gen-ch 按鈕須帶 data-book-id");
+    assert(appSrc.includes('data-action="open-ch" data-book-id="'), "章節列 open-ch 按鈕須帶 data-book-id");
+
+    const sliceAction = (name) => {
+      const marker = '} else if (action === "' + name + '") {';
+      const s = appSrc.indexOf(marker);
+      assert(s >= 0, "找不到 action：" + name);
+      const next = appSrc.slice(s + marker.length).indexOf('} else if (action === "');
+      return appSrc.slice(s, next >= 0 ? s + marker.length + next : s + 1200);
+    };
+    assert(sliceAction("jump-progress-chapter").includes("findChapterPosByIdx("), "jump-progress-chapter 須走 findChapterPosByIdx");
+    assert(sliceAction("gen-ch").includes("findChapterByIdx("), "gen-ch 須走 findChapterByIdx");
+    assert(sliceAction("reset-ch-rounds").includes("findChapterByIdx("), "reset-ch-rounds 須走 findChapterByIdx");
+    assert(sliceAction("ai-ch-title").includes("findChapterByIdx("), "ai-ch-title 須走 findChapterByIdx");
+    assert(sliceAction("confirm-rename-ch").includes("findChapterByIdx("), "confirm-rename-ch 須走 findChapterByIdx");
   });
 
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);
