@@ -7157,7 +7157,7 @@
     );
   }
 
-  async function handleConfirmRestorePackage() {
+  async function handleConfirmRestorePackage(btn) {
     const input = document.getElementById("dlg-sync-pkg-input");
     const raw = (input && input.value.trim()) || "";
     if (!raw) {
@@ -7191,31 +7191,40 @@
       return;
     }
 
-    DriveSync.cfg.url = u;
-    DriveSync.cfg.secret = s;
-    DriveSync.cfg.folderName = f;
-    DriveSync.cfg.connected = true;
+    return runWithBusyButton("confirm-restore-package", {
+      btn: btn,
+      selector: '[data-action="confirm-restore-package"]',
+      busyLabel: "還原拉取中...",
+      busyToast: "正在還原連線並拉取雲端，請稍候..."
+    }, async function () {
+      DriveSync.cfg.url = u;
+      DriveSync.cfg.secret = s;
+      DriveSync.cfg.folderName = f;
+      DriveSync.cfg.connected = true;
 
-    localStorage.setItem("gasUrl", u);
-    localStorage.setItem("gasSecret", s);
-    localStorage.setItem("gasFolder", f);
-    await PersistentDB.setKV("drive_config", DriveSync.cfg);
+      localStorage.setItem("gasUrl", u);
+      localStorage.setItem("gasSecret", s);
+      localStorage.setItem("gasFolder", f);
+      await PersistentDB.setKV("drive_config", DriveSync.cfg);
 
-    updateCloudSettingsUI();
-    closeCustomDialog();
-    showToast("正在連線並拉取雲端教材庫...");
+      updateCloudSettingsUI();
+      closeCustomDialog();
+      showToast("正在連線並拉取雲端教材庫...");
 
-    try {
-      const full = await DriveSync.call("load_all");
-      if (full && (full.index || full.books)) {
-        await applyRestoredPayload(full.index, full.books, full.legacyChapters);
-        showToast("雲端連線與資料還原成功！已同步所有教材與進度");
-      } else {
-        showToast("已成功連線至雲端硬碟！");
+      try {
+        const full = await DriveSync.call("load_all");
+        if (full && (full.index || full.books)) {
+          await applyRestoredPayload(full.index, full.books, full.legacyChapters);
+          showToast("雲端連線與資料還原成功！已同步所有教材與進度");
+        } else {
+          showToast("已成功連線至雲端硬碟！");
+        }
+        return { ok: true };
+      } catch (err) {
+        showToast("連線成功但拉取失敗：" + err.message);
+        return { ok: false, error: err && err.message };
       }
-    } catch (err) {
-      showToast("連線成功但拉取失敗：" + err.message);
-    }
+    });
   }
 
   let drivePushInFlight = false;
@@ -8354,82 +8363,130 @@
     });
   }
 
-  async function exportJsonFull() {
-    showToast("正在打包包含高畫質圖表的完整備份...");
-    const booksData = {};
-    for (let i = 0; i < state.books.length; i++) {
-      const b = state.books[i];
-      booksData[b.id] = await buildBookBundle(b);
-    }
-    const payload = {
-      schemaVersion: 6,
-      exportedAt: Date.now(),
-      index: buildSettingsIndex(),
-      books: booksData,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: "application/json;charset=utf-8",
+  async function exportJsonFull(btn) {
+    return runWithBusyButton("export-json-full", {
+      btn: btn,
+      selector: '[data-action="export-json-full"]',
+      busyLabel: "打包完整備份中...",
+      busyToast: "正在打包完整備份，請稍候..."
+    }, async function () {
+      showToast("正在打包包含高畫質圖表的完整備份...");
+      try {
+        const booksData = {};
+        for (let i = 0; i < state.books.length; i++) {
+          const b = state.books[i];
+          booksData[b.id] = await buildBookBundle(b);
+        }
+        const payload = {
+          schemaVersion: 6,
+          exportedAt: Date.now(),
+          index: buildSettingsIndex(),
+          books: booksData,
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], {
+          type: "application/json;charset=utf-8",
+        });
+        const objUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = objUrl;
+        a.download =
+          "xstudy_full_backup_" + new Date().toISOString().slice(0, 10) + ".json";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        if (typeof URL !== "undefined" && URL.revokeObjectURL) {
+          setTimeout(function () { try { URL.revokeObjectURL(objUrl); } catch (e) {} }, 10000);
+        }
+        showToast("已成功匯出含圖完整備份檔！");
+        return { ok: true };
+      } catch (err) {
+        showToast("匯出完整備份失敗：" + ((err && err.message) || String(err)));
+        return { ok: false, error: err && err.message };
+      }
     });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download =
-      "xstudy_full_backup_" + new Date().toISOString().slice(0, 10) + ".json";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    showToast("已成功匯出含圖完整備份檔！");
   }
 
-  async function exportJsonLite() {
-    showToast("正在打包純文字輕量備份...");
-    const booksData = {};
-    for (let i = 0; i < state.books.length; i++) {
-      const b = state.books[i];
-      const bundle = await buildBookBundle(b);
-      const cleanChs = {};
-      Object.keys(bundle.chaptersData || {}).forEach(function (k) {
-        const c = bundle.chaptersData[k];
-        cleanChs[k] = Object.assign({}, c, { pageImages: {} });
-      });
-      booksData[b.id] = { meta: b, chaptersData: cleanChs };
-    }
-    const payload = {
-      schemaVersion: 6,
-      exportedAt: Date.now(),
-      index: buildSettingsIndex(),
-      books: booksData,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: "application/json;charset=utf-8",
+  async function exportJsonLite(btn) {
+    return runWithBusyButton("export-json-lite", {
+      btn: btn,
+      selector: '[data-action="export-json-lite"]',
+      busyLabel: "打包輕量備份中...",
+      busyToast: "正在打包輕量備份，請稍候..."
+    }, async function () {
+      showToast("正在打包純文字輕量備份...");
+      try {
+        const booksData = {};
+        for (let i = 0; i < state.books.length; i++) {
+          const b = state.books[i];
+          const bundle = await buildBookBundle(b);
+          const cleanChs = {};
+          Object.keys(bundle.chaptersData || {}).forEach(function (k) {
+            const c = bundle.chaptersData[k];
+            cleanChs[k] = Object.assign({}, c, { pageImages: {} });
+          });
+          booksData[b.id] = { meta: b, chaptersData: cleanChs };
+        }
+        const payload = {
+          schemaVersion: 6,
+          exportedAt: Date.now(),
+          index: buildSettingsIndex(),
+          books: booksData,
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], {
+          type: "application/json;charset=utf-8",
+        });
+        const objUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = objUrl;
+        a.download =
+          "xstudy_lite_backup_" + new Date().toISOString().slice(0, 10) + ".json";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        if (typeof URL !== "undefined" && URL.revokeObjectURL) {
+          setTimeout(function () { try { URL.revokeObjectURL(objUrl); } catch (e) {} }, 10000);
+        }
+        showToast("已成功匯出純文字輕量備份檔！");
+        return { ok: true };
+      } catch (err) {
+        showToast("匯出輕量備份失敗：" + ((err && err.message) || String(err)));
+        return { ok: false, error: err && err.message };
+      }
     });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download =
-      "xstudy_lite_backup_" + new Date().toISOString().slice(0, 10) + ".json";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    showToast("已成功匯出純文字輕量備份檔！");
   }
 
   function handleImportJsonFile(file) {
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async function (e) {
-      try {
-        const data = JSON.parse(e.target.result);
-        if (!data) throw new Error("檔案內容為空");
-        await applyRestoredPayload(
-          data.index || data,
-          data.books,
-          data.legacyChapters,
-        );
-        showToast("JSON 備份檔已成功還原！");
-      } catch (err) {
-        showToast("匯入失敗：" + err.message);
-      }
-    };
-    reader.readAsText(file);
+    return runWithBusyButton("import-json", {
+      selector: '[data-action="trigger-import-json"]',
+      busyLabel: "匯入還原中...",
+      busyToast: "正在匯入備份檔，請稍候..."
+    }, function () {
+      return new Promise(function (resolve) {
+        const reader = new FileReader();
+        reader.onload = async function (e) {
+          try {
+            const data = JSON.parse(e.target.result);
+            if (!data) throw new Error("檔案內容為空");
+            await applyRestoredPayload(
+              data.index || data,
+              data.books,
+              data.legacyChapters,
+            );
+            showToast("JSON 備份檔已成功還原！");
+            resolve({ ok: true });
+          } catch (err) {
+            showToast("匯入失敗：" + ((err && err.message) || String(err)));
+            resolve({ ok: false, error: err && err.message });
+          }
+        };
+        reader.onerror = function () {
+          showToast("讀取備份檔失敗");
+          resolve({ ok: false, error: "read_error" });
+        };
+        reader.readAsText(file);
+      });
+    });
   }
 
   function openResetDialog() {
@@ -11125,20 +11182,27 @@
     else if (action === "copy-sync-package") copySyncPackage();
     else if (action === "paste-sync-package") pasteSyncPackage();
     else if (action === "confirm-restore-package")
-      handleConfirmRestorePackage();
+      handleConfirmRestorePackage(btn);
     else if (action === "drive-push") handleDrivePush(btn);
     else if (action === "drive-pull") handleDrivePull({ btn: btn });
     else if (action === "create-tm-snapshot") {
-      await saveTimeMachineSnapshot("手動建立還原點", { force: true });
-      renderTimeMachineUI();
-      showToast("已建立本機時光機還原點");
+      await runWithBusyButton("create-tm-snapshot", {
+        btn: btn,
+        selector: '[data-action="create-tm-snapshot"]',
+        busyLabel: "建立還原點中...",
+        busyToast: "正在建立本機還原點，請稍候..."
+      }, async function () {
+        await saveTimeMachineSnapshot("手動建立還原點", { force: true });
+        renderTimeMachineUI();
+        showToast("已建立本機時光機還原點");
+      });
     } else if (action === "restore-tm-snapshot") {
-      await restoreTimeMachineSnapshot(ds.snapId);
+      await restoreTimeMachineSnapshot(ds.snapId, btn);
     }
     else if (action === "download-html") downloadHtmlFile();
     else if (action === "archive-html-drive") archiveHtmlToDrive(btn);
-    else if (action === "export-json-full") exportJsonFull();
-    else if (action === "export-json-lite") exportJsonLite();
+    else if (action === "export-json-full") exportJsonFull(btn);
+    else if (action === "export-json-lite") exportJsonLite(btn);
     else if (action === "trigger-import-json") {
       const fi = document.getElementById("lib-import-input");
       if (fi) fi.click();
@@ -13005,7 +13069,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v153";
+     var APP_VER = "v154";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
@@ -14857,7 +14921,7 @@
 
   function getSyncAppVerNum() {
     if (typeof window !== "undefined" && window.__XSTUDY_VER_NUM__) return Number(window.__XSTUDY_VER_NUM__) || 151;
-    return 153;
+    return 154;
   }
 
   function detectSyncRegression(remoteIdx) {
@@ -14942,7 +15006,13 @@
     }
   }
 
-  async function restoreTimeMachineSnapshot(snapId) {
+  async function restoreTimeMachineSnapshot(snapId, btn) {
+    return runWithBusyButton("restore-tm-snapshot", {
+      btn: btn,
+      selector: snapId ? ('[data-action="restore-tm-snapshot"][data-snap-id="' + String(snapId) + '"]') : null,
+      busyLabel: "還原中...",
+      busyToast: "正在還原本機時光機，請稍候..."
+    }, async function () {
     const list = await loadTimeMachineSnapshots();
     const snap = list.find(function (s) { return s.id === snapId; });
     if (!snap || !snap.indexData) {
@@ -14973,6 +15043,7 @@
     updateHeader();
     showToast("已還原至指定還原點；確認無誤後可點「立即上載」同步至雲端");
     return true;
+    });
   }
 
   async function renderTimeMachineUI() {

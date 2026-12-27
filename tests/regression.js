@@ -171,7 +171,7 @@ function createEnv() {
       get genFailedTasks() { return genFailedTasks; },
       set genFailedTasks(v) { genFailedTasks = v; },
       get genErrorLogs() { return genErrorLogs; },
-      chapterCache, classifyGenError,
+      chapterCache, classifyGenError, runWithBusyButton, handleDrivePush, handleDrivePull,
       DriveSync, PersistentDB, persistIndexOnly, findChapterByIdx,
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
@@ -1177,6 +1177,80 @@ function createEnv() {
     assert(api.genQueue.length === 5, "缺原文觸發暫停後應退回隊首並完整保住 5 筆待辦，實際=" + api.genQueue.length);
     assert(Number(api.genQueue[0].chapterIdx) === 0, "退回隊首的應仍是第 0 章，實際=" + api.genQueue[0].chapterIdx);
     assert(api.genErrorLogs.length === 1 && api.genErrorLogs[0].errorCode === "MISSING_CHAPTER_DATA", "錯誤分類應為 MISSING_CHAPTER_DATA，實際=" + (api.genErrorLogs[0] && api.genErrorLogs[0].errorCode));
+  });
+
+  await runTest("E16. 共用按鈕生命週期引擎 runWithBusyButton：防連點、即時禁用改字、失敗必還原與 preserveTextOnFinish", async () => {
+    const env = createEnv();
+    const { api } = env;
+    const btn = { disabled: false, textContent: "立即上載", style: { opacity: "" } };
+    let releaseTask;
+    const p1 = api.runWithBusyButton("test-lock", { btn, busyLabel: "上載中...", showSeconds: true }, () => new Promise((res, rej) => {
+      releaseTask = () => rej(new Error("模擬網路斷線"));
+    }));
+    assert(btn.disabled === true && btn.style.opacity === "0.6", "執行中按鈕必須立即禁用並降透明度");
+    assert(btn.textContent === "上載中... 0s", "執行中按鈕應立即切換為帶秒數狀態字，實際=" + btn.textContent);
+
+    const dup = await api.runWithBusyButton("test-lock", { btn, busyLabel: "上載中..." }, async () => "should-not-run");
+    assert(dup && dup.busy === true, "同鎖連點必須被擋下並回傳 busy: true");
+
+    releaseTask();
+    let threw = false;
+    try { await p1; } catch (e) { threw = true; }
+    assert(threw === true, "內部錯誤應正常拋出供呼叫端處理");
+    assert(btn.disabled === false && btn.style.opacity === "" && btn.textContent === "立即上載", "即使失敗 finally 也必須 100% 還原按鈕狀態與原字");
+
+    // 驗證 preserveTextOnFinish（例如 drive-connect 登入後由 updateCloudSettingsUI 改字，finally 不得蓋回舊字）
+    const connBtn = { disabled: false, textContent: "登入 Google 同步", style: { opacity: "" } };
+    await api.runWithBusyButton("test-preserve", { btn: connBtn, busyLabel: "連線登入中...", preserveTextOnFinish: true }, async () => {
+      connBtn.textContent = "已連線 Google 雲端";
+    });
+    assert(connBtn.disabled === false && connBtn.textContent === "已連線 Google 雲端", "preserveTextOnFinish 為真時解鎖不得覆蓋新狀態文字");
+
+    // 驗證真實 handleDrivePush 在上載失敗時仍 100% 解鎖並還原按鈕
+    api.setGDriveLoggedIn(true);
+    env.setMockFetch(async () => { throw new Error("模擬離線"); });
+    const pushBtn = { disabled: false, textContent: "立即上載", style: { opacity: "" } };
+    await api.handleDrivePush(pushBtn);
+    assert(pushBtn.disabled === false && pushBtn.textContent === "立即上載", "handleDrivePush 失敗後按鈕須自動還原");
+  });
+
+  await runTest("E17. 見微知著通則：全站耗時與雲端操作函式皆必具備統一鎖定與 finally 還原防線", async () => {
+    const appSrc = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+    const lines = appSrc.split("\n");
+    const requiredProtected = [
+      "async function handleDriveConnect",
+      "async function handleDrivePush",
+      "async function handleDrivePull",
+      "async function archiveHtmlToDrive",
+      "async function exportJsonFull",
+      "async function exportJsonLite",
+      "function handleImportJsonFile",
+      "async function handleConfirmRestorePackage",
+      "async function restoreTimeMachineSnapshot",
+      "async function syncDriveReadmeFile",
+      "async function runDriveFolderHealthCheck",
+      "async function runDriveQuickCleanup",
+      "async function switchActiveDriveFolder",
+      "async function trashDuplicateDriveFolder",
+      "async function mergeAndTrashDuplicateDriveFolder"
+    ];
+    for (const sig of requiredProtected) {
+      const start = lines.findIndex((l) => l.includes(sig));
+      assert(start !== -1, "找不到必查耗時函式: " + sig);
+      let depth = 0, started = false, end = start;
+      for (let i = start; i < lines.length; i++) {
+        for (const ch of lines[i]) {
+          if (ch === "{") { depth++; started = true; }
+          else if (ch === "}") depth--;
+        }
+        end = i;
+        if (started && depth === 0) break;
+      }
+      const body = lines.slice(start, end + 1).join("\n");
+      const hasEngine = body.includes("runWithBusyButton(") || body.includes("startDriveOpProgress(");
+      const hasManualGuard = body.includes("disabled =") && body.includes("finally");
+      assert(hasEngine || hasManualGuard, sig + " 缺少統一耗時按鈕生命週期防線（runWithBusyButton / startDriveOpProgress / disabled+finally）");
+    }
   });
 
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);
