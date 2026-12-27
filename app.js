@@ -6980,7 +6980,62 @@
     }
   }
 
-  async function handleDriveConnect() {
+  const _busyButtonLocks = Object.create(null);
+
+  async function runWithBusyButton(lockKey, opts, taskFn) {
+    opts = opts || {};
+    const key = String(lockKey || "default");
+    const silent = !!opts.silent;
+    if (_busyButtonLocks[key]) {
+      if (!silent && opts.busyToast) showToast(opts.busyToast);
+      return { ok: false, busy: true };
+    }
+    _busyButtonLocks[key] = true;
+    let btn = opts.btn || null;
+    if (!btn && opts.selector && typeof document !== "undefined" && document.querySelector) {
+      btn = document.querySelector(opts.selector);
+    }
+    const manageBtn = !!(btn && !silent);
+    const origText = manageBtn ? btn.textContent : "";
+    const origOpacity = manageBtn && btn.style ? btn.style.opacity : "";
+    const startedAt = Date.now();
+    let label = opts.busyLabel || "處理中...";
+    let timer = null;
+    const paint = function () {
+      if (!manageBtn) return;
+      const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+      btn.textContent = opts.showSeconds === false ? label : (label + " " + sec + "s");
+    };
+    if (manageBtn) {
+      btn.disabled = true;
+      if (btn.style) btn.style.opacity = "0.6";
+      paint();
+      if (opts.showSeconds !== false) {
+        timer = setInterval(paint, 1000);
+      }
+    }
+    const ctrl = {
+      setLabel: function (nextLabel) {
+        if (nextLabel) {
+          label = nextLabel;
+          paint();
+        }
+      }
+    };
+    try {
+      return await taskFn(ctrl);
+    } finally {
+      if (timer) clearInterval(timer);
+      if (manageBtn) {
+        btn.disabled = false;
+        if (btn.style) btn.style.opacity = origOpacity || "";
+        if (!opts.preserveTextOnFinish) btn.textContent = origText;
+      }
+      delete _busyButtonLocks[key];
+    }
+  }
+
+  async function handleDriveConnect(btn) {
     if (isGDriveLoggedIn()) {
       if (confirm("目前已登入 Google 雲端，確定要登出嗎？")) {
         gdriveAccessToken = "";
@@ -6998,6 +7053,13 @@
       return;
     }
 
+    return runWithBusyButton("drive-connect", {
+      btn: btn,
+      selector: '[data-action="drive-connect"]',
+      busyLabel: "連線登入中...",
+      busyToast: "正在連接 Google 帳號，請稍候...",
+      preserveTextOnFinish: true
+    }, async function () {
     const diag = document.getElementById("drive-diag-box");
     const badge = document.getElementById("cloud-status-badge");
     const idIn = document.getElementById("drive-client-id-input");
@@ -7052,6 +7114,7 @@
       updateCloudSettingsUI();
       if (typeof updateHeader === "function") updateHeader();
     }
+    });
   }
 
   function copySyncPackage() {
@@ -7158,15 +7221,21 @@
   let drivePushInFlight = false;
   let drivePullInFlight = false;
 
-  async function handleDrivePush() {
-    if (drivePushInFlight) {
-      showToast("正在上載中，請稍候...");
-      return;
-    }
+  async function handleDrivePush(btn) {
     if (DriveSync.cloudVersionBlocked) {
       showToast("雲端資料由較新版本寫入，請先重新整理網頁更新版本");
       return;
     }
+    if (drivePushInFlight) {
+      showToast("正在上載中，請稍候...");
+      return { ok: false, busy: true };
+    }
+    return runWithBusyButton("drive-push", {
+      btn: btn,
+      selector: '[data-action="drive-push"]',
+      busyLabel: "上載中...",
+      busyToast: "正在上載中，請稍候..."
+    }, async function () {
     drivePushInFlight = true;
     const diag = document.getElementById("drive-diag-box");
     if (diag) diag.classList.remove("hidden");
@@ -7261,14 +7330,22 @@
     } finally {
       drivePushInFlight = false;
     }
+    });
   }
 
   async function handleDrivePull(opts) {
     const silent = !!(opts && opts.silent);
     if (drivePullInFlight) {
       if (!silent) showToast("正在下載中，請稍候...");
-      return;
+      return { ok: false, busy: true };
     }
+    return runWithBusyButton("drive-pull", {
+      btn: opts && opts.btn,
+      selector: '[data-action="drive-pull"]',
+      busyLabel: "下載中...",
+      busyToast: "正在下載中，請稍候...",
+      silent: silent
+    }, async function () {
     drivePullInFlight = true;
     const diag = document.getElementById("drive-diag-box");
     if (diag && !silent) diag.classList.remove("hidden");
@@ -7340,6 +7417,7 @@
     } finally {
       drivePullInFlight = false;
     }
+    });
   }
 
   let _lastAutoPullTime = 0;
@@ -8249,22 +8327,31 @@
     showToast("已成功下載獨立單檔 HTML (X-Study_v6.0.html)");
   }
 
-  async function archiveHtmlToDrive() {
+  async function archiveHtmlToDrive(btn) {
     if (!isGDriveLoggedIn()) {
       showToast("請先點擊「一鍵登入 Google 同步」");
       return;
     }
-    showToast("正在將當前版本 HTML 封存至雲端 Versions 資料夾...");
-    try {
-      const html = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
-      await DriveSync.call("archive_html", {
-        fileName: "X-Study_v6.0.html",
-        htmlContent: html,
-      });
-      showToast("已成功封存本版 HTML 至 Google 雲端硬碟 Versions 資料夾！");
-    } catch (err) {
-      showToast("雲端封存失敗：" + err.message);
-    }
+    return runWithBusyButton("archive-html-drive", {
+      btn: btn,
+      selector: '[data-action="archive-html-drive"]',
+      busyLabel: "封存上傳中...",
+      busyToast: "正在封存 HTML 至雲端，請稍候..."
+    }, async function () {
+      showToast("正在將當前版本 HTML 封存至雲端 Versions 資料夾...");
+      try {
+        const html = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
+        await DriveSync.call("archive_html", {
+          fileName: "X-Study_v6.0.html",
+          htmlContent: html,
+        });
+        showToast("已成功封存本版 HTML 至 Google 雲端硬碟 Versions 資料夾！");
+        return { ok: true };
+      } catch (err) {
+        showToast("雲端封存失敗：" + err.message);
+        return { ok: false, error: err && err.message };
+      }
+    });
   }
 
   async function exportJsonFull() {
@@ -11034,13 +11121,13 @@
     }
     else if (action === "copy-gas") copyGasCode();
     else if (action === "toggle-gas") toggleGasPreview();
-    else if (action === "drive-connect") handleDriveConnect();
+    else if (action === "drive-connect") handleDriveConnect(btn);
     else if (action === "copy-sync-package") copySyncPackage();
     else if (action === "paste-sync-package") pasteSyncPackage();
     else if (action === "confirm-restore-package")
       handleConfirmRestorePackage();
-    else if (action === "drive-push") handleDrivePush();
-    else if (action === "drive-pull") handleDrivePull();
+    else if (action === "drive-push") handleDrivePush(btn);
+    else if (action === "drive-pull") handleDrivePull({ btn: btn });
     else if (action === "create-tm-snapshot") {
       await saveTimeMachineSnapshot("手動建立還原點", { force: true });
       renderTimeMachineUI();
@@ -11049,7 +11136,7 @@
       await restoreTimeMachineSnapshot(ds.snapId);
     }
     else if (action === "download-html") downloadHtmlFile();
-    else if (action === "archive-html-drive") archiveHtmlToDrive();
+    else if (action === "archive-html-drive") archiveHtmlToDrive(btn);
     else if (action === "export-json-full") exportJsonFull();
     else if (action === "export-json-lite") exportJsonLite();
     else if (action === "trigger-import-json") {
