@@ -1297,6 +1297,90 @@ function createEnv() {
     assert(appSrc.includes("bindLibraryDragToFolder"), "書櫃須具備長按拖曳進資料夾引擎");
   });
 
+  await runTest("E19. v156 斷層A/C/E通則：gen-ch跨書延遲覆蓋防呆、queue-clear-all防誤清、書櫃線性計數與零孤兒action", async () => {
+    const { api, getEl, setConfirmResult, getConfirmCalls } = createEnv();
+
+    // 1) gen-ch：跨書 ds.bookId + 延遲載入未進 chapterCache 但 ch.postCount > 0 必彈覆蓋確認
+    api.state.books = [
+      { id: "b1", title: "目前閱讀書", folderId: "", chapters: [{ index: 0, title: "B1第一章", postCount: 9, status: "ready" }] },
+      { id: "b2", title: "他書延遲章", folderId: "", chapters: [{ index: 0, title: "B2第一章", postCount: 5, status: "ready" }] },
+    ];
+    api.state.currentBookId = "b1";
+    const genTriggered = [];
+    api.setMockGenerate(async (book, chIdx) => {
+      genTriggered.push({ bookId: book.id, chIdx: Number(chIdx) });
+      return false;
+    });
+
+    setConfirmResult(false);
+    const c0 = getConfirmCalls();
+    await api.handleAction("gen-ch", { dataset: { bookId: "b2", ch: "0" } });
+    assert.strictEqual(getConfirmCalls(), c0 + 1, "未載入章節但 postCount>0 時，gen-ch 須跳覆蓋確認");
+    assert.strictEqual(api.state.books[1].chapters[0].postCount, 5, "取消覆蓋後不得清零目標章 postCount");
+    assert.strictEqual(api.state.books[1].chapters[0].status, "ready", "取消覆蓋後不得改動目標章 status");
+    assert.strictEqual(genTriggered.length + api.genQueue.length, 0, "取消覆蓋後不得入隊或觸發生成");
+
+    setConfirmResult(true);
+    await api.handleAction("gen-ch", { dataset: { bookId: "b2", ch: "0" } });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.strictEqual(getConfirmCalls(), c0 + 2, "確認覆蓋須記錄第二次 confirm");
+    assert.strictEqual(api.state.books[1].chapters[0].postCount, 0, "確認覆蓋後目標書 b2 的 postCount 應歸零");
+    assert.strictEqual(api.state.books[1].chapters[0].status, "pending", "確認覆蓋後目標書 b2 狀態應重置為 pending");
+    assert.strictEqual(api.state.books[0].chapters[0].postCount, 9, "不得誤改目前書 b1 的 postCount");
+    const hitB2 = genTriggered.some((x) => x.bookId === "b2" && x.chIdx === 0) || api.genQueue.some((x) => x.bookId === "b2" && x.chapterIdx === 0);
+    assert(hitB2, "確認覆蓋後須將 ds.bookId 指定的 b2 第 0 章送入生成佇列");
+
+    // 2) queue-clear-all：取消保留、確認清空、空佇列不彈窗
+    api.genQueue = [{ bookId: "b1", chapterIdx: 0 }, { bookId: "b2", chapterIdx: 0 }];
+    const qc0 = getConfirmCalls();
+    setConfirmResult(false);
+    await api.handleAction("queue-clear-all", { dataset: {} });
+    assert.strictEqual(getConfirmCalls(), qc0 + 1, "非空佇列清空須跳確認");
+    assert.strictEqual(api.genQueue.length, 2, "取消清空時佇列須完整保留");
+
+    setConfirmResult(true);
+    await api.handleAction("queue-clear-all", { dataset: {} });
+    assert.strictEqual(getConfirmCalls(), qc0 + 2, "同意清空須計入確認");
+    assert.strictEqual(api.genQueue.length, 0, "同意清空後佇列須歸零");
+
+    await api.handleAction("queue-clear-all", { dataset: {} });
+    assert.strictEqual(getConfirmCalls(), qc0 + 2, "空佇列再點清空不得彈出多餘確認窗");
+
+    // 3) renderLibraryView：失效 folderId 歸未分類、佇列計數精準、且靜態無巢狀全書/全佇列掃描
+    api.state.folders = [
+      { id: "f1", name: "生化", icon: "🧬" },
+      { id: "f2", name: "解剖", icon: "🦴" },
+    ];
+    api.state.books = [
+      { id: "b1", title: "酵素學", folderId: "f1", chapters: [{ index: 0, title: "C1", postCount: 0, status: "pending" }] },
+      { id: "b2", title: "未分類一", folderId: "", chapters: [] },
+      { id: "b3", title: "失效資料夾書", folderId: "f_deleted_ghost", chapters: [] },
+      { id: "b4", title: "頭頸解剖", folderId: "f2", chapters: [] },
+    ];
+    api.state.libFolderFilter = "all";
+    api.state.libStatusFilter = "all";
+    api.genQueue = [{ bookId: "b1", chapterIdx: 0 }, { bookId: "b1", chapterIdx: 1 }];
+    api.renderLibraryView();
+    const barHtml = getEl("lib-folder-bar").innerHTML;
+    const listHtml = getEl("library-list").innerHTML;
+    assert(barHtml.includes("全部教材 (4)"), "全部教材計數應為 4: " + barHtml);
+    assert(barHtml.includes("未分類 (2)"), "空值與失效 folderId 皆應歸未分類共 2 本: " + barHtml);
+    assert(barHtml.includes("生化 (1)") && barHtml.includes("解剖 (1)"), "自訂資料夾計數應精準為 1: " + barHtml);
+    assert(listHtml.includes("生成中"), "佇列中有任務的書卡須顯示生成中");
+
+    // 4) 靜態通則：renderLibraryView 線性 Map 與 index.html data-action 零孤兒
+    const libStart = appSrc.indexOf("function renderLibraryView()");
+    const nextFnMatch = appSrc.slice(libStart + 30).match(/\n  (?:async )?function /);
+    const libEnd = nextFnMatch ? libStart + 30 + nextFnMatch.index : appSrc.length;
+    const libBody = appSrc.slice(libStart, libEnd);
+    assert(libBody.includes("folderCounts") && libBody.includes("queueCountByBook"), "renderLibraryView 須使用線性計數 Map");
+    assert(!libBody.includes("genQueue.filter("), "renderLibraryView 不得在書卡迴圈內線性 filter genQueue");
+
+    const htmlActions = [...new Set([...htmlSrc.matchAll(/data-action="([^"]+)"/g)].map((m) => m[1]))];
+    const orphanActions = htmlActions.filter((a) => !appSrc.includes('"' + a + '"') && !appSrc.includes("'" + a + "'"));
+    assert.deepStrictEqual(orphanActions, [], "index.html 出現未在 app.js 處理的孤兒 data-action");
+  });
+
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);
   if (failed > 0) process.exit(1);
 })();

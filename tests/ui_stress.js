@@ -165,7 +165,7 @@ async function runSuite() {
       const qPage = await qCtx.newPage();
       qPage.on("pageerror", (err) => qErrors.push(err.message || String(err)));
       try {
-        await check("U4 80 筆長佇列預設 50 筆預覽、展開全部與收合正常", async () => {
+        await check("U4 80 筆長佇列預設 50 筆預覽、展開收合與清空確認防呆", async () => {
           await qPage.goto(url + "/manifest.json", { waitUntil: "domcontentloaded" });
           await qPage.evaluate(async () => {
             const total = 81;
@@ -238,6 +238,28 @@ async function runSuite() {
           await expandBtn.waitFor({ state: "visible", timeout: 5000 });
           const collapsedCount = await qPage.locator("#settings-queue-list .queue-drag-row").count();
           assert.strictEqual(collapsedCount, 50, "收合後應回到 50 筆，實際為 " + collapsedCount);
+
+          // 清空佇列防誤清實測：第一次按取消須完整保留，第二次按確定才歸零
+          const clearQueueBtn = qPage.locator('#stab-queue button[data-action="queue-clear-all"]');
+          await clearQueueBtn.waitFor({ state: "visible", timeout: 5000 });
+          let qDlgAction = "dismiss";
+          const qDlgMsgs = [];
+          qPage.on("dialog", (dlg) => {
+            qDlgMsgs.push(dlg.message());
+            if (qDlgAction === "accept") dlg.accept().catch(() => {});
+            else dlg.dismiss().catch(() => {});
+          });
+
+          await clearQueueBtn.click();
+          await qPage.waitForTimeout(150);
+          assert.strictEqual(qDlgMsgs.length, 1, "點擊清空佇列須跳出確認對話框");
+          const afterCancelCount = await qPage.locator("#settings-queue-list .queue-drag-row").count();
+          assert.strictEqual(afterCancelCount, 50, "取消清空後 80 筆佇列（50 筆預覽）須原封不動，實際為 " + afterCancelCount);
+
+          qDlgAction = "accept";
+          await clearQueueBtn.click();
+          await qPage.waitForFunction(() => document.querySelectorAll("#settings-queue-list .queue-drag-row").length === 0, { timeout: 5000 });
+          assert.strictEqual(qDlgMsgs.length, 2, "第二次確認清空須觸發確認對話框");
           assert.strictEqual(qErrors.length, 0, "長佇列操作觸發 JS 錯誤: " + qErrors.join(" | "));
         });
       } finally {
