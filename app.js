@@ -932,6 +932,14 @@
           return s.delete(k);
         });
       },
+      async clearAll() {
+        await op("kv", "readwrite", function (s) {
+          return s.clear();
+        });
+        await op("chapters", "readwrite", function (s) {
+          return s.clear();
+        });
+      },
     };
   })();
 
@@ -2569,6 +2577,9 @@
     openModal("gen-error-modal");
   }
 
+  let genPanelShowAll = false;
+  const GEN_PANEL_PREVIEW_LIMIT = 50;
+
   function renderGenQueuePanel() {
     const queueEl = document.getElementById("gen-panel-queue");
     if (!queueEl) return;
@@ -2580,6 +2591,7 @@
 
     if (!activeGenTask && genQueue.length === 0) {
       isQueueMultiSelect = false;
+      genPanelShowAll = false;
       queueSelectedKeys.clear();
       queueEl.innerHTML = [
         '<div style="text-align:center; padding:32px 16px; color:var(--text-muted); font-size:13px;">',
@@ -2614,9 +2626,14 @@
       ].join("");
     }
 
+    const bookMap = Object.create(null);
+    (state.books || []).forEach(function (x) {
+      if (x && x.id !== undefined) bookMap[String(x.id)] = x;
+    });
+
     let activeHtml = "";
     if (activeGenTask) {
-      const ab = state.books.find(function (x) { return String(x.id) === String(activeGenTask.bookId); });
+      const ab = bookMap[String(activeGenTask.bookId)] || null;
       const abTitle = ab ? (ab.title || ab.id) : activeGenTask.bookId;
       const ach = findChapterByIdx(ab, activeGenTask.chapterIdx);
       const achTitle = ach ? (ach.title || ("第 " + (Number(activeGenTask.chapterIdx) + 1) + " 章")) : ("第 " + (Number(activeGenTask.chapterIdx) + 1) + " 章");
@@ -2642,22 +2659,32 @@
       ].join("");
     }
 
+    const bookTotalInQueue = Object.create(null);
+    genQueue.forEach(function (task) {
+      const bid = String(task.bookId);
+      bookTotalInQueue[bid] = (bookTotalInQueue[bid] || 0) + 1;
+    });
+    const visibleQueue = genPanelShowAll || genQueue.length <= GEN_PANEL_PREVIEW_LIMIT
+      ? genQueue
+      : genQueue.slice(0, GEN_PANEL_PREVIEW_LIMIT);
+
     const bookGroupMap = new Map();
     const bookGroups = [];
-    genQueue.forEach(function (task) {
-      let g = bookGroupMap.get(String(task.bookId));
+    visibleQueue.forEach(function (task) {
+      const bid = String(task.bookId);
+      const b = bookMap[bid] || null;
+      let g = bookGroupMap.get(bid);
       if (!g) {
-        const b = state.books.find(function (x) { return String(x.id) === String(task.bookId); });
         g = {
           bookId: task.bookId,
           bookTitle: b ? (b.title || b.id) : task.bookId,
+          totalForBook: bookTotalInQueue[bid] || 0,
           items: []
         };
-        bookGroupMap.set(String(task.bookId), g);
+        bookGroupMap.set(bid, g);
         bookGroups.push(g);
       }
-      const b = state.books.find(function (x) { return String(x.id) === String(task.bookId); });
-      const ch = b && b.chapters && b.chapters[task.chapterIdx];
+      const ch = typeof findChapterByIdx === "function" ? findChapterByIdx(b, task.chapterIdx) : (b && b.chapters && b.chapters[task.chapterIdx]);
       const chTitle = ch ? (ch.title || ("第 " + (Number(task.chapterIdx) + 1) + " 章")) : ("第 " + (Number(task.chapterIdx) + 1) + " 章");
       g.items.push({
         task: task,
@@ -2695,7 +2722,7 @@
         '  <div class="gen-group-head">',
         '    <div style="display:flex; align-items:center; gap:6px; flex:1; min-width:0;">',
         '      <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + escapeHtml(g.bookTitle) + '</span>',
-        '      <span style="font-size:11.5px; color:var(--text-muted); font-weight:600; flex-shrink:0;">(' + g.items.length + ' 章待生)</span>',
+        '      <span style="font-size:11.5px; color:var(--text-muted); font-weight:600; flex-shrink:0;">(' + (g.totalForBook || g.items.length) + ' 章待生)</span>',
         '    </div>',
         '    <div style="display:flex; gap:6px; flex-shrink:0;">',
         '      <button class="gen-mini-btn" data-action="queue-pin-book" data-book-id="' + escapeHtml(g.bookId) + '" type="button">整本置頂</button>',
@@ -2707,7 +2734,17 @@
       ].join("");
     });
 
-    queueEl.innerHTML = toolbarHtml + multiBarHtml + activeHtml + groupsHtml;
+    let toggleAllHtml = "";
+    if (genQueue.length > GEN_PANEL_PREVIEW_LIMIT) {
+      if (!genPanelShowAll) {
+        const hiddenCount = genQueue.length - GEN_PANEL_PREVIEW_LIMIT;
+        toggleAllHtml = '<button class="gen-mini-btn" style="width:100%; padding:8px; margin-top:4px;" data-action="gen-panel-show-all" type="button">展開其餘 ' + hiddenCount + ' 筆待生成任務（共 ' + genQueue.length + ' 筆）</button>';
+      } else {
+        toggleAllHtml = '<button class="gen-mini-btn" style="width:100%; padding:8px; margin-top:4px;" data-action="gen-panel-collapse-list" type="button">收合至前 ' + GEN_PANEL_PREVIEW_LIMIT + ' 筆預覽</button>';
+      }
+    }
+
+    queueEl.innerHTML = toolbarHtml + multiBarHtml + activeHtml + groupsHtml + toggleAllHtml;
   }
 
   function toggleQueueMultiSelect() {
@@ -3129,6 +3166,32 @@
   function getFolderDisplay(fid) {
     const f = getFolderById(fid);
     return f ? f.icon + " " + f.name : "未分類";
+  }
+
+  function deleteFolderById(fid) {
+    if (!fid || fid === "all" || fid === "uncategorized") return false;
+    const beforeLen = (state.folders || []).length;
+    state.folders = (state.folders || []).filter(function (f) {
+      return f.id !== fid;
+    });
+    if (state.folders.length === beforeLen) return false;
+    const now = Date.now();
+    (state.books || []).forEach(function (b) {
+      if (b.folderId === fid) {
+        b.folderId = "";
+        b.updatedAt = now;
+      }
+    });
+    if (state.libFolderFilter === fid) {
+      state.libFolderFilter = "all";
+    }
+    persistIndexOnly();
+    renderLibraryView();
+    showToast("資料夾已刪除，內含教材已移回未分類");
+    if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
+      DriveSync.enqueueIndex();
+    }
+    return true;
   }
 
   async function recoverBookImagesFromCloud(bookId, silent) {
@@ -6995,7 +7058,7 @@
       const newBook = {
         id: bookId,
         title: item.fileName,
-        folderId: item.folderId || "uncategorized",
+        folderId: !item.folderId || item.folderId === "uncategorized" ? "" : String(item.folderId),
         imageMode: item.imageMode,
         contentHash: item.contentHash,
         chapterCount: item.chapters.length,
@@ -8903,6 +8966,17 @@
 
   async function confirmResetAll() {
     closeCustomDialog();
+    window.__xstudyResetting = true;
+    try {
+      if (typeof stopAllGeneration === "function") stopAllGeneration();
+      if (typeof abortActiveResplit === "function") abortActiveResplit();
+      if (_readingAnchorScrollTimer) { clearTimeout(_readingAnchorScrollTimer); _readingAnchorScrollTimer = null; }
+      if (_readingSyncTimer) { clearTimeout(_readingSyncTimer); _readingSyncTimer = null; }
+      if (typeof DriveSync !== "undefined" && DriveSync.debounceTimer) {
+        clearTimeout(DriveSync.debounceTimer);
+        DriveSync.debounceTimer = null;
+      }
+    } catch (e) {}
     try {
       const keys = [];
       for (let i = 0; i < localStorage.length; i++) {
@@ -8919,6 +8993,11 @@
       keys.forEach(function (k) {
         localStorage.removeItem(k);
       });
+    } catch (e) {}
+    try {
+      if (PersistentDB && typeof PersistentDB.clearAll === "function") {
+        await PersistentDB.clearAll();
+      }
     } catch (e) {}
     showToast("本機快取已清空，正在重整...");
     setTimeout(function () {
@@ -11311,6 +11390,7 @@
 
   // 離開分頁與切換自動補存未上傳佇列與錨點 (visibilitychange / pagehide / beforeunload)
   const flushOnLeave = function () {
+    if (window.__xstudyResetting) return;
     if (_readingAnchorScrollTimer) {
       clearTimeout(_readingAnchorScrollTimer);
       _readingAnchorScrollTimer = null;
@@ -11578,6 +11658,10 @@
       settingsQueueShowAll = true; renderSettingsQueueTab();
     } else if (action === "queue-collapse-list") {
       settingsQueueShowAll = false; renderSettingsQueueTab();
+    } else if (action === "gen-panel-show-all") {
+      genPanelShowAll = true; renderGenQueuePanel();
+    } else if (action === "gen-panel-collapse-list") {
+      genPanelShowAll = false; renderGenQueuePanel();
     } else if (action === "queue-resume-all") { resumeGenQueue(); }
     else if (action === "abort-resplit-task") { abortActiveResplit(); }
     else if (action === "queue-clear-errors") {
@@ -12300,24 +12384,7 @@
       const fid = ds.fid;
       const fname = ds.fname || "自訂資料夾";
       if (confirm("確定要刪除資料夾「" + fname + "」嗎？資料夾內的教材會自動移回「未分類」，不會被刪除。")) {
-        state.folders = (state.folders || []).filter(function (f) {
-          return f.id !== fid;
-        });
-        state.books.forEach(function (b) {
-          if (b.folderId === fid) {
-            b.folderId = "uncategorized";
-            b.updatedAt = Date.now();
-          }
-        });
-        if (state.libFolderFilter === fid) {
-          state.libFolderFilter = "all";
-        }
-        persistIndexOnly();
-        renderLibraryView();
-        showToast("資料夾已刪除，內含教材已移回未分類");
-        if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
-          DriveSync.enqueueIndex();
-        }
+        deleteFolderById(fid);
       }
     } else if (action === "lib-gen-all") {
       await generateAllPendingChapters(btn);
@@ -12753,24 +12820,8 @@
       }
     } else if (action === "open-delete-folder") openDeleteFolderDialog();
     else if (action === "confirm-delete-folder") {
-      const fid = state.libFolderFilter;
-      state.books.forEach(function (b) {
-        if (b.folderId === fid) {
-          b.folderId = "uncategorized";
-          b.updatedAt = Date.now();
-        }
-      });
-      state.folders = state.folders.filter(function (f) {
-        return f.id !== fid;
-      });
-      state.libFolderFilter = "all";
-      persistIndexOnly();
-      renderLibraryView();
+      deleteFolderById(state.libFolderFilter);
       closeCustomDialog();
-      showToast("資料夾已刪除，內含教材已移回未分類");
-      if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
-        DriveSync.enqueueIndex();
-      }
     } else if (action === "open-book-menu") {
       const bookId = ds.bookId;
       const book = state.books.find(function(b) { return String(b.id) === String(bookId); });
