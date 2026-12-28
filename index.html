@@ -69,7 +69,6 @@
     body > #edit-profile-modal,
     body > #progress-modal,
     body > #chapter-adjust-modal,
-    body > #gen-error-modal,
     body > #custom-dialog,
     body > #toast-wrap {
       zoom: var(--ui-chrome-zoom, 1) !important;
@@ -86,7 +85,6 @@
     body[data-font-size]:not([data-font-size="sm"]) #edit-profile-modal .modal-box,
     body[data-font-size]:not([data-font-size="sm"]) #progress-modal .modal-box,
     body[data-font-size]:not([data-font-size="sm"]) #chapter-adjust-modal .modal-box,
-    body[data-font-size]:not([data-font-size="sm"]) #gen-error-modal .modal-box,
     body[data-font-size]:not([data-font-size="sm"]) .dialog-box {
       max-height: calc(90dvh / var(--ui-chrome-zoom, 1)) !important;
       max-width: calc(100vw / var(--ui-chrome-zoom, 1) - 24px) !important;
@@ -895,44 +893,6 @@
         <button class="modal-close" data-action="close-modal" data-target="chapter-adjust-modal" type="button">✕</button>
       </div>
       <div class="modal-body" id="chapter-adjust-modal-body"></div>
-    </div>
-  </div>
-
-  <!-- ================= 彈窗：生成佇列與診斷 ================= -->
-  <div id="gen-error-modal" class="modal-backdrop hidden">
-    <div class="modal-box" style="max-width:580px; display:flex; flex-direction:column; max-height:90vh; overflow:hidden;">
-      <div class="modal-header" style="flex-shrink:0;">
-        <h2 class="modal-title" id="gen-panel-modal-title">生成佇列與診斷</h2>
-        <button class="modal-close" data-action="close-modal" data-target="gen-error-modal" type="button">✕</button>
-      </div>
-      <div class="gen-panel-tabs" style="flex-shrink:0;">
-        <button type="button" class="gen-panel-tab active" data-action="switch-gen-panel-tab" data-tab="queue">
-          <span>生成佇列</span>
-          <span id="gen-tab-queue-count" class="gen-tab-badge">0</span>
-        </button>
-        <button type="button" class="gen-panel-tab" data-action="switch-gen-panel-tab" data-tab="errors">
-          <span>報錯診斷</span>
-          <span id="gen-tab-err-count" class="gen-tab-badge">0</span>
-        </button>
-      </div>
-      <div class="modal-body" style="flex:1; overflow-y:auto; min-height:0; display:flex; flex-direction:column; padding:14px 16px;">
-        <!-- 頁籤一：生成佇列 -->
-        <div id="gen-panel-queue" style="display:flex; flex-direction:column; gap:12px;"></div>
-        <!-- 頁籤二：報錯診斷 -->
-        <div id="gen-panel-errors" class="hidden" style="display:none; flex-direction:column; gap:12px;">
-          <div style="font-size:12.5px; color:var(--text-muted); line-height:1.5;">
-            記錄最近 15 筆 AI 生成錯誤與診斷資訊（API Key、模型、網路狀態與錯誤訊息）。可點擊下方按鈕複製完整診斷報告回報或一鍵重試失敗章節。
-          </div>
-          <div>
-            <textarea id="gen-error-textarea" readonly rows="10" style="width:100%; font-family:monospace; font-size:12px; line-height:1.45; padding:10px; border-radius:10px; border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text); resize:vertical;"></textarea>
-          </div>
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
-            <button class="btn btn-primary" data-action="copy-gen-error-log" type="button">複製診斷報告</button>
-            <button class="btn btn-emerald" data-action="retry-failed-gen" type="button">重試失敗章節</button>
-            <button class="btn btn-ghost" data-action="clear-gen-error-log" type="button">清空紀錄</button>
-          </div>
-        </div>
-      </div>
     </div>
   </div>
 

@@ -1965,6 +1965,19 @@
   let renderedRounds = 1;
   let scrollCounterForGate = 0;
   let stagedUploads = [];
+  const aiSplittingBookIds = new Set();
+  const aiSplitAbortCtrls = Object.create(null);
+
+  function abortAiSplitForBook(bookId) {
+    const key = String(bookId || "");
+    if (!key) return;
+    const ctrl = aiSplitAbortCtrls[key];
+    if (ctrl) {
+      try { ctrl.abort(); } catch (e) {}
+      delete aiSplitAbortCtrls[key];
+    }
+    aiSplittingBookIds.delete(key);
+  }
   let genQueue = [];
   let genFailedTasks = [];
   let genErrorLogs = [];
@@ -1990,12 +2003,16 @@
     try {
       const items = [];
       if (activeGenTask && activeGenTask.bookId && activeGenTask.chapterIdx !== undefined) {
-        items.push({ bookId: activeGenTask.bookId, chapterIdx: activeGenTask.chapterIdx, retries: activeGenTask.retries || 0 });
+        const aSnap = { bookId: activeGenTask.bookId, chapterIdx: activeGenTask.chapterIdx, retries: activeGenTask.retries || 0 };
+        if (activeGenTask.density) aSnap.density = normalizeGenDensity(activeGenTask.density);
+        items.push(aSnap);
       }
       genQueue.forEach(function (t) {
         if (t && t.bookId && t.chapterIdx !== undefined) {
           if (!items.some(function (x) { return String(x.bookId) === String(t.bookId) && Number(x.chapterIdx) === Number(t.chapterIdx); })) {
-            items.push({ bookId: t.bookId, chapterIdx: t.chapterIdx, retries: t.retries || 0 });
+            const qSnap = { bookId: t.bookId, chapterIdx: t.chapterIdx, retries: t.retries || 0 };
+            if (t.density) qSnap.density = normalizeGenDensity(t.density);
+            items.push(qSnap);
           }
         }
       });
@@ -2648,10 +2665,7 @@
       parsed.forEach(function (item) {
         const b = (state.books || []).find(function (x) { return String(x.id) === String(item.bookId); });
         if (!b || !Array.isArray(b.chapters)) return;
-        const ch = b.chapters.find(function (c, idx) {
-          const cIdx = c.index !== undefined && c.index !== null ? Number(c.index) : (c.idx !== undefined && c.idx !== null ? Number(c.idx) : idx);
-          return cIdx === Number(item.chapterIdx);
-        });
+        const ch = findChapterByIdx(b, item.chapterIdx);
         if (!ch) return;
         const k = chKey(b.id, Number(item.chapterIdx));
         const cache = chapterCache[k];
@@ -2680,10 +2694,7 @@
       parsed.forEach(function (item) {
         const b = (state.books || []).find(function (x) { return String(x.id) === String(item.bookId); });
         if (!b || !Array.isArray(b.chapters)) return;
-        const ch = b.chapters.find(function (c, idx) {
-          const cIdx = c.index !== undefined && c.index !== null ? Number(c.index) : (c.idx !== undefined && c.idx !== null ? Number(c.idx) : idx);
-          return cIdx === Number(item.chapterIdx);
-        });
+        const ch = findChapterByIdx(b, item.chapterIdx);
         if (!ch) return;
         const k = chKey(b.id, Number(item.chapterIdx));
         const cache = chapterCache[k];
@@ -2691,7 +2702,9 @@
         const isInQueue = genQueue.some(function (t) { return String(t.bookId) === String(b.id) && Number(t.chapterIdx) === Number(item.chapterIdx); });
         const isActive = activeGenTask && String(activeGenTask.bookId) === String(b.id) && Number(activeGenTask.chapterIdx) === Number(item.chapterIdx);
         if (!hasPosts && !isInQueue && !isActive) {
-          genQueue.push({ bookId: b.id, chapterIdx: Number(item.chapterIdx) });
+          const qTask = { bookId: b.id, chapterIdx: Number(item.chapterIdx) };
+          if (item.density) qTask.density = normalizeGenDensity(item.density);
+          genQueue.push(qTask);
           added++;
         }
       });
@@ -2708,16 +2721,11 @@
     }
   }
 
-  function openGenErrorModal() {
-    openGenPanelModal("errors");
-  }
-
   window.getGenErrorReportText = getGenErrorReportText;
   window.clearGenErrorLogs = clearGenErrorLogs;
   window.retryFailedGenTasks = retryFailedGenTasks;
   window.getSavedGenQueueCount = getSavedGenQueueCount;
   window.resumeSavedGenQueue = resumeSavedGenQueue;
-  window.openGenErrorModal = openGenErrorModal;
   let genEpoch = 0;
   let isQueueDragging = false;
   function getChapterIdx(c, fallbackIdx) {
@@ -2768,218 +2776,7 @@
   let pendingReturnTarget = null;
   let waitingAutoAppendTarget = null;
   const _prefetchedChKeys = new Set();
-
-  let currentGenPanelTab = "queue";
-  let isQueueMultiSelect = false;
   const queueSelectedKeys = new Set();
-
-  function switchGenPanelTab(tab) {
-    currentGenPanelTab = tab || "queue";
-    document.querySelectorAll('[data-action="switch-gen-panel-tab"]').forEach(function (btn) {
-      btn.classList.toggle("active", btn.dataset.tab === currentGenPanelTab);
-    });
-    const queuePanel = document.getElementById("gen-panel-queue");
-    const errPanel = document.getElementById("gen-panel-errors");
-    if (queuePanel) {
-      queuePanel.style.display = currentGenPanelTab === "queue" ? "flex" : "none";
-      queuePanel.classList.toggle("hidden", currentGenPanelTab !== "queue");
-    }
-    if (errPanel) {
-      errPanel.style.display = currentGenPanelTab === "errors" ? "flex" : "none";
-      errPanel.classList.toggle("hidden", currentGenPanelTab !== "errors");
-    }
-    if (currentGenPanelTab === "queue") {
-      renderGenQueuePanel();
-    } else if (currentGenPanelTab === "errors") {
-      const ta = document.getElementById("gen-error-textarea");
-      if (ta) ta.value = typeof getGenErrorReportText === "function" ? getGenErrorReportText() : "";
-    }
-  }
-
-  function openGenPanelModal(defaultTab) {
-    switchGenPanelTab(defaultTab || "queue");
-    const qCountBadge = document.getElementById("gen-tab-queue-count");
-    if (qCountBadge) qCountBadge.textContent = String((activeGenTask ? 1 : 0) + genQueue.length);
-    const errCountBadge = document.getElementById("gen-tab-err-count");
-    if (errCountBadge) errCountBadge.textContent = String(genErrorLogs.length);
-    openModal("gen-error-modal");
-  }
-
-  let genPanelShowAll = false;
-  const GEN_PANEL_PREVIEW_LIMIT = 50;
-
-  function renderGenQueuePanel() {
-    const queueEl = document.getElementById("gen-panel-queue");
-    if (!queueEl) return;
-
-    const qCountBadge = document.getElementById("gen-tab-queue-count");
-    if (qCountBadge) qCountBadge.textContent = String((activeGenTask ? 1 : 0) + genQueue.length);
-    const errCountBadge = document.getElementById("gen-tab-err-count");
-    if (errCountBadge) errCountBadge.textContent = String(genErrorLogs.length);
-
-    if (!activeGenTask && genQueue.length === 0) {
-      isQueueMultiSelect = false;
-      genPanelShowAll = false;
-      queueSelectedKeys.clear();
-      queueEl.innerHTML = [
-        '<div style="text-align:center; padding:32px 16px; color:var(--text-muted); font-size:13px;">',
-        '  目前佇列無等待中任務',
-        '</div>'
-      ].join("");
-      return;
-    }
-
-    const totalInQueue = genQueue.length + (activeGenTask ? 1 : 0);
-    const toolbarHtml = [
-      '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">',
-      '  <span style="font-size:12.5px; font-weight:700; color:var(--text-muted);">排隊中任務（共 ' + totalInQueue + ' 章）</span>',
-      '  <div style="display:flex; gap:6px;">',
-      '    <button class="gen-mini-btn" data-action="queue-toggle-multi" type="button">' + (isQueueMultiSelect ? '取消多選' : '多選') + '</button>',
-      '    <button class="gen-mini-btn danger" data-action="queue-stop-all" type="button">全部停止</button>',
-      '  </div>',
-      '</div>'
-    ].join("");
-
-    let multiBarHtml = "";
-    if (isQueueMultiSelect) {
-      const selCount = queueSelectedKeys.size;
-      multiBarHtml = [
-        '<div class="gen-multi-bar">',
-        '  <span>已選取 ' + selCount + ' 項</span>',
-        '  <div style="display:flex; gap:6px;">',
-        '    <button class="gen-mini-btn primary" data-action="queue-pin-selected" type="button"' + (selCount === 0 ? ' disabled style="opacity:0.5; cursor:not-allowed;"' : '') + '>置頂所選</button>',
-        '    <button class="gen-mini-btn danger" data-action="queue-remove-selected" type="button"' + (selCount === 0 ? ' disabled style="opacity:0.5; cursor:not-allowed;"' : '') + '>移除所選</button>',
-        '  </div>',
-        '</div>'
-      ].join("");
-    }
-
-    const bookMap = Object.create(null);
-    (state.books || []).forEach(function (x) {
-      if (x && x.id !== undefined) bookMap[String(x.id)] = x;
-    });
-
-    let activeHtml = "";
-    if (activeGenTask) {
-      const ab = bookMap[String(activeGenTask.bookId)] || null;
-      const abTitle = ab ? (ab.title || ab.id) : activeGenTask.bookId;
-      const ach = findChapterByIdx(ab, activeGenTask.chapterIdx);
-      const achTitle = ach ? (ach.title || ("第 " + (Number(activeGenTask.chapterIdx) + 1) + " 章")) : ("第 " + (Number(activeGenTask.chapterIdx) + 1) + " 章");
-      const aw = typeof estimateWaitForTarget === "function" ? estimateWaitForTarget(activeGenTask.bookId, activeGenTask.chapterIdx) : { remainingMs: 0 };
-      const etaStr = (aw.isGeneratingTarget && activeGenFirstPostEmitted) ? "即將顯示第 1 篇" : (typeof formatEtaText === "function" ? formatEtaText(aw) : "計算中");
-
-      activeHtml = [
-        '<div style="background:var(--xblue-soft); border:1px solid var(--xblue); border-radius:12px; padding:10px 12px; display:flex; flex-direction:column; gap:6px;">',
-        '  <div style="display:flex; justify-content:space-between; align-items:center;">',
-        '    <div style="font-size:12px; font-weight:800; color:var(--xblue); display:flex; align-items:center; gap:6px;">',
-        '      <span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--xblue);"></span>',
-        '      正在生成',
-        '    </div>',
-        '    <button class="gen-mini-btn danger" data-action="queue-abort-active" type="button">中止本章</button>',
-        '  </div>',
-        '  <div style="font-size:13px; font-weight:700; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">',
-        '    ' + escapeHtml(abTitle) + ' ・ ' + escapeHtml(achTitle),
-        '  </div>',
-        '  <div style="font-size:12px; color:var(--text-muted);">',
-        '    預計剩餘時間：' + etaStr,
-        '  </div>',
-        '</div>'
-      ].join("");
-    }
-
-    const bookTotalInQueue = Object.create(null);
-    genQueue.forEach(function (task) {
-      const bid = String(task.bookId);
-      bookTotalInQueue[bid] = (bookTotalInQueue[bid] || 0) + 1;
-    });
-    const visibleQueue = genPanelShowAll || genQueue.length <= GEN_PANEL_PREVIEW_LIMIT
-      ? genQueue
-      : genQueue.slice(0, GEN_PANEL_PREVIEW_LIMIT);
-
-    const bookGroupMap = new Map();
-    const bookGroups = [];
-    visibleQueue.forEach(function (task) {
-      const bid = String(task.bookId);
-      const b = bookMap[bid] || null;
-      let g = bookGroupMap.get(bid);
-      if (!g) {
-        g = {
-          bookId: task.bookId,
-          bookTitle: b ? (b.title || b.id) : task.bookId,
-          totalForBook: bookTotalInQueue[bid] || 0,
-          items: []
-        };
-        bookGroupMap.set(bid, g);
-        bookGroups.push(g);
-      }
-      const ch = typeof findChapterByIdx === "function" ? findChapterByIdx(b, task.chapterIdx) : (b && b.chapters && b.chapters[task.chapterIdx]);
-      const chTitle = ch ? (ch.title || ("第 " + (Number(task.chapterIdx) + 1) + " 章")) : ("第 " + (Number(task.chapterIdx) + 1) + " 章");
-      g.items.push({
-        task: task,
-        chIdx: task.chapterIdx,
-        chTitle: chTitle,
-        key: task.bookId + "__" + task.chapterIdx
-      });
-    });
-
-    let groupsHtml = "";
-    bookGroups.forEach(function (g) {
-      let itemsHtml = "";
-      g.items.forEach(function (item) {
-        const isChecked = queueSelectedKeys.has(item.key);
-        const cbHtml = isQueueMultiSelect
-          ? '<input type="checkbox" class="queue-select-cb" data-queue-key="' + escapeHtml(item.key) + '" ' + (isChecked ? 'checked' : '') + ' style="cursor:pointer; width:16px; height:16px; flex-shrink:0;">'
-          : '';
-
-        itemsHtml += [
-          '<div class="gen-queue-row">',
-          '  <div style="display:flex; align-items:center; gap:8px; flex:1; min-width:0;">',
-          cbHtml,
-          '    <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--text);">' + escapeHtml(item.chTitle) + '</span>',
-          '  </div>',
-          '  <div style="display:flex; gap:6px; flex-shrink:0;">',
-          '    <button class="gen-mini-btn" data-action="queue-pin-item" data-book-id="' + escapeHtml(item.task.bookId) + '" data-ch="' + item.chIdx + '" type="button">置頂</button>',
-          '    <button class="gen-mini-btn danger" data-action="queue-remove-item" data-book-id="' + escapeHtml(item.task.bookId) + '" data-ch="' + item.chIdx + '" type="button">移除</button>',
-          '  </div>',
-          '</div>'
-        ].join("");
-      });
-
-      groupsHtml += [
-        '<div style="display:flex; flex-direction:column; gap:6px;">',
-        '  <div class="gen-group-head">',
-        '    <div style="display:flex; align-items:center; gap:6px; flex:1; min-width:0;">',
-        '      <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + escapeHtml(g.bookTitle) + '</span>',
-        '      <span style="font-size:11.5px; color:var(--text-muted); font-weight:600; flex-shrink:0;">(' + (g.totalForBook || g.items.length) + ' 章待生)</span>',
-        '    </div>',
-        '    <div style="display:flex; gap:6px; flex-shrink:0;">',
-        '      <button class="gen-mini-btn" data-action="queue-pin-book" data-book-id="' + escapeHtml(g.bookId) + '" type="button">整本置頂</button>',
-        '      <button class="gen-mini-btn danger" data-action="queue-stop-book" data-book-id="' + escapeHtml(g.bookId) + '" type="button">停止這本</button>',
-        '    </div>',
-        '  </div>',
-        itemsHtml,
-        '</div>'
-      ].join("");
-    });
-
-    let toggleAllHtml = "";
-    if (genQueue.length > GEN_PANEL_PREVIEW_LIMIT) {
-      if (!genPanelShowAll) {
-        const hiddenCount = genQueue.length - GEN_PANEL_PREVIEW_LIMIT;
-        toggleAllHtml = '<button class="gen-mini-btn" style="width:100%; padding:8px; margin-top:4px;" data-action="gen-panel-show-all" type="button">展開其餘 ' + hiddenCount + ' 筆待生成任務（共 ' + genQueue.length + ' 筆）</button>';
-      } else {
-        toggleAllHtml = '<button class="gen-mini-btn" style="width:100%; padding:8px; margin-top:4px;" data-action="gen-panel-collapse-list" type="button">收合至前 ' + GEN_PANEL_PREVIEW_LIMIT + ' 筆預覽</button>';
-      }
-    }
-
-    queueEl.innerHTML = toolbarHtml + multiBarHtml + activeHtml + groupsHtml + toggleAllHtml;
-  }
-
-  function toggleQueueMultiSelect() {
-    isQueueMultiSelect = !isQueueMultiSelect;
-    if (!isQueueMultiSelect) queueSelectedKeys.clear();
-    renderGenQueuePanel();
-  }
 
   function abortActiveGenTask() {
     if (!activeGenTask) {
@@ -2996,59 +2793,6 @@
     showToast("已中止「" + bTitle + " - " + chTitle + "」，自動接手後續章節");
   }
 
-  function pinBookInQueue(bookId) {
-    if (!bookId) return;
-    const bookItems = [];
-    const otherItems = [];
-    genQueue.forEach(function (t) {
-      if (String(t.bookId) === String(bookId)) bookItems.push(t);
-      else otherItems.push(t);
-    });
-    genQueue = bookItems.concat(otherItems);
-    saveGenQueueSnapshot();
-    refreshGenerationUI();
-    showToast("已將該教材所有待生章節置頂");
-  }
-
-  function pinQueueItem(bookId, chIdx) {
-    const numIdx = Number(chIdx);
-    const idx = genQueue.findIndex(function (t) { return String(t.bookId) === String(bookId) && Number(t.chapterIdx) === numIdx; });
-    if (idx >= 0) {
-      const item = genQueue.splice(idx, 1)[0];
-      genQueue.unshift(item);
-      saveGenQueueSnapshot();
-      refreshGenerationUI();
-      showToast("已將該章置頂優先生成");
-    }
-  }
-
-  function removeQueueItem(bookId, chIdx) {
-    const numIdx = Number(chIdx);
-    genQueue = genQueue.filter(function (t) { return !(String(t.bookId) === String(bookId) && Number(t.chapterIdx) === numIdx); });
-    const k = bookId + "__" + numIdx;
-    queueSelectedKeys.delete(k);
-    saveGenQueueSnapshot();
-    refreshGenerationUI();
-    showToast("已從佇列移除該章");
-  }
-
-  function pinSelectedQueueItems() {
-    if (queueSelectedKeys.size === 0) return;
-    const selected = [];
-    const rest = [];
-    genQueue.forEach(function (t) {
-      const k = t.bookId + "__" + t.chapterIdx;
-      if (queueSelectedKeys.has(k)) selected.push(t);
-      else rest.push(t);
-    });
-    genQueue = selected.concat(rest);
-    isQueueMultiSelect = false;
-    queueSelectedKeys.clear();
-    saveGenQueueSnapshot();
-    refreshGenerationUI();
-    showToast("已將所選章節置頂");
-  }
-
   function removeSelectedQueueItems() {
     if (queueSelectedKeys.size === 0) return;
     const prevLen = genQueue.length;
@@ -3057,7 +2801,6 @@
       return !queueSelectedKeys.has(k);
     });
     const removedCount = prevLen - genQueue.length;
-    isQueueMultiSelect = false;
     queueSelectedKeys.clear();
     saveGenQueueSnapshot();
     refreshGenerationUI();
@@ -3120,19 +2863,6 @@
     }
   }
 
-  document.addEventListener("change", function (e) {
-    if (e.target && e.target.classList.contains("queue-select-cb")) {
-      const k = e.target.dataset.queueKey;
-      if (k) {
-        if (e.target.checked) queueSelectedKeys.add(k);
-        else queueSelectedKeys.delete(k);
-        renderGenQueuePanel();
-      }
-    }
-  });
-
-  window.openGenPanelModal = openGenPanelModal;
-  window.renderGenQueuePanel = renderGenQueuePanel;
   window.renderGenRecoveryCard = renderGenRecoveryCard;
   window.retryWaitChapter = retryWaitChapter;
 
@@ -4870,6 +4600,10 @@
         resolve(null);
         return;
       }
+      if (typeof Image === "undefined") {
+        resolve(dataUrl);
+        return;
+      }
       var img = new Image();
       img.onload = function () {
         try {
@@ -5328,6 +5062,7 @@
     const el = document.getElementById(id);
     if (el) el.classList.add("hidden");
     syncBodyScrollLock();
+    if (id === "settings-modal" && typeof syncSettingsQueueTicker === "function") syncSettingsQueueTicker();
   }
   function closeAllModals() {
     document
@@ -5336,6 +5071,7 @@
         m.classList.add("hidden");
       });
     syncBodyScrollLock();
+    if (typeof syncSettingsQueueTicker === "function") syncSettingsQueueTicker();
   }
   function openDrawer() {
     updateDrawerInfo();
@@ -6032,6 +5768,12 @@
       }
     }
 
+    if (book && aiSplittingBookIds.has(String(book.id))) {
+      feed.innerHTML =
+        '<div style="padding:10px 12px; border:1px solid var(--xblue); border-radius:10px; background:var(--xblue-soft); color:var(--xblue); font-size:12.5px; font-weight:700;">正在背景進行 AI 語意切章與命名，完成後將自動開始生成前 2 章…</div>';
+      return;
+    }
+
     const scissorsIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>';
     const resplitBtnHTML = '<button class="x-ico-btn" data-action="open-chapter-resplit" type="button" data-tip="重新切分章節">' + scissorsIcon + '</button>';
 
@@ -6270,6 +6012,14 @@
       if (sentinel) {
         sentinel.style.display = "none";
         sentinel.classList.add("hidden");
+      }
+      if (book && state.activeTab === "recommend" && aiSplittingBookIds.has(String(book.id))) {
+        feed.innerHTML =
+          '<div style="padding:48px 20px; text-align:center; color:var(--text-muted); font-size:14px; font-weight:700;">' +
+          '<div style="color:var(--xblue); margin-bottom:8px;">正在背景進行 AI 語意切章與命名…</div>' +
+          '<div style="font-size:12.5px; font-weight:500;">完成後將自動開始生成前 2 章，期間可自由切換其他教材或分頁</div>' +
+          '</div>';
+        return;
       }
       feed.innerHTML =
         '<div style="padding:48px 20px; text-align:center; color:var(--text-muted); font-size:14px; font-weight:700;">目前這個分頁還沒有貼文<br><span style="font-size:12px; font-weight:500;">可切到「按章節」生成推文，或點底部＋上傳 PDF</span></div>';
@@ -7438,10 +7188,15 @@
         bookByHash.set(b.contentHash, b);
       }
     });
-    area.innerHTML = stagedUploads
+    const multiStaged = stagedUploads.length > 1;
+    const activeDensityCfg = GEN_DENSITY_PRESETS[normalizeGenDensity(state.genDensity)];
+    const gripIcon = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="3.5" r="1.2"/><circle cx="11" cy="3.5" r="1.2"/><circle cx="5" cy="8" r="1.2"/><circle cx="11" cy="8" r="1.2"/><circle cx="5" cy="12.5" r="1.2"/><circle cx="11" cy="12.5" r="1.2"/></svg>';
+    const orderHintHtml = multiStaged
+      ? '<div class="staged-order-hint">清單第 1 本將自動作為<b>優先閱讀</b>教材；拖曳左側把手或點「置頂優先」可調整順序。</div>'
+      : "";
+    area.innerHTML = orderHintHtml + stagedUploads
       .map(function (item, sIdx) {
         const dupBook = item.contentHash ? (bookByHash.get(item.contentHash) || null) : null;
-        const gran = item.granularity || 2;
         const currentFolderId = item.folderId || "";
         let folderOptions = '<option value="">未分類</option>';
         (state.folders || []).forEach(function (f) {
@@ -7455,12 +7210,15 @@
             "</option>";
         });
         const imgCount = Object.keys(item.pageImages || {}).length;
-        const isPriority = !!item.isPriorityRead;
+        const isPriority = sIdx === 0;
         const isExpanded = item._expanded !== undefined ? !!item._expanded : stagedUploads.length <= 1;
         const maxExactCh = Math.max(1, (item.pages && item.pages.length) || item.chapters.length || 1);
+        const dragHandleHtml = multiStaged
+          ? '<span class="staged-drag-handle" data-drag-sidx="' + sIdx + '" title="拖曳調整順序" aria-label="拖曳調整順序">' + gripIcon + '</span>'
+          : "";
         const priorityBtnHtml = isPriority
-          ? '<button type="button" data-action="toggle-priority-read" data-sidx="' + sIdx + '" style="background:var(--xblue); color:#fff; border-radius:999px; padding:2px 8px; font-size:11.5px; font-weight:700;">優先閱讀</button>'
-          : '<button type="button" data-action="toggle-priority-read" data-sidx="' + sIdx + '" style="border:1px solid var(--border); background:transparent; color:var(--text-muted); border-radius:999px; padding:2px 8px; font-size:11.5px; font-weight:700;">設為優先</button>';
+          ? '<span class="staged-priority-badge" data-staged-priority="1">優先閱讀</span>'
+          : '<button type="button" data-action="staged-move-top" data-sidx="' + sIdx + '" style="border:1px solid var(--xblue); background:transparent; color:var(--xblue); border-radius:999px; padding:2px 8px; font-size:11.5px; font-weight:700; cursor:pointer;">置頂優先</button>';
         const detailsHtml = !isExpanded ? "" : [
           dupBook
             ? '  <div style="font-size:12px; padding:6px 10px; border-radius:10px; background:var(--amber-soft); color:#b45309; font-weight:700; margin-top:8px;">書庫已存在相同內容的教材「' +
@@ -7475,26 +7233,15 @@
           '    <button type="button" class="btn btn-ghost" style="padding:4px 8px; font-size:11.5px; color:var(--xblue); white-space:nowrap;" data-action="inline-new-folder" data-sidx="' + sIdx + '">+ 新增資料夾</button>',
           '  </div>',
           '  <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:4px;">圖片模式: ' + escapeHtml(item.imageMode) + ' | 已擷取高畫質圖表: ' + imgCount + ' 張</div>',
-          '  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin:8px 0 4px;">',
-          '    <span style="font-size:11.5px; color:var(--text-muted);">直接指定切成幾章（1–' + maxExactCh + '）：</span>',
+          '  <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:6px;">目前生文密度：<b style="color:var(--xblue);">' + escapeHtml(activeDensityCfg.label) + '</b>（存入後自動依預設密度生文；有填 API Key 時將由背景 AI 語意切章與命名）</div>',
+          '  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin:6px 0 6px;">',
+          '    <span style="font-size:11.5px; color:var(--text-muted);">手動指定章數（選填，1–' + maxExactCh + '）：</span>',
           '    <div style="display:flex; align-items:center; gap:6px;">',
           '      <input type="number" min="1" max="' + maxExactCh + '" value="' + item.chapters.length + '" data-action="change-staged-chapter-count" data-sidx="' + sIdx + '" class="input-box" style="width:72px; min-height:30px; padding:2px 8px; font-size:12.5px; text-align:center;" />',
           '      <span style="font-size:11.5px; color:var(--text-muted);">章</span>',
           '    </div>',
           '  </div>',
-          '  <div style="font-size:11.5px; color:var(--text-muted); margin-top:6px; margin-bottom:2px;">章節切割精細度：</div>',
-          '  <div style="display:flex; align-items:center; gap:8px; margin-bottom:2px;">',
-          '    <input type="range" min="1" max="5" step="1" value="' +
-            (item.granularity || 2) +
-            '" data-action="change-granularity" data-sidx="' +
-            sIdx +
-            '" style="flex:1; accent-color:var(--xblue); cursor:pointer;" />',
-          '    <span style="font-size:12px; font-weight:700; color:var(--xblue); white-space:nowrap;">' +
-            escapeHtml(getGranularityLabel(gran)) +
-            "</span>",
-          "  </div>",
-          '  <div style="font-size:11px; color:var(--text-muted); margin-bottom:6px;">AI 會依章節字數與密度動態調整篇數（精簡 3～5 篇、一般 6～11 篇、長章 10～14 篇）</div>',
-          '  <div style="font-size:11.5px; color:var(--text-muted);">可直接在下方修改章節名稱，或將過短章節向上合併：</div>',
+          '  <div style="font-size:11.5px; color:var(--text-muted);">可直接在下方微調章節名稱，或將過短章節向上合併：</div>',
           '  <div style="display:flex; flex-direction:column; gap:6px;">',
           item.chapters
             .map(function (ch, cIdx) {
@@ -7527,7 +7274,8 @@
         ].join("");
         return [
           '<div class="step-card" data-staged-card="' + sIdx + '">',
-          '  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">',
+          '  <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">',
+          dragHandleHtml,
           '    <button type="button" data-action="toggle-staged-expand" data-sidx="' + sIdx + '" style="flex:1; min-width:0; display:flex; align-items:center; gap:6px; background:transparent; border:none; padding:0; text-align:left; cursor:pointer; color:var(--text-1); font-weight:800; font-size:14px;">',
           '      <span style="font-size:11px; color:var(--text-muted); flex-shrink:0;">' + (isExpanded ? "▾" : "▸") + "</span>",
           '      <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escapeHtml(item.fileName) + "</span>",
@@ -7546,9 +7294,416 @@
       })
       .join("");
       } while (stagedRenderQueued && _rsuLoop++ < 4);
+      bindStagedDragHandlers(document.getElementById("upload-staged-area"));
     } finally {
       isRenderingStagedUploads = false;
       stagedRenderQueued = false;
+    }
+  }
+
+  function reorderStagedUploads(fromIdx, toIdx) {
+    const f = parseInt(fromIdx, 10);
+    const t = parseInt(toIdx, 10);
+    if (isNaN(f) || isNaN(t) || f === t) return false;
+    if (f < 0 || f >= stagedUploads.length || t < 0 || t >= stagedUploads.length) return false;
+    const moved = stagedUploads.splice(f, 1)[0];
+    stagedUploads.splice(t, 0, moved);
+    renderStagedUploads();
+    if (t === 0 && moved) {
+      showToast("已將「" + (moved.fileName || "教材") + "」設為優先閱讀");
+    }
+    return true;
+  }
+
+  function bindStagedDragHandlers(area) {
+    if (!area || area._stagedDragBound || typeof document === "undefined") return;
+    area._stagedDragBound = true;
+    let dragFrom = -1;
+    let dragTarget = -1;
+    let dragCardEl = null;
+
+    function clearDragVisuals() {
+      area.querySelectorAll(".staged-dragging, .staged-drop-target").forEach(function (el) {
+        el.classList.remove("staged-dragging", "staged-drop-target");
+      });
+    }
+
+    area.addEventListener("pointerdown", function (e) {
+      const handle = e.target && e.target.closest ? e.target.closest(".staged-drag-handle") : null;
+      if (!handle) return;
+      const idx = parseInt(handle.dataset.dragSidx, 10);
+      if (isNaN(idx) || stagedUploads.length < 2) return;
+      e.preventDefault();
+      dragFrom = idx;
+      dragTarget = idx;
+      dragCardEl = handle.closest(".step-card");
+      if (dragCardEl) dragCardEl.classList.add("staged-dragging");
+
+      function onMove(ev) {
+        if (dragFrom < 0) return;
+        const under = document.elementFromPoint ? document.elementFromPoint(ev.clientX, ev.clientY) : null;
+        const card = under && under.closest ? under.closest("#upload-staged-area .step-card[data-staged-card]") : null;
+        area.querySelectorAll(".staged-drop-target").forEach(function (el) { el.classList.remove("staged-drop-target"); });
+        if (card) {
+          const tIdx = parseInt(card.getAttribute("data-staged-card"), 10);
+          if (!isNaN(tIdx)) {
+            dragTarget = tIdx;
+            if (tIdx !== dragFrom) card.classList.add("staged-drop-target");
+          }
+        }
+      }
+
+      function onEnd() {
+        document.removeEventListener("pointermove", onMove);
+        document.removeEventListener("pointerup", onEnd);
+        document.removeEventListener("pointercancel", onEnd);
+        const f = dragFrom;
+        const t = dragTarget;
+        dragFrom = -1;
+        dragTarget = -1;
+        dragCardEl = null;
+        clearDragVisuals();
+        if (f >= 0 && t >= 0 && f !== t) {
+          reorderStagedUploads(f, t);
+        }
+      }
+
+      document.addEventListener("pointermove", onMove);
+      document.addEventListener("pointerup", onEnd);
+      document.addEventListener("pointercancel", onEnd);
+    });
+  }
+
+  /**
+   * Check whether a chapter title is a generic placeholder that needs AI refinement.
+   */
+  function isGenericChapterTitle(t) {
+    const s = String(t || "").trim();
+    if (s.length < 2) return true;
+    return /^(?:第\s*\d+\s*[章節回單元]|Ch\.?\s*\d+|Chapter\s*\d+|Part\s*\d+|段落\s*\d+|P\.?\s*\d+(?:\s*[-~～]\s*\d+)?|第\s*\d+\s*[-~～]\s*\d+\s*頁|未命名.*|.*掃描.*)$/i.test(s);
+  }
+
+  /**
+   * Clean AI-generated chapter title: strip extensions/page garbage, cap at 20 chars.
+   */
+  function cleanAiChapterTitle(rawTitle, rawText, idx) {
+    let s = String(rawTitle || "")
+      .replace(/\.(?:pdf|txt|docx?|pptx?|md|epub)\b/gi, "")
+      .replace(/[（(]\s*P\.?\s*\d+(?:\s*[-~～]\s*\d+)?\s*[)）]/gi, "")
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (isGenericChapterTitle(s)) {
+      return typeof deriveFallbackTitle === "function"
+        ? deriveFallbackTitle(rawText, idx)
+        : ("第 " + (idx + 1) + " 章");
+    }
+    return s.length > 20 ? s.slice(0, 20).trim() : s;
+  }
+
+  /**
+   * Build compact per-page table-of-contents digest for background AI splitting.
+   */
+  function buildPerPageDigestForAiSplit(pageEntries) {
+    const totalPages = pageEntries.length;
+    const perPageBudget = Math.max(100, Math.min(380, Math.floor(22000 / Math.max(1, totalPages))));
+    return pageEntries.map(function (pg) {
+      const raw = String(pg.text || "").trim();
+      const lines = raw.split(/\r?\n/).map(function (ln) { return ln.trim(); }).filter(Boolean);
+      const heading = (lines.find(function (ln) { return ln.length >= 2 && ln.length <= 48 && !/^\d+$/.test(ln); }) || "").slice(0, 48);
+      const snippet = raw.replace(/\s+/g, " ").trim().slice(0, perPageBudget);
+      return "[PAGE " + pg.pageNum + "] (" + raw.length + "字" + (pg.isScanned ? ",掃描頁" : "") + ")" +
+        (heading ? " 標題候選:「" + heading + "」" : "") +
+        " | 摘要: " + (snippet || "(純圖／掃描頁)");
+    }).join("\n");
+  }
+
+  /**
+   * Validate AI-returned page ranges strictly (allow at most 1-page gap snapping) and build lossless chapters.
+   */
+  function validateAndBuildAiSplitChapters(aiChapters, pageEntries) {
+    if (!Array.isArray(aiChapters) || aiChapters.length === 0) {
+      throw new Error("AI 回傳空章節陣列");
+    }
+    const firstP = pageEntries[0].pageNum;
+    const lastP = pageEntries[pageEntries.length - 1].pageNum;
+    let prevEp = -Infinity;
+    let prevEndIdx = -1;
+    let totalGapPages = 0;
+    const ranges = [];
+
+    for (let k = 0; k < aiChapters.length; k++) {
+      const item = aiChapters[k] || {};
+      const sp = parseInt(item.startPage, 10);
+      const ep = parseInt(item.endPage, 10);
+      if (isNaN(sp) || isNaN(ep) || sp > ep) {
+        throw new Error("AI 回傳無效頁碼區間");
+      }
+      if (k > 0 && sp <= prevEp) {
+        throw new Error("AI 回傳頁碼重疊或反轉");
+      }
+      if (sp > lastP || ep < firstP) {
+        throw new Error("AI 回傳頁碼超出全書範圍");
+      }
+
+      let sIdx = pageEntries.findIndex(function (pg) { return pg.pageNum >= sp; });
+      if (sIdx === -1) throw new Error("AI 起始頁無法對應原文");
+      if (k === 0) {
+        totalGapPages += sIdx;
+        if (sIdx > 1) throw new Error("AI 遺漏開頭頁面");
+        sIdx = 0;
+      } else {
+        const gap = sIdx - prevEndIdx - 1;
+        if (gap > 1) throw new Error("AI 遺漏中間頁面");
+        totalGapPages += Math.max(0, gap);
+        sIdx = prevEndIdx + 1;
+      }
+
+      let eIdx = -1;
+      for (let i = pageEntries.length - 1; i >= sIdx; i--) {
+        if (pageEntries[i].pageNum <= ep) {
+          eIdx = i;
+          break;
+        }
+      }
+      if (eIdx === -1 || eIdx < sIdx) {
+        throw new Error("AI 結束頁無法對應原文");
+      }
+      if (k === aiChapters.length - 1) {
+        const tailGap = pageEntries.length - 1 - eIdx;
+        if (tailGap > 1) throw new Error("AI 遺漏結尾頁面");
+        totalGapPages += tailGap;
+        eIdx = pageEntries.length - 1;
+      }
+      if (totalGapPages > 2) {
+        throw new Error("AI 遺漏頁數過多");
+      }
+      prevEp = ep;
+      prevEndIdx = eIdx;
+      ranges.push({ sIdx: sIdx, eIdx: eIdx, rawTitle: String(item.title || "").trim() });
+    }
+
+    return ranges.map(function (r, k) {
+      const slice = pageEntries.slice(r.sIdx, r.eIdx + 1);
+      const rawText = slice.map(function (pg) {
+        return "=== [PAGE " + pg.pageNum + "] ===\n" + pg.text;
+      }).join("\n\n").trim();
+      return {
+        title: cleanAiChapterTitle(r.rawTitle, rawText, k),
+        startPage: slice[0].pageNum,
+        endPage: slice[slice.length - 1].pageNum,
+        rawText: rawText,
+        visualPages: slice.filter(function (pg) { return pg.hasVisual && !pg.isScanned; }).map(function (pg) { return pg.pageNum; }),
+        scannedPages: slice.filter(function (pg) { return pg.isScanned; }).map(function (pg) { return pg.pageNum; }),
+      };
+    });
+  }
+
+  /**
+   * Run background AI semantic chapter splitting & clean naming for a newly imported book.
+   */
+  async function runBackgroundAiSplitForBook(task) {
+    const bookId = task.bookId;
+    const bookKey = String(bookId);
+    const splitToken = task.splitToken;
+    const abortCtrl = new AbortController();
+    aiSplitAbortCtrls[bookKey] = abortCtrl;
+    let shouldEnqueue = true;
+
+    try {
+      const initBook = state.books.find(function (b) {
+        return String(b.id) === bookKey && b._aiSplitToken === splitToken;
+      });
+      if (!initBook || !Array.isArray(initBook.chapters) || !initBook.chapters.length) {
+        shouldEnqueue = false;
+        return;
+      }
+
+      const selectedItems = [];
+      for (let pos = 0; pos < initBook.chapters.length; pos++) {
+        const chMeta = initBook.chapters[pos];
+        const cIdx = getChapterIdx(chMeta, pos);
+        const cache = await ensureChapter(bookId, cIdx);
+        selectedItems.push({ pos: pos, cIdx: cIdx, chMeta: chMeta, cache: cache });
+      }
+      if (abortCtrl.signal.aborted) { shouldEnqueue = false; return; }
+
+      const combinedImages = {};
+      selectedItems.forEach(function (it) {
+        if (it.cache && it.cache.pageImages) {
+          Object.keys(it.cache.pageImages).forEach(function (pg) {
+            combinedImages[pg] = it.cache.pageImages[pg];
+          });
+        }
+      });
+
+      const pageEntries = parseLosslessPagesFromChapters(selectedItems);
+      const totalChars = pageEntries.reduce(function (s, p) { return s + String(p.text || "").replace(/\s+/g, "").length; }, 0);
+      if (!pageEntries.length || totalChars < 120) {
+        return;
+      }
+
+      const firstP = pageEntries[0].pageNum;
+      const lastP = pageEntries[pageEntries.length - 1].pageNum;
+      const digest = buildPerPageDigestForAiSplit(pageEntries);
+      const schema = {
+        type: "OBJECT",
+        properties: {
+          chapters: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              properties: {
+                title: { type: "STRING" },
+                startPage: { type: "INTEGER" },
+                endPage: { type: "INTEGER" },
+              },
+              required: ["title", "startPage", "endPage"],
+            },
+          },
+        },
+        required: ["chapters"],
+      };
+      const prompt = [
+        "你是一位專業的學術教材主編。請閱讀以下從第 " + firstP + " 頁到第 " + lastP + " 頁的逐頁目錄摘要，依語意與主題邊界將全書不遺漏、不重疊地切分為合適的連續章節，並為每章取一個乾淨精煉的標題。",
+        "【硬性規則】：",
+        "1. 第 1 章 startPage 必須為 " + firstP + "，最後 1 章 endPage 必須為 " + lastP + "，相鄰章節須嚴格遞增連續且不可重疊或遺漏頁面。",
+        "2. 章節命名一律使用繁體中文（專有名詞可附英文），精煉乾淨且控制在 20 字以內（例如「Ch.1 酵素動力學與抑制機制」）。",
+        "3. 嚴禁包含檔案副檔名（如 .pdf）、頁碼垃圾字或 OCR 亂碼，不可敷衍使用「未命名」「Part 1」。",
+        "【教材名稱】：" + (initBook.title || ""),
+        "【逐頁目錄摘要（共 " + pageEntries.length + " 頁）】：\n" + digest,
+      ].join("\n\n");
+
+      const res = await callGeminiJSON(prompt, schema, null, {
+        signal: abortCtrl.signal,
+        noInternalRetry: true,
+      });
+      if (abortCtrl.signal.aborted) { shouldEnqueue = false; return; }
+
+      const builtChapters = validateAndBuildAiSplitChapters(res && res.chapters, pageEntries);
+
+      const liveBook = state.books.find(function (b) {
+        return String(b.id) === bookKey && b._aiSplitToken === splitToken;
+      });
+      if (!liveBook) {
+        shouldEnqueue = false;
+        return;
+      }
+      const hasFormalPosts = (liveBook.chapters || []).some(function (c, i) {
+        const ci = getChapterIdx(c, i);
+        const ck = chKey(liveBook.id, ci);
+        const cc = chapterCache[ck];
+        return (cc && Array.isArray(cc.posts) && cc.posts.length > 0) || Number(c.postCount || 0) > 0;
+      });
+      if (hasFormalPosts) {
+        shouldEnqueue = false;
+        return;
+      }
+
+      const oldChapters = Array.isArray(liveBook.chapters) ? liveBook.chapters.slice() : [];
+      for (let oi = 0; oi < oldChapters.length; oi++) {
+        const oldIdx = getChapterIdx(oldChapters[oi], oi);
+        const oldK = chKey(liveBook.id, oldIdx);
+        delete chapterCache[oldK];
+        if (state.chapterStats) delete state.chapterStats[oldK];
+        if (typeof PersistentDB !== "undefined" && typeof PersistentDB.deleteChapter === "function") {
+          await PersistentDB.deleteChapter(oldK);
+        }
+      }
+      const prefix = bookKey + "__";
+      Object.keys(chapterCache).forEach(function (ck) {
+        if (ck.indexOf(prefix) === 0) delete chapterCache[ck];
+      });
+
+      const newChaptersMeta = [];
+      for (let k = 0; k < builtChapters.length; k++) {
+        const bc = builtChapters[k];
+        const chImages = {};
+        let imgCount = 0;
+        Object.keys(combinedImages).forEach(function (pgStr) {
+          const pn = parseInt(pgStr, 10);
+          if (!isNaN(pn) && pn >= bc.startPage && pn <= bc.endPage) {
+            chImages[pgStr] = combinedImages[pgStr];
+            imgCount++;
+          }
+        });
+        newChaptersMeta.push({
+          index: k,
+          title: bc.title,
+          startPage: bc.startPage,
+          endPage: bc.endPage,
+          charCount: bc.rawText.length,
+          visualPages: bc.visualPages,
+          scannedPages: bc.scannedPages,
+          status: "pending",
+          postCount: 0,
+          imageCount: imgCount,
+        });
+        chapterCache[chKey(liveBook.id, k)] = {
+          bookId: liveBook.id,
+          index: k,
+          title: bc.title,
+          rawText: bc.rawText,
+          imageMode: liveBook.imageMode || "smart",
+          pageImages: chImages,
+          posts: [],
+        };
+      }
+
+      liveBook.chapters = newChaptersMeta;
+      liveBook.chapterCount = newChaptersMeta.length;
+      liveBook.updatedAt = Date.now();
+      delete liveBook._aiSplitToken;
+
+      if (String(state.currentBookId) === bookKey && liveBook.chapters.length > 0) {
+        state.selectedChapterIdx = getChapterIdx(liveBook.chapters[0], 0);
+        syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
+      }
+
+      for (let k = 0; k < liveBook.chapters.length; k++) {
+        await persistChapterAndBook(liveBook, k);
+      }
+      persistIndexOnly();
+    } catch (err) {
+      if (abortCtrl.signal.aborted || (err && err.name === "AbortError")) {
+        shouldEnqueue = false;
+        return;
+      }
+      console.warn("[bgAiSplit] fallback to local chapters:", err);
+      showToast("AI 自動切章未完成，已保留原本本地切章");
+    } finally {
+      delete aiSplitAbortCtrls[bookKey];
+      aiSplittingBookIds.delete(bookKey);
+
+      const finalBook = state.books.find(function (b) { return String(b.id) === bookKey; });
+      if (finalBook) {
+        delete finalBook._aiSplitToken;
+      }
+      if (shouldEnqueue && finalBook && Array.isArray(finalBook.chapters) && finalBook.chapters.length > 0) {
+        const targetCount = Math.min(2, finalBook.chapters.length);
+        const chIndices = [];
+        for (let j = 0; j < targetCount; j++) {
+          chIndices.push(getChapterIdx(finalBook.chapters[j], j));
+        }
+        enqueueChapters(finalBook.id, chIndices, task.isPriority ? { priority: true } : undefined);
+      }
+      renderLibraryView();
+      if (String(state.currentBookId) === bookKey) {
+        updateHeader();
+        renderChapterBar();
+        if (state.activeTab === "chapters") renderChaptersTab();
+        else if (state.activeTab === "recommend") renderFeed(true);
+      }
+      refreshGenerationUI();
+    }
+  }
+
+  /**
+   * Sequentially process background AI chapter splitting tasks (priority book first).
+   */
+  async function processBackgroundAiSplitTasks(tasks) {
+    for (let i = 0; i < tasks.length; i++) {
+      await runBackgroundAiSplitForBook(tasks[i]);
     }
   }
 
@@ -7566,10 +7721,7 @@
       async function () {
         if (!stagedUploads.length) return { ok: false };
         showToast("正在存入書庫並持久化...");
-    let priorityItem = null;
-    stagedUploads.forEach(function (item) {
-      if (item.isPriorityRead) priorityItem = item;
-    });
+    const priorityItem = stagedUploads[0] || null;
     const createdBooks = [];
     for (let i = 0; i < stagedUploads.length; i++) {
       const item = stagedUploads[i];
@@ -7588,6 +7740,9 @@
       };
       if (item === priorityItem) {
         newBook._isPriority = true;
+      }
+      if (item.exactChapterCount && item.exactChapterCount > 0) {
+        newBook._exactChapterCount = Number(item.exactChapterCount);
       }
 
       let overwrittenOldBook = null;
@@ -7609,6 +7764,7 @@
           if (typeof stopBookGeneration === "function") {
             stopBookGeneration(overwrittenOldBook.id, { silent: true });
           }
+          abortAiSplitForBook(overwrittenOldBook.id);
           if (window.__activeResplitTask && String(window.__activeResplitTask.bookId) === String(overwrittenOldBook.id)) {
             if (typeof abortActiveResplit === "function") abortActiveResplit();
           }
@@ -7729,21 +7885,47 @@
       }
     });
     const orderedBooks = priorityBooks.concat(regularBooks);
+    const hasApiKey = !!(state.customApiKey && state.customApiKey.trim());
+    const bgAiTasks = [];
 
     for (let i = 0; i < orderedBooks.length; i++) {
       const b = orderedBooks[i];
-      const targetCount = Math.min(2, b.chapters.length);
-      const chIndices = [];
-      for (let j = 0; j < targetCount; j++) {
-        const ch = b.chapters[j];
-        const chIdx = getChapterIdx(ch, j);
-        chIndices.push(chIdx);
-      }
-      if (b._isPriority) {
-        enqueueChapters(b.id, chIndices, { priority: true });
+      const isPriority = !!b._isPriority;
+      const isManualExact = !!(b._exactChapterCount && b._exactChapterCount > 0);
+      delete b._isPriority;
+      delete b._exactChapterCount;
+
+      const totalBodyChars = (b.chapters || []).reduce(function (acc, c, idx) {
+        const ck = chKey(b.id, getChapterIdx(c, idx));
+        const cc = chapterCache[ck];
+        const raw = cc && cc.rawText ? String(cc.rawText) : "";
+        const cleanLen = raw.replace(/===\s*\[PAGE\s+\d+\]\s*===/g, "").replace(/\s+/g, "").length;
+        return acc + cleanLen;
+      }, 0);
+
+      if (hasApiKey && !isManualExact && totalBodyChars >= 120 && b.chapters.length > 0) {
+        const token = "ais_" + Date.now() + "_" + i + "_" + Math.random().toString(36).slice(2, 6);
+        b._aiSplitToken = token;
+        aiSplittingBookIds.add(String(b.id));
+        bgAiTasks.push({ bookId: b.id, isPriority: isPriority, splitToken: token });
       } else {
-        enqueueChapters(b.id, chIndices);
+        const targetCount = Math.min(2, b.chapters.length);
+        const chIndices = [];
+        for (let j = 0; j < targetCount; j++) {
+          const ch = b.chapters[j];
+          const chIdx = getChapterIdx(ch, j);
+          chIndices.push(chIdx);
+        }
+        if (isPriority) {
+          enqueueChapters(b.id, chIndices, { priority: true });
+        } else {
+          enqueueChapters(b.id, chIndices);
+        }
       }
+    }
+    if (bgAiTasks.length > 0) {
+      refreshGenerationUI();
+      window.__bgAiSplitPromise = processBackgroundAiSplitTasks(bgAiTasks);
     }
     if (priorityBooks.length > 0) {
       const pBook = priorityBooks[0];
@@ -7846,19 +8028,6 @@
       if (stagedUploads[sIdx] && stagedUploads[sIdx].chapters[cIdx]) {
         stagedUploads[sIdx].chapters[cIdx].title = el.value;
       }
-    } else if (action === "change-granularity") {
-      const sIdx = parseInt(el.dataset.sidx);
-      const val = parseInt(el.value);
-      const item = stagedUploads[sIdx];
-      if (item) {
-        item.granularity = val;
-        item.chapters = detectChaptersFromPages(
-          item.pages,
-          item.outlineItems,
-          val,
-        );
-        renderStagedUploads();
-      }
     } else if (el.classList.contains("fb-note-input")) {
       const pid = el.getAttribute("data-id");
       const panel = document.getElementById("fb-panel-" + pid);
@@ -7912,6 +8081,7 @@
     const activeEl = document.getElementById("stab-" + activeTab);
     if (activeEl && !seenPanels.has(activeEl.id)) activeEl.classList.remove("hidden");
     if (activeTab === "queue" && typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
+    else if (typeof syncSettingsQueueTicker === "function") syncSettingsQueueTicker();
     if (activeTab === "cloud" && typeof renderTimeMachineUI === "function") renderTimeMachineUI();
   }
 
@@ -10071,7 +10241,7 @@
     const qBar = document.getElementById("queue-bar");
     const qStatus = document.getElementById("queue-status-text");
     const resplitActive = window.__activeResplitTask || null;
-    const totalInQueue = genQueue.length + (activeGenTask ? 1 : 0) + (resplitActive ? 1 : 0);
+    const totalInQueue = genQueue.length + (activeGenTask ? 1 : 0) + (resplitActive ? 1 : 0) + aiSplittingBookIds.size;
     const qTabBadge = document.getElementById("stab-queue-badge");
     if (qTabBadge) {
       qTabBadge.textContent = String(totalInQueue);
@@ -10104,17 +10274,8 @@
     const stQueuePanel = document.getElementById("stab-queue");
     if (stModal && !stModal.classList.contains("hidden") && stQueuePanel && !stQueuePanel.classList.contains("hidden")) {
       if (!isQueueDragging && typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
-    }
-
-    const modalEl = document.getElementById("gen-error-modal");
-    if (modalEl && !modalEl.classList.contains("hidden")) {
-      const qCountBadge = document.getElementById("gen-tab-queue-count");
-      if (qCountBadge) qCountBadge.textContent = String((activeGenTask ? 1 : 0) + genQueue.length);
-      const errCountBadge = document.getElementById("gen-tab-err-count");
-      if (errCountBadge) errCountBadge.textContent = String(genErrorLogs.length);
-      if (currentGenPanelTab === "queue" && typeof renderGenQueuePanel === "function") {
-        renderGenQueuePanel();
-      }
+    } else if (typeof syncSettingsQueueTicker === "function") {
+      syncSettingsQueueTicker();
     }
   }
 
@@ -10130,6 +10291,10 @@
     if (!Array.isArray(b.chapters)) {
       console.warn("enqueueChapters: Book has no chapters array for bookId:", bookId);
       if (!opts.silent) showToast("教材尚無章節資料");
+      return;
+    }
+    if (aiSplittingBookIds.has(String(b.id))) {
+      if (!opts.silent) showToast("此教材正在背景進行 AI 語意切章與命名，完成後將自動排入生成");
       return;
     }
 
@@ -10661,6 +10826,7 @@
   function stopBookGeneration(bookId, opts) {
     lastGenStoppedAt = Date.now();
     genEpoch++;
+    abortAiSplitForBook(bookId);
     if (activeGenTask && String(activeGenTask.bookId) === String(bookId)) {
       if (activeGenAbortCtrl) {
         try { activeGenAbortCtrl.abort(); } catch (e) {}
@@ -10736,7 +10902,7 @@
       btn.innerHTML = "生成中…";
     }
     try {
-      const title = ch.title || "第 " + (chIdx + 1) + " 章";
+      let title = ch.title || "第 " + (chIdx + 1) + " 章";
       const _hasPageImgs = !!(data.pageImages && Object.keys(data.pageImages).length > 0);
       if (isTocChapter(ch.title, data.rawText, _hasPageImgs)) {
         ch.status = "skipped";
@@ -10883,6 +11049,7 @@
               type: "ARRAY",
               items: { type: "STRING" }
             },
+            refinedTitle: { type: "STRING" },
           },
           required: ["posts"],
         };
@@ -10920,6 +11087,9 @@
           "【頁碼範圍】：第 " + (ch.startPage || 1) + " ~ " + (ch.endPage || ch.startPage || 1) + " 頁",
           isScannedOnlyCh
             ? "【純掃描／圖表頁模式】：本章 PDF 無完整文字層，請直接精細辨識隨附的頁面圖片中之文字、數學公式、化學結構式與圖表標籤來撰寫貼文。"
+            : "",
+          (isScannedOnlyCh || isGenericChapterTitle(title))
+            ? "【精準章節命名】：本章目前為掃描頁或通用佔位章名，請直接閱讀隨附頁面圖片或原文中的真實標題與核心主題，於 JSON 根層 `refinedTitle` 欄位回傳 20 字內的繁體中文乾淨章節名稱（嚴禁包含檔名副檔名、頁碼或亂碼）。"
             : "",
           isExerciseCh
             ? "【習題章節模式】：本章為課後習題／測驗題組，請歸納核心題型、破題思路、常見陷阱與解題步驟（勿硬套生活迷因，濃縮檔位可合併同題型但不可無故刪除題目）。"
@@ -11058,13 +11228,27 @@
             noInternalRetry: !!(opts && opts.noInternalRetry),
             onPost: onPost,
           });
+          if (res && typeof res.refinedTitle === "string") {
+            const candidateTitle = res.refinedTitle
+              .replace(/\.(?:pdf|txt|docx?|pptx?|md|epub)\b/gi, "")
+              .replace(/[\r\n\t]+/g, " ")
+              .replace(/\s+/g, " ")
+              .trim();
+            if (candidateTitle.length >= 2 && candidateTitle.length <= 30 && !isGenericChapterTitle(candidateTitle)) {
+              title = candidateTitle;
+              ch.title = candidateTitle;
+              data.title = candidateTitle;
+            }
+          }
           if (res && Array.isArray(res.omittedNotes)) {
             genOmittedNotes = res.omittedNotes.map(function (s) { return String(s || "").trim(); }).filter(Boolean).slice(0, 30);
           }
           if (res && Array.isArray(res.posts) && res.posts.length) {
             posts = res.posts
               .map(function (item, idx) {
-                return normalizedStreamedPosts[idx] || normalizePostItem(item, idx);
+                const np = normalizedStreamedPosts[idx] || normalizePostItem(item, idx);
+                np.chapter = title;
+                return np;
               })
               .filter(function (x) {
                 return x.text.length >= 15;
@@ -11085,8 +11269,8 @@
           }
           if (!opts.silent) {
             showToast("AI 生成失敗：" + errInfo.label + (errInfo.nextStep ? "（" + errInfo.nextStep + "）" : "（點此複製診斷）"), function () {
-              if (typeof openGenPanelModal === "function") openGenPanelModal("errors");
-              else if (typeof openGenErrorModal === "function") openGenErrorModal();
+              openModal("settings-modal");
+              switchStab("queue");
             });
           }
         }
@@ -11184,7 +11368,9 @@
       ch.omittedCount = genOmittedNotes.length;
       delete ch.coveragePercent;
       await persistChapterAndBook(book, chIdx);
+      updateHeader();
       renderChapterBar();
+      if (state.activeTab === "chapters") renderChaptersTab();
       if (streamDividerInserted) {
         const feed = document.getElementById("feed-container");
         const curB = getCurrentBook();
@@ -11794,6 +11980,10 @@
       showToast("此教材正在重新切分章節中，請稍候完成");
       return;
     }
+    if (aiSplittingBookIds.has(String(book.id))) {
+      showToast("此教材正在背景進行 AI 語意切章與命名，請稍候完成");
+      return;
+    }
     const body = document.getElementById("chapter-adjust-modal-body");
     if (!body) return;
     body.dataset.resplitBookId = String(book.id);
@@ -11976,6 +12166,10 @@
     const bookKey = String(bookId);
     if (resplittingBookIds.has(bookKey)) {
       showToast("此教材正在重新切分中，請稍候完成");
+      return;
+    }
+    if (aiSplittingBookIds.has(bookKey)) {
+      showToast("此教材正在背景進行 AI 語意切章與命名，請稍候完成");
       return;
     }
     const initBook = state.books.find(function (b) { return String(b.id) === bookKey; });
@@ -12513,12 +12707,9 @@
         showToast("已記住原章節，生好後滑完本章將自動接回");
         await jumpToBookChapter(targetBookId, targetCh);
       }
-    } else if (action === "gen-status-hint" || action === "open-gen-queue-modal") {
-      openGenPanelModal("queue");
-    } else if (action === "switch-gen-panel-tab") {
-      switchGenPanelTab(ds.tab);
-    } else if (action === "queue-toggle-multi") {
-      toggleQueueMultiSelect();
+    } else if (action === "gen-status-hint" || action === "open-gen-queue-modal" || action === "open-gen-error-modal") {
+      openModal("settings-modal");
+      switchStab("queue");
     } else if (action === "queue-stop-all") {
       lastGenStoppedAt = Date.now();
       genAbortRequested = true;
@@ -12537,12 +12728,6 @@
       showToast("已暫停生成，可隨時點「繼續執行」續跑");
     } else if (action === "queue-abort-active") {
       abortActiveGenTask();
-    } else if (action === "queue-pin-book") {
-      pinBookInQueue(ds.bookId);
-    } else if (action === "queue-stop-book") {
-      stopBookGeneration(ds.bookId);
-    } else if (action === "queue-pin-item") {
-      pinQueueItem(ds.bookId, ds.ch);
     } else if (action === "queue-remove-item") {
       if (ds.qidx !== undefined && ds.qidx !== "") {
         const qIdx = parseInt(ds.qidx, 10);
@@ -12551,13 +12736,7 @@
           saveGenQueueSnapshot(); refreshGenerationUI();
           if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
         }
-      } else {
-        removeQueueItem(ds.bookId, ds.ch);
       }
-    } else if (action === "queue-pin-selected") {
-      pinSelectedQueueItems();
-    } else if (action === "queue-remove-selected") {
-      removeSelectedQueueItems();
     } else if (action === "retry-wait-ch") {
       retryWaitChapter(ds.bookId, ds.ch);
     } else if (action === "open-edit-profile") {
@@ -12571,20 +12750,13 @@
       updateReelsModalUI();
     } else if (action === "open-chapter-resplit") {
       openChapterResplitModal();
-    } else if (action === "open-gen-error-modal") {
-      openModal("settings-modal");
-      switchStab("queue");
     } else if (action === "copy-gen-error-log") {
       const txt = typeof getGenErrorReportText === "function" ? getGenErrorReportText() : "";
       copyText(txt);
       showToast("已複製生成報錯診斷報告");
-    } else if (action === "clear-gen-error-log") {
-      clearGenErrorLogs();
-      const ta = document.getElementById("gen-error-textarea");
-      if (ta) ta.value = getGenErrorReportText();
     } else if (action === "retry-failed-gen") {
       retryFailedGenTasks();
-      closeModal("gen-error-modal");
+      if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
     } else if (action === "set-push-mode") setPushMode(ds.mode);
     else if (action === "set-gen-density") setGenDensity(ds.density);
     else if (action === "set-push-freq") setPushFreq(parseInt(ds.freq, 10));
@@ -12639,14 +12811,10 @@
       settingsQueueShowAll = true; renderSettingsQueueTab();
     } else if (action === "queue-collapse-list") {
       settingsQueueShowAll = false; renderSettingsQueueTab();
-    } else if (action === "gen-panel-show-all") {
-      genPanelShowAll = true; renderGenQueuePanel();
-    } else if (action === "gen-panel-collapse-list") {
-      genPanelShowAll = false; renderGenQueuePanel();
     } else if (action === "queue-resume-all") { resumeGenQueue(); }
     else if (action === "abort-resplit-task") { abortActiveResplit(); }
     else if (action === "queue-clear-errors") {
-      if (Array.isArray(genErrorLogs)) genErrorLogs.length = 0;
+      clearGenErrorLogs();
       renderSettingsQueueTab();
     }
     else if (action === "copy-gas") copyGasCode();
@@ -13467,16 +13635,9 @@
       }
       renderParseStatus();
       renderStagedUploads();
-    } else if (action === "toggle-priority-read") {
+    } else if (action === "staged-move-top") {
       const sIdx = parseInt(ds.sidx, 10);
-      if (stagedUploads[sIdx]) {
-        const cur = !!stagedUploads[sIdx].isPriorityRead;
-        stagedUploads.forEach(function (item) {
-          item.isPriorityRead = false;
-        });
-        stagedUploads[sIdx].isPriorityRead = !cur;
-        renderStagedUploads();
-      }
+      reorderStagedUploads(sIdx, 0);
     } else if (action === "inline-new-folder") {
       const sIdx = parseInt(ds.sidx, 10);
       const name = prompt("請輸入新資料夾名稱：");
@@ -15240,6 +15401,10 @@
   function renderSettingsQueueTab() {
     const host = document.getElementById("settings-queue-container");
     if (!host) return;
+    const bookMap = Object.create(null);
+    (Array.isArray(state.books) ? state.books : []).forEach(function (x) {
+      if (x && x.id !== undefined) bookMap[String(x.id)] = x;
+    });
     const resplit = window.__activeResplitTask || null;
     const gripSvg = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="3.5" r="1.2"/><circle cx="11" cy="3.5" r="1.2"/><circle cx="5" cy="8" r="1.2"/><circle cx="11" cy="8" r="1.2"/><circle cx="5" cy="12.5" r="1.2"/><circle cx="11" cy="12.5" r="1.2"/></svg>';
     const parts = [];
@@ -15249,13 +15414,21 @@
     if (genQueue.length > 0) parts.push('<button type="button" class="btn btn-ghost" style="padding:5px 10px;font-size:12px;color:#e0245e;" data-action="queue-clear-all">清空排隊</button>');
     parts.push('</div></div>');
 
+    if (aiSplittingBookIds.size > 0) {
+      aiSplittingBookIds.forEach(function (bid) {
+        const ab = bookMap[String(bid)] || null;
+        const abTitle = ab ? (ab.title || ab.id) : bid;
+        parts.push('<div style="border:1px solid var(--xblue);border-radius:12px;padding:10px 12px;background:var(--xblue-soft);display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">正在背景進行 AI 語意切章與命名</div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(abTitle) + '</div><div style="font-size:12px;color:var(--muted);">完成後將自動開始生成前 2 章…</div></div></div>');
+      });
+    }
+
     if (resplit) {
       const sec = Math.max(0, Math.floor((Date.now() - resplit.startedAt) / 1000));
-      parts.push('<div style="border:1px solid var(--xblue);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">重切分進行中 · ' + sec + 's</div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(resplit.bookTitle) + '</div><div style="font-size:12px;color:var(--muted);">階段：' + escapeHtml(resplit.stage) + '</div></div><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;color:#e0245e;flex-shrink:0;" data-action="abort-resplit-task">中止</button></div>');
+      parts.push('<div style="border:1px solid var(--xblue);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">重切分進行中 · <span data-resplit-live-sec="1">' + sec + 's</span></div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(resplit.bookTitle) + '</div><div style="font-size:12px;color:var(--muted);">階段：' + escapeHtml(resplit.stage) + '</div></div><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;color:#e0245e;flex-shrink:0;" data-action="abort-resplit-task">中止</button></div>');
     }
 
     if (activeGenTask) {
-      const b = state.books.find(function (x) { return String(x.id) === String(activeGenTask.bookId); });
+      const b = bookMap[String(activeGenTask.bookId)] || null;
       const bTitle = b ? (b.title || b.id) : activeGenTask.bookId;
       const ch = findChapterByIdx(b, activeGenTask.chapterIdx);
       const chTitle = ch ? (ch.title || ("第 " + (Number(activeGenTask.chapterIdx) + 1) + " 章")) : ("第 " + (Number(activeGenTask.chapterIdx) + 1) + " 章");
@@ -15264,15 +15437,13 @@
       const activeEtaTxt = aw
         ? (aw.isOverEstimate ? "生成較久，持續處理中" : ("整章預計還需 " + formatDurationShort(aw.fullRemainingMs)))
         : "計算中";
-      parts.push('<div style="border:1px solid var(--border);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">生成中 · 已耗時 ' + sec + 's · ' + escapeHtml(activeEtaTxt) + '</div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(bTitle) + '</div><div style="font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(chTitle) + '</div></div><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;flex-shrink:0;" data-action="queue-stop-all">暫停</button></div>');
+      parts.push('<div style="border:1px solid var(--border);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">生成中 · 已耗時 <span data-queue-live-sec="1">' + sec + 's</span> · <span data-queue-live-eta="1">' + escapeHtml(activeEtaTxt) + '</span></div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(bTitle) + '</div><div style="font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(chTitle) + '</div></div><div style="display:flex;gap:6px;flex-shrink:0;"><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;color:#e0245e;" data-action="queue-abort-active">中止本章</button><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;" data-action="queue-stop-all">暫停</button></div></div>');
     }
 
     parts.push('<div style="font-size:12.5px;font-weight:700;color:var(--muted);margin-top:4px;">待處理佇列（' + genQueue.length + '）— 按住把手或長按整列可拖曳排序</div>');
     if (genQueue.length === 0) {
       parts.push('<div style="font-size:13px;color:var(--muted);padding:12px;text-align:center;border:1px dashed var(--border);border-radius:10px;">目前無待處理章節</div>');
     } else {
-      const bookMap = {};
-      (Array.isArray(state.books) ? state.books : []).forEach(function (x) { if (x) bookMap[String(x.id)] = x; });
       let cumMs = 0;
       if (activeGenTask && typeof estimateChapterMs === "function") {
         const ab = bookMap[String(activeGenTask.bookId)];
@@ -15304,16 +15475,69 @@
     }
 
     const errs = Array.isArray(genErrorLogs) ? genErrorLogs : [];
-    if (errs.length > 0) {
-      parts.push('<div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;"><span style="font-size:12.5px;font-weight:700;color:#e0245e;">錯誤紀錄（' + errs.length + '）</span><button type="button" class="btn btn-ghost" style="padding:2px 6px;font-size:11.5px;" data-action="queue-clear-errors">清除紀錄</button></div><div style="display:flex;flex-direction:column;gap:6px;">');
-      errs.slice(-8).reverse().forEach(function (e) {
-        parts.push('<div style="font-size:12px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;color:var(--muted);">' + escapeHtml((e.bookTitle || e.bookId || "") + " · " + (e.message || e.error || "未知錯誤")) + '</div>');
-      });
-      parts.push('</div>');
+    const failedList = Array.isArray(genFailedTasks) ? genFailedTasks : [];
+    if (errs.length > 0 || failedList.length > 0) {
+      parts.push('<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px;"><span style="font-size:12.5px;font-weight:700;color:#e0245e;">錯誤與診斷（' + errs.length + '）</span><div style="display:flex;gap:6px;flex-wrap:wrap;">' + (failedList.length > 0 ? '<button type="button" class="btn btn-primary" style="padding:2px 8px;font-size:11.5px;" data-action="retry-failed-gen">重試失敗章節 (' + failedList.length + ')</button>' : '') + '<button type="button" class="btn btn-ghost" style="padding:2px 8px;font-size:11.5px;" data-action="copy-gen-error-log">複製診斷報告</button><button type="button" class="btn btn-ghost" style="padding:2px 6px;font-size:11.5px;" data-action="queue-clear-errors">清除紀錄</button></div></div>');
+      if (errs.length > 0) {
+        parts.push('<div style="display:flex;flex-direction:column;gap:6px;">');
+        errs.slice(-8).reverse().forEach(function (e) {
+          parts.push('<div style="font-size:12px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;color:var(--muted);">' + escapeHtml((e.bookTitle || e.bookId || "") + " · " + (e.message || e.error || "未知錯誤")) + '</div>');
+        });
+        parts.push('</div>');
+      }
     }
 
     host.innerHTML = parts.join("");
     bindQueueDragHandlers();
+    syncSettingsQueueTicker();
+  }
+
+  let _settingsQueueTickerId = null;
+  function syncSettingsQueueTicker() {
+    const stModal = document.getElementById("settings-modal");
+    const stQueuePanel = document.getElementById("stab-queue");
+    const isTabOpen = !!(stModal && !stModal.classList.contains("hidden") && stQueuePanel && !stQueuePanel.classList.contains("hidden"));
+    const hasWork = !!(activeGenTask || window.__activeResplitTask || (typeof aiSplittingBookIds !== "undefined" && aiSplittingBookIds.size > 0));
+    if (!isTabOpen || !hasWork) {
+      if (_settingsQueueTickerId) {
+        clearInterval(_settingsQueueTickerId);
+        _settingsQueueTickerId = null;
+      }
+      return;
+    }
+    if (_settingsQueueTickerId) return;
+    _settingsQueueTickerId = setInterval(function () {
+      const m = document.getElementById("settings-modal");
+      const p = document.getElementById("stab-queue");
+      const stillOpen = !!(m && !m.classList.contains("hidden") && p && !p.classList.contains("hidden"));
+      const stillWorking = !!(activeGenTask || window.__activeResplitTask || (typeof aiSplittingBookIds !== "undefined" && aiSplittingBookIds.size > 0));
+      if (!stillOpen || !stillWorking) {
+        clearInterval(_settingsQueueTickerId);
+        _settingsQueueTickerId = null;
+        return;
+      }
+      const host = document.getElementById("settings-queue-container");
+      if (!host) return;
+      if (activeGenTask) {
+        const secEl = host.querySelector("[data-queue-live-sec]");
+        if (secEl && activeGenStartedAt) {
+          secEl.textContent = Math.max(0, Math.floor((Date.now() - activeGenStartedAt) / 1000)) + "s";
+        }
+        const etaEl = host.querySelector("[data-queue-live-eta]");
+        if (etaEl && typeof estimateWaitForTarget === "function") {
+          const aw = estimateWaitForTarget(activeGenTask.bookId, activeGenTask.chapterIdx);
+          etaEl.textContent = aw
+            ? (aw.isOverEstimate ? "生成較久，持續處理中" : ("整章預計還需 " + formatDurationShort(aw.fullRemainingMs)))
+            : "計算中";
+        }
+      }
+      if (window.__activeResplitTask) {
+        const rEl = host.querySelector("[data-resplit-live-sec]");
+        if (rEl) {
+          rEl.textContent = Math.max(0, Math.floor((Date.now() - window.__activeResplitTask.startedAt) / 1000)) + "s";
+        }
+      }
+    }, 1000);
   }
 
   function bindQueueDragHandlers() {

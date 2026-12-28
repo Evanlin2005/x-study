@@ -1,68 +1,16 @@
 "use strict";
-const http = require("http");
-const fs = require("fs");
-const path = require("path");
 const assert = require("assert");
 const { chromium } = require("playwright");
+const { startStaticServer, openIsolatedPage } = require("./pw_helpers");
 
-const ROOT = path.resolve(__dirname, "..");
-const MIME = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".png": "image/png",
-  ".svg": "image/svg+xml",
-};
 const FONT_KEYS = ["sm", "md", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl", "7xl"];
 const VIEWPORTS = [
   { name: "mobile(390x844)", width: 390, height: 844 },
   { name: "tablet(768x1024)", width: 768, height: 1024 },
 ];
 
-function startStaticServer() {
-  return new Promise((resolve) => {
-    const server = http.createServer((req, res) => {
-      const cleanPath = (req.url || "/").split("?")[0];
-      const rel = cleanPath === "/" ? "index.html" : cleanPath.replace(/^\/+/, "");
-      const filePath = path.resolve(ROOT, rel);
-      if (!filePath.startsWith(ROOT) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-        res.writeHead(404);
-        res.end("Not Found");
-        return;
-      }
-      const ext = path.extname(filePath).toLowerCase();
-      res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Cache-Control": "no-store" });
-      fs.createReadStream(filePath).pipe(res);
-    });
-    server.listen(0, "127.0.0.1", () => resolve({ server, url: "http://127.0.0.1:" + server.address().port }));
-  });
-}
-
-async function openIsolatedPage(browser, baseUrl, viewport) {
-  const context = await browser.newContext({ viewport, serviceWorkers: "block" });
-  const pageErrors = [];
-  let releaseHeldAi = () => {};
-  const holdAiPromise = new Promise((r) => { releaseHeldAi = r; });
-  await context.route("**/*", async (route) => {
-    const u = route.request().url();
-    if (u.startsWith(baseUrl) || u.startsWith("data:") || u.startsWith("blob:")) return route.continue();
-    if (u.includes("generativelanguage.googleapis.com")) {
-      await holdAiPromise;
-      return route.abort().catch(() => {});
-    }
-    const ct = u.endsWith(".css") ? "text/css" : "application/javascript";
-    return route.fulfill({ status: 200, contentType: ct, body: "" });
-  });
-  const page = await context.newPage();
-  page.on("pageerror", (err) => pageErrors.push(err.message || String(err)));
-  await page.goto(baseUrl + "/", { waitUntil: "domcontentloaded" });
-  await page.waitForSelector('.nav-item[data-action="open-settings"]', { state: "visible", timeout: 10000 });
-  return { context, page, pageErrors, releaseHeldAi };
-}
-
 async function runSuite() {
-  const { server, url } = await startStaticServer();
+  const { server, url } = await startStaticServer({ noStore: true });
   const browser = await chromium.launch();
   let passed = 0;
   let failed = 0;
@@ -354,6 +302,20 @@ async function runSuite() {
               contentType: "application/json",
               body: JSON.stringify({
                 candidates: [{ content: { parts: [{ text: JSON.stringify({ emojis: ["🧬", "🦷", "📚", "🔬", "⭐"] }) }] } }]
+              })
+            });
+          }
+          if (postData.includes("逐頁目錄摘要")) {
+            return route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({
+                candidates: [{ content: { parts: [{ text: JSON.stringify({
+                  chapters: [
+                    { title: "Ch.1 基礎代謝路徑", startPage: 1, endPage: 2 },
+                    { title: "Ch.2 能量傳遞與調控", startPage: 3, endPage: 4 }
+                  ]
+                }) }] } }]
               })
             });
           }
@@ -745,7 +707,12 @@ async function runSuite() {
             return card && card.querySelectorAll(".ch-preview-item").length === 3;
           }, { timeout: 4000 });
 
-          await mPage.locator('#upload-staged-area button[data-action="toggle-priority-read"][data-sidx="0"]').click();
+          assert.strictEqual(await mPage.locator('#upload-staged-area input[data-action="change-granularity"]').count(), 0, "上傳頁不應殘留舊字數滑桿");
+          await mPage.locator('#upload-staged-area .step-card[data-staged-card="0"] [data-staged-priority="1"]').waitFor({ state: "visible", timeout: 4000 });
+          await mPage.locator('#upload-staged-area button[data-action="staged-move-top"][data-sidx="1"]').click();
+          await mPage.waitForTimeout(100);
+          await mPage.locator('#upload-staged-area button[data-action="staged-move-top"][data-sidx="1"]').click();
+          await mPage.waitForTimeout(100);
           await mPage.locator('#upload-modal button[data-action="upload-commit-save"]').click();
 
           // 驗證優先閱讀存完直達主頁並自動關閉上傳與書櫃彈窗
@@ -835,7 +802,9 @@ async function runSuite() {
           const booksAfterSaveAs = await mPage.locator("#library-list .book-card").count();
           assert.strictEqual(booksAfterSaveAs, booksBefore + 1, "取消覆蓋應另存為新教材（總數 +1），實際: " + booksAfterSaveAs);
 
-          // 1B) 第二次重複上傳 -> 指定切 2 章並確認覆蓋（書本總數不變）
+          // 1B) 第二次重複上傳 -> 第 1 本自動優先存入後已關閉書櫃，先重開書櫃再上傳並確認覆蓋（書本總數不變）
+          await mPage.locator('.nav-item[data-action="open-library"]').click();
+          await mPage.waitForSelector("#library-modal:not(.hidden)", { timeout: 5000 });
           await mPage.locator('#library-modal button[data-action="open-upload"]').click();
           await mPage.waitForSelector("#upload-modal:not(.hidden)", { timeout: 5000 });
           const staleCardsCount = await mPage.locator("#upload-staged-area .step-card").count();

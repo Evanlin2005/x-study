@@ -192,14 +192,16 @@ function createEnv() {
       get genFailedTasks() { return genFailedTasks; },
       set genFailedTasks(v) { genFailedTasks = v; },
       get genErrorLogs() { return genErrorLogs; },
+      get aiSplittingBookIds() { return aiSplittingBookIds; },
       chapterCache, classifyGenError, runWithBusyButton, handleDrivePush, splitPagesIntoExactChapters, moveBookToFolder, handleDrivePull,
       DriveSync, readGDriveJson, ensureGDriveFolder, writeGDriveFile, deleteGDriveFile, detectSyncRegression, handleConfirmRestorePackage, chapterCache, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, removeSelectedQueueItems, renderGenRecoveryCard, syncHeaderChapterUI, buildQuickChapterBarHTML, buildRoundDividerHTML, get queueSelectedKeys() { return queueSelectedKeys; }, get stagedUploads() { return stagedUploads; }, set stagedUploads(v) { stagedUploads = v; }, openProgressModal, renderStagedUploads, commitStagedUploads,
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
-      deleteBookCompletely, deleteFolderById, confirmResetAll, renderGenQueuePanel, loadReadingState, saveReadingState,
+      deleteBookCompletely, deleteFolderById, confirmResetAll, loadReadingState, saveReadingState, syncSettingsQueueTicker,
+      getSettingsQueueTickerActive() { return !!_settingsQueueTickerId; },
       applyRestoredPayload, detectSyncRegression, saveTimeMachineSnapshot,
       loadTimeMachineSnapshots, restoreTimeMachineSnapshot, renderTimeMachineUI,
-      buildSettingsIndex, getSyncAppVerNum, updateHeader, renderFeed, renderLibraryView, checkForAppUpdate, setGenDensity, normalizeGenDensity, getPostImages, getPostImage, createTweetHTML, sanitizePosts, generateChapterPosts, auditChapterCoverage, openCoverageAuditDialog, openRegenDensityDialog, renderChaptersTab, showAppUpdateBanner, dismissAppUpdateBanner, applyAppUpdate, estimateChapterMs, estimateWaitForTarget, buildDriveReadmeText, syncDriveReadmeFile, runDriveFolderHealthCheck, runDriveQuickCleanup, switchActiveDriveFolder, trashDuplicateDriveFolder, mergeAndTrashDuplicateDriveFolder, pickBestDuplicateFile, get activeGenStartedAt() { return activeGenStartedAt; }, set activeGenStartedAt(v) { activeGenStartedAt = v; }, get activeGenFirstPostEmitted() { return activeGenFirstPostEmitted; }, set activeGenFirstPostEmitted(v) { activeGenFirstPostEmitted = v; },
+      buildSettingsIndex, getSyncAppVerNum, updateHeader, renderFeed, renderLibraryView, checkForAppUpdate, setGenDensity, normalizeGenDensity, getPostImages, getPostImage, createTweetHTML, sanitizePosts, generateChapterPosts, auditChapterCoverage, openCoverageAuditDialog, openRegenDensityDialog, renderChaptersTab, reorderStagedUploads, showAppUpdateBanner, dismissAppUpdateBanner, applyAppUpdate, estimateChapterMs, estimateWaitForTarget, buildDriveReadmeText, syncDriveReadmeFile, runDriveFolderHealthCheck, runDriveQuickCleanup, switchActiveDriveFolder, trashDuplicateDriveFolder, mergeAndTrashDuplicateDriveFolder, pickBestDuplicateFile, get activeGenStartedAt() { return activeGenStartedAt; }, set activeGenStartedAt(v) { activeGenStartedAt = v; }, get activeGenFirstPostEmitted() { return activeGenFirstPostEmitted; }, set activeGenFirstPostEmitted(v) { activeGenFirstPostEmitted = v; },
       setGDriveLoggedIn(ok) {
         gdriveAccessToken = ok ? "tok_test" : "";
         gdriveTokenExpiresAt = ok ? Date.now() + 3600000 : 0;
@@ -444,14 +446,17 @@ function createEnv() {
     assert.strictEqual(api.findChapterByIdx(sparseBook, 8).title, "第八章");
   });
 
-  await runTest("B5. open-gen-error-modal 導向設定頁佇列分頁", async () => {
+  await runTest("B5. open-gen-error-modal / open-gen-queue-modal 導向設定頁佇列分頁", async () => {
     const { api } = createEnv();
     const opened = [], tabs = [];
     api.setMockOpenModal((id) => opened.push(id));
     api.setMockSwitchStab((t) => tabs.push(t));
     api.handleAction("open-gen-error-modal", { dataset: {} });
+    api.handleAction("open-gen-queue-modal", { dataset: {} });
     assert.strictEqual(opened[0], "settings-modal");
     assert.strictEqual(tabs[0], "queue");
+    assert.strictEqual(opened[1], "settings-modal");
+    assert.strictEqual(tabs[1], "queue");
   });
 
   await runTest("B6. PersistentDB.setKV 避開 localStorage 爆倉並清理 v3~v5 舊鍵", async () => {
@@ -1413,7 +1418,7 @@ function createEnv() {
     assert.deepStrictEqual(orphanActions, [], "index.html 出現未在 app.js 處理的孤兒 data-action");
   });
 
-  await runTest("E20. v156 批次3通則：confirmResetAll清IDB與重置鎖、deleteFolderById雙軌正規化、renderGenQueuePanel線性與50筆上限", async () => {
+  await runTest("E20. v156 批次3通則：confirmResetAll清IDB與重置鎖、deleteFolderById雙軌正規化、renderSettingsQueueTab線性與50筆上限及1秒跳秒器", async () => {
     const { api, sandbox, getEl, setConfirmResult } = createEnv();
 
     // 1) deleteFolderById 雙軌入口皆將未分類正規化為 "" 並重置 libFolderFilter
@@ -1436,7 +1441,7 @@ function createEnv() {
     assert.strictEqual(api.state.books[1].folderId, "", "confirm-delete-folder 刪除後教材 folderId 須正規化為空字串");
     assert.strictEqual(api.state.folders.length, 0, "兩個資料夾皆應已移除");
 
-    // 2) renderGenQueuePanel：65 筆佇列預設 50 筆上限、非連續章節索引正確對應標題、展開/收合切換正常
+    // 2) renderSettingsQueueTab：65 筆佇列預設 50 筆上限、非連續章節索引正確對應標題、展開/收合與 1 秒跳秒器啟停
     const chapters65 = [];
     const queue65 = [];
     for (let i = 0; i < 65; i++) {
@@ -1447,23 +1452,43 @@ function createEnv() {
     api.state.books = [{ id: "b_long", title: "長佇列壓力教材", folderId: "", chapters: chapters65 }];
     api.activeGenTask = null;
     api.genQueue = queue65;
-    api.renderGenQueuePanel();
-    const panelHtml50 = getEl("gen-panel-queue").innerHTML;
-    const rows50 = (panelHtml50.match(/class="gen-queue-row"/g) || []).length;
+    api.renderSettingsQueueTab();
+    const panelHtml50 = getEl("settings-queue-container").innerHTML;
+    const rows50 = (panelHtml50.match(/class="queue-drag-row"/g) || []).length;
     assert.strictEqual(rows50, 50, "主佇列面板 65 筆預設應只渲染 50 筆，實際為 " + rows50);
     assert(panelHtml50.includes("自訂單元_10"), "非連續章節索引須透過 findChapterByIdx 顯示正確標題");
-    assert(panelHtml50.includes("展開其餘 15 筆"), "須顯示剩餘 15 筆展開按鈕");
-    assert(panelHtml50.includes("(65 章待生)"), "書本群組標題須顯示總計 65 章待生");
+    assert(panelHtml50.includes("展開全部（還有 15 筆待處理）"), "須顯示剩餘 15 筆展開按鈕");
 
-    await api.handleAction("gen-panel-show-all", { dataset: {} });
-    const panelHtml65 = getEl("gen-panel-queue").innerHTML;
-    const rows65 = (panelHtml65.match(/class="gen-queue-row"/g) || []).length;
+    await api.handleAction("queue-show-all", { dataset: {} });
+    const panelHtml65 = getEl("settings-queue-container").innerHTML;
+    const rows65 = (panelHtml65.match(/class="queue-drag-row"/g) || []).length;
     assert.strictEqual(rows65, 65, "展開全部後主佇列面板應渲染 65 筆，實際為 " + rows65);
-    assert(panelHtml65.includes("收合至前 50 筆預覽"), "展開後須出現收合按鈕");
+    assert(panelHtml65.includes("收合為只顯示前 50 筆"), "展開後須出現收合按鈕");
 
-    await api.handleAction("gen-panel-collapse-list", { dataset: {} });
-    const rowsBack = (getEl("gen-panel-queue").innerHTML.match(/class="gen-queue-row"/g) || []).length;
+    await api.handleAction("queue-collapse-list", { dataset: {} });
+    const rowsBack = (getEl("settings-queue-container").innerHTML.match(/class="queue-drag-row"/g) || []).length;
     assert.strictEqual(rowsBack, 50, "收合後須回到 50 筆，實際為 " + rowsBack);
+
+    // 2b) 1 秒跳秒器：僅於 #settings-modal 開啟、#stab-queue 顯示且有進行中任務時啟動，離開或結束即停錶
+    getEl("settings-modal").classList.remove("hidden");
+    getEl("stab-queue").classList.remove("hidden");
+    api.activeGenTask = { bookId: "b_long", chapterIdx: 10 };
+    api.activeGenStartedAt = Date.now() - 3000;
+    api.renderSettingsQueueTab();
+    const activeHtml = getEl("settings-queue-container").innerHTML;
+    assert(activeHtml.includes("data-queue-live-sec"), "進行中任務須含 data-queue-live-sec 標記");
+    assert(activeHtml.includes("data-queue-live-eta"), "進行中任務須含 data-queue-live-eta 標記");
+    assert.strictEqual(api.getSettingsQueueTickerActive(), true, "佇列分頁可見且有進行中任務時須啟動 1 秒跳秒器");
+
+    getEl("stab-queue").classList.add("hidden");
+    api.syncSettingsQueueTicker();
+    assert.strictEqual(api.getSettingsQueueTickerActive(), false, "切換離開佇列分頁須立即停錶");
+
+    getEl("stab-queue").classList.remove("hidden");
+    api.activeGenTask = null;
+    api.syncSettingsQueueTicker();
+    assert.strictEqual(api.getSettingsQueueTickerActive(), false, "無進行中任務時不得啟動跳秒器");
+    getEl("settings-modal").classList.add("hidden");
 
     // 3) confirmResetAll：清空 localStorage 與 IndexedDB 並立起 __xstudyResetting 防重整瞬間寫回
     sandbox.localStorage.setItem("xstudy_test_key", "1");
@@ -1475,12 +1500,12 @@ function createEnv() {
     assert.strictEqual(await api.PersistentDB.getKV("books_v3"), null, "confirmResetAll 須清空 IndexedDB kv");
     assert.strictEqual(await api.PersistentDB.getChapter("b_old__0"), null, "confirmResetAll 須清空 IndexedDB chapters");
 
-    // 4) 靜態通則：flushOnLeave 具重置鎖、renderGenQueuePanel 不含迴圈內 state.books.find
+    // 4) 靜態通則：flushOnLeave 具重置鎖、renderSettingsQueueTab 不含迴圈內 state.books.find
     assert(appSrc.includes("if (window.__xstudyResetting) return;"), "flushOnLeave 須檢查 __xstudyResetting");
-    const gpStart = appSrc.indexOf("function renderGenQueuePanel()");
+    const gpStart = appSrc.indexOf("function renderSettingsQueueTab()");
     const gpNext = appSrc.slice(gpStart + 35).match(/\n  (?:async )?function /);
     const gpBody = appSrc.slice(gpStart, gpNext ? gpStart + 35 + gpNext.index : appSrc.length);
-    assert(!gpBody.includes("state.books.find("), "renderGenQueuePanel 不得在渲染內使用 state.books.find");
+    assert(!gpBody.includes("state.books.find("), "renderSettingsQueueTab 不得在渲染內使用 state.books.find");
   });
 
 
@@ -2770,6 +2795,247 @@ function createEnv() {
       assert.strictEqual(api.state.genDensity, origDensity, "單章換密度重寫不得改變全域預設密度");
       assert.strictEqual(passedChIdx, 0, "佇列須派發正確章節索引 0");
       assert(passedOpts && passedOpts.density === "D1", "processGenQueue 須將指定密度 D1 傳遞給 generateChapterPosts");
+    } finally {
+      env.cleanupTimers();
+    }
+  });
+
+  await runTest("E29. 批次3：上傳頁拔字數滑桿、第1本自動優先閱讀、置頂/拖曳重排與零孤兒action", async () => {
+    const env = createEnv();
+    const { api, getEl } = env;
+    try {
+      api.stagedUploads = [
+        {
+          fileName: "甲_生化共筆", folderId: "", imageMode: "smart", contentHash: "h_a",
+          pages: [{ pageNum: 1, text: "A 頁內容", lines: ["A 頁內容"] }],
+          pageImages: {}, chapters: [{ title: "Ch1", startPage: 1, endPage: 1, rawText: "A 頁內容" }]
+        },
+        {
+          fileName: "乙_口腔病理", folderId: "", imageMode: "smart", contentHash: "h_b",
+          pages: [{ pageNum: 1, text: "B 頁內容", lines: ["B 頁內容"] }],
+          pageImages: {}, chapters: [{ title: "Ch1", startPage: 1, endPage: 1, rawText: "B 頁內容" }]
+        }
+      ];
+      api.renderStagedUploads();
+      const html1 = getEl("upload-staged-area").innerHTML;
+      assert(!html1.includes("change-granularity"), "上傳頁不得殘留 1-5 字數滑桿");
+      assert(!html1.includes("toggle-priority-read"), "上傳頁不得殘留舊設為優先切換鈕");
+      assert(html1.includes("優先閱讀") && html1.includes('data-action="staged-move-top"'), "第1本須自動顯示優先閱讀，其餘顯示置頂優先");
+      assert(html1.includes("staged-drag-handle"), "多本上傳時須顯示拖曳把手");
+
+      // 點第2本「置頂優先」後應變成第1本
+      api.handleAction("staged-move-top", { dataset: { sidx: "1" } });
+      assert.strictEqual(api.stagedUploads[0].fileName, "乙_口腔病理", "點置頂優先須將第2本移至頂端");
+      // 拖曳重排 helper 驗證
+      assert.strictEqual(api.reorderStagedUploads(1, 0), true, "reorderStagedUploads 須可重排回原順序");
+      assert.strictEqual(api.stagedUploads[0].fileName, "甲_生化共筆", "重排後第1本須回到甲_生化共筆");
+
+      // 直接存入（不按任何額外優先鈕），第1本自動成為優先閱讀教材
+      api.setMockGenerate(async () => true);
+      await api.commitStagedUploads();
+      const curBook = api.state.books.find((b) => String(b.id) === String(api.state.currentBookId));
+      assert(curBook && curBook.title === "甲_生化共筆", "未額外點擊優先鈕時，清單第1本須自動成為優先閱讀並切至該書");
+    } finally {
+      env.cleanupTimers();
+    }
+  });
+
+  await runTest("E30. 批次4：背景AI語意切章與乾淨命名、手動章數保護、失敗退路、無Key快路徑與掃描頁refinedTitle回寫", async () => {
+    const env = createEnv();
+    const { api, sandbox, deletedChapters } = env;
+    try {
+      const makeChapters4Pages = (prefix) => [
+        {
+          title: "未命名 Ch1", startPage: 1, endPage: 2,
+          rawText: `=== [PAGE 1] ===\n${prefix} 第一頁深入介紹酵素動力學基礎、催化反應速率常數與米氏方程推導過程，並比較不同受質濃度下的飽和曲線。\n\n=== [PAGE 2] ===\n${prefix} 第二頁詳細說明競爭性抑制劑與非競爭性抑制劑在雙倒數作圖上的斜率與截距差異。`,
+          visualPages: [1], scannedPages: []
+        },
+        {
+          title: "未命名 Ch2", startPage: 3, endPage: 3,
+          rawText: `=== [PAGE 3] ===\n${prefix} 第三頁探討別構酵素調節機制、T態與R態構象轉換以及正負協同效應的乙狀曲線特徵。`,
+          visualPages: [], scannedPages: []
+        },
+        {
+          title: "未命名 Ch3", startPage: 4, endPage: 4,
+          rawText: `=== [PAGE 4] ===\n${prefix} 第四頁總結細胞內代謝路徑調控、關鍵限速步驟與終產物回饋抑制的生理實例應用。`,
+          visualPages: [4], scannedPages: []
+        }
+      ];
+
+      // 情境 1 + 2：多本匯入（第1本自動優先 AI 重切為 2 章並清舊快取；第2本手動 exactChapterCount=3 不被重切）
+      api.state.customApiKey = "test_key_e30";
+      const aiOrder = [];
+      const enqueuedCalls = [];
+      api.setMockGenerate(async (book, chIdx) => {
+        enqueuedCalls.push({ bookTitle: book.title, chIdx });
+        return true;
+      });
+      let resolveAiSplit;
+      api.setMockCallGemini((prompt) => {
+        aiOrder.push(prompt);
+        return new Promise((resolve) => {
+          resolveAiSplit = () => resolve({
+            chapters: [
+              { title: "Ch.1 酵素動力學與抑制機制.pdf", startPage: 1, endPage: 2 },
+              { title: "Ch.2 別構調節與代謝回饋", startPage: 3, endPage: 4 }
+            ]
+          });
+        });
+      });
+
+      api.stagedUploads = [
+        {
+          fileName: "優先教材A", folderId: "", imageMode: "smart", contentHash: "h_e30_1",
+          pageImages: { 1: "data:image/png;base64,img1", 4: "data:image/png;base64,img4" },
+          chapters: makeChapters4Pages("教材A")
+        },
+        {
+          fileName: "手動章數B", folderId: "", imageMode: "smart", contentHash: "h_e30_2",
+          exactChapterCount: 3,
+          pageImages: { 1: "data:image/png;base64,imgB1" },
+          chapters: makeChapters4Pages("教材B")
+        }
+      ];
+
+      await api.commitStagedUploads();
+      // commitStagedUploads 不阻塞，且第 1 本在背景 AI 切章完成前須在 aiSplittingBookIds 鎖定中
+      const bookA = api.state.books.find((b) => b.title === "優先教材A");
+      const bookB = api.state.books.find((b) => b.title === "手動章數B");
+      assert(bookA && bookB, "兩本教材須已寫入 state.books");
+      assert(api.aiSplittingBookIds.has(String(bookA.id)), "第1本在背景 AI 切章期間須受 aiSplittingBookIds 鎖定");
+      assert(!api.aiSplittingBookIds.has(String(bookB.id)), "手動指定 exactChapterCount 的第2本不得進入 AI 切章鎖");
+      // 鎖定期間不可先排入舊本地章節
+      api.enqueueChapters(bookA.id, [0, 1], { silent: true });
+      assert(!enqueuedCalls.some((c) => c.bookTitle === "優先教材A"), "AI 切章鎖定期間不得先排入舊本地章節");
+
+      resolveAiSplit();
+      if (sandbox.__bgAiSplitPromise) await sandbox.__bgAiSplitPromise;
+      assert(!api.aiSplittingBookIds.has(String(bookA.id)), "背景 AI 切章完成後須釋放 aiSplittingBookIds 鎖");
+      assert.strictEqual(aiOrder.length, 1, "僅第1本應呼叫 AI 切章，手動章數第2本不可被 AI 重切");
+      assert.strictEqual(bookA.chapters.length, 2, "教材A重切後應變為 2 章");
+      assert.strictEqual(bookA.chapters[0].title, "Ch.1 酵素動力學與抑制機制", "章名須去除 .pdf 副檔名並乾淨命名");
+      assert.strictEqual(bookA.chapters[1].title, "Ch.2 別構調節與代謝回饋", "第2章名稱須正確更新");
+      assert(deletedChapters.includes(bookA.id + "__2"), "舊第3章快取 key 須被清乾淨");
+      assert(!api.chapterCache[bookA.id + "__2"], "chapterCache 舊多餘章節須移除");
+      const cA0 = api.chapterCache[bookA.id + "__0"];
+      const cA1 = api.chapterCache[bookA.id + "__1"];
+      assert(cA0 && cA0.rawText.includes("[PAGE 1]") && cA0.rawText.includes("[PAGE 2]"), "第1章須 100% 保留第1-2頁原文");
+      assert(cA1 && cA1.rawText.includes("[PAGE 3]") && cA1.rawText.includes("[PAGE 4]"), "第2章須 100% 保留第3-4頁原文");
+      assert.strictEqual(cA0.pageImages["1"], "data:image/png;base64,img1", "第1頁頁圖須無遺漏保留");
+      assert.strictEqual(cA1.pageImages["4"], "data:image/png;base64,img4", "第4頁頁圖須無遺漏保留");
+      assert.strictEqual(bookB.chapters.length, 3, "手動 exactChapterCount 教材須維持 3 章");
+      assert(enqueuedCalls.some((c) => c.bookTitle === "優先教材A" && c.chIdx === 0) &&
+        enqueuedCalls.some((c) => c.bookTitle === "優先教材A" && c.chIdx === 1), "教材A切章完成後須自動排入前 2 章生成");
+
+      // 情境 3：失敗退路（API 報錯 + 惡意漏頁區間）
+      enqueuedCalls.length = 0;
+      api.setMockCallGemini(async () => { throw new Error("HTTP 503"); });
+      api.stagedUploads = [{
+        fileName: "失敗退路C", folderId: "", imageMode: "smart", contentHash: "h_e30_3",
+        pageImages: { 1: "data:image/png;base64,imgC1" },
+        chapters: makeChapters4Pages("教材C")
+      }];
+      await api.commitStagedUploads();
+      if (sandbox.__bgAiSplitPromise) await sandbox.__bgAiSplitPromise;
+      const bookC = api.state.books.find((b) => b.title === "失敗退路C");
+      assert.strictEqual(bookC.chapters.length, 3, "API 報錯時須安全退回原 3 章本地切章");
+      assert.strictEqual(api.chapterCache[bookC.id + "__0"].pageImages["1"], "data:image/png;base64,imgC1", "API 報錯退回時頁圖須完整保留");
+      assert(enqueuedCalls.some((c) => c.bookTitle === "失敗退路C" && c.chIdx === 0), "API 報錯退回後仍須正常排入前 2 章");
+
+      // 惡意漏頁區間（缺第2-3頁）
+      enqueuedCalls.length = 0;
+      api.setMockCallGemini(async () => ({
+        chapters: [
+          { title: "漏頁章1", startPage: 1, endPage: 1 },
+          { title: "漏頁章2", startPage: 4, endPage: 4 }
+        ]
+      }));
+      api.stagedUploads = [{
+        fileName: "漏頁退路D", folderId: "", imageMode: "smart", contentHash: "h_e30_4",
+        pageImages: { 4: "data:image/png;base64,imgD4" },
+        chapters: makeChapters4Pages("教材D")
+      }];
+      await api.commitStagedUploads();
+      if (sandbox.__bgAiSplitPromise) await sandbox.__bgAiSplitPromise;
+      const bookD = api.state.books.find((b) => b.title === "漏頁退路D");
+      assert.strictEqual(bookD.chapters.length, 3, "惡意漏頁區間須拒絕寫入並退回原本地切章");
+      assert.strictEqual(api.chapterCache[bookD.id + "__2"].pageImages["4"], "data:image/png;base64,imgD4", "漏頁退回後原第3章頁圖須完整保留");
+      assert(enqueuedCalls.some((c) => c.bookTitle === "漏頁退路D" && c.chIdx === 0), "漏頁退回後仍須正常排入前 2 章");
+
+      // 情境 4：無 API Key 快速路徑（不呼叫 AI，維持原本地切章並立即入隊）
+      let aiCallsNoKey = 0;
+      enqueuedCalls.length = 0;
+      sandbox.localStorage.removeItem("xstudy_gemini_api_key");
+      api.state.customApiKey = "";
+      api.setMockCallGemini(async () => { aiCallsNoKey++; return { chapters: [] }; });
+      api.stagedUploads = [{
+        fileName: "無Key教材E", folderId: "", imageMode: "smart", contentHash: "h_e30_5",
+        pageImages: {},
+        chapters: makeChapters4Pages("教材E")
+      }];
+      await api.commitStagedUploads();
+      const bookE = api.state.books.find((b) => b.title === "無Key教材E");
+      assert.strictEqual(aiCallsNoKey, 0, "無 API Key 時不得呼叫 AI 切章");
+      assert.strictEqual(bookE.chapters.length, 3, "無 API Key 時須維持原本地 3 章");
+      assert(enqueuedCalls.some((c) => c.bookTitle === "無Key教材E" && c.chIdx === 0), "無 API Key 時須立即排入前 2 章");
+
+      // 情境 5：掃描頁 refinedTitle 回寫（透過 SSE 串流驗證 ch.title、data.title 與 post.chapter）
+      const env2 = createEnv();
+      try {
+        const api2 = env2.api;
+        env2.sandbox.TextDecoder = TextDecoder;
+        api2.state.customApiKey = "test_key_scan";
+        const scanBid = "bk_scan_e30";
+        const scanBook = {
+          id: scanBid, title: "掃描講義", imageMode: "smart",
+          chapters: [{ index: 0, title: "Ch.1", startPage: 1, endPage: 1, charCount: 10, scannedPages: [1], status: "pending", postCount: 0 }]
+        };
+        api2.state.books.push(scanBook);
+        api2.state.currentBookId = scanBid;
+        api2.state.selectedChapterIdx = 0;
+        api2.chapterCache[scanBid + "__0"] = {
+          bookId: scanBid, index: 0, title: "Ch.1",
+          rawText: "=== [PAGE 1] ===\n",
+          imageMode: "smart",
+          pageImages: { 1: "data:image/png;base64,scan1" },
+          posts: []
+        };
+        env2.setMockFetch(async () => {
+          const sseJson = JSON.stringify({
+            refinedTitle: "糖解作用與丙酮酸代謝",
+            posts: [{
+              author: "代謝精析", avatar: "🧬",
+              text: "這是從純掃描圖片辨識出來的糖解作用與丙酮酸代謝核心考點整理，超過十五字。",
+              sourcePage: 1, needsImage: true,
+              quizzes: [{ q: "糖解作用發生在哪？", opts: ["細胞質", "粒線體", "核仁", "高基氏體"], ans: 0, exp: "細胞質進行糖解" }],
+              threads: []
+            }]
+          });
+          const sseLine = "data: " + JSON.stringify({ candidates: [{ content: { parts: [{ text: sseJson }] } }] }) + "\n\n";
+          let sent = false;
+          return {
+            ok: true, status: 200,
+            body: {
+              getReader() {
+                return {
+                  async read() {
+                    if (sent) return { done: true, value: undefined };
+                    sent = true;
+                    return { done: false, value: Buffer.from(sseLine, "utf8") };
+                  }
+                };
+              }
+            }
+          };
+        });
+        const okScan = await api2.generateChapterPosts(scanBook, 0, { silent: true });
+        assert.strictEqual(okScan, true, "掃描頁生文應回傳 true");
+        assert.strictEqual(scanBook.chapters[0].title, "糖解作用與丙酮酸代謝", "ch.title 須回寫為 refinedTitle");
+        assert.strictEqual(api2.chapterCache[scanBid + "__0"].title, "糖解作用與丙酮酸代謝", "data.title 須回寫為 refinedTitle");
+        assert.strictEqual(api2.chapterCache[scanBid + "__0"].posts[0].chapter, "糖解作用與丙酮酸代謝", "post.chapter 須同步更新為 refinedTitle");
+      } finally {
+        env2.cleanupTimers();
+      }
     } finally {
       env.cleanupTimers();
     }

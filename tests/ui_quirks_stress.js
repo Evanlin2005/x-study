@@ -1,73 +1,20 @@
 "use strict";
-const http = require("http");
-const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");
 const assert = require("assert");
 const { chromium } = require("playwright");
 const { createFakeGoogleDrive } = require("./fake_gdrive");
+const {
+  getAppHash,
+  loadCheckpoint,
+  saveCheckpoint,
+  startStaticServer,
+  pollUntil,
+  readIdb,
+  closeModalIfOpen,
+  deleteBookViaUI,
+} = require("./pw_helpers");
 
-const ROOT = path.resolve(__dirname, "..");
 const CHECKPOINT_FILE = path.join(__dirname, ".ui_quirks_passed.json");
-const MIME = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".png": "image/png",
-  ".svg": "image/svg+xml",
-};
-
-function getAppHash() {
-  const buf = fs.readFileSync(path.join(ROOT, "app.js"));
-  return crypto.createHash("sha256").update(buf).digest("hex").slice(0, 12);
-}
-
-function loadCheckpoint(curHash) {
-  try {
-    const raw = JSON.parse(fs.readFileSync(CHECKPOINT_FILE, "utf8"));
-    if (raw && raw.appHash === curHash) return raw;
-  } catch (e) {}
-  return { appHash: curHash, passed: {}, failed: {} };
-}
-
-function saveCheckpoint(cp) {
-  fs.writeFileSync(CHECKPOINT_FILE, JSON.stringify(cp, null, 2), "utf8");
-}
-
-function startStaticServer() {
-  return new Promise((resolve) => {
-    const srv = http.createServer((req, res) => {
-      const p = (req.url || "/").split("?")[0];
-      if (p === "/__test_empty__") {
-        res.writeHead(200, { "Content-Type": MIME[".html"] });
-        return res.end("<!doctype html><html><body></body></html>");
-      }
-      const fp = path.join(ROOT, p === "/" ? "index.html" : p.slice(1));
-      if (!fs.existsSync(fp) || fs.statSync(fp).isDirectory()) {
-        res.writeHead(404);
-        return res.end();
-      }
-      res.writeHead(200, { "Content-Type": MIME[path.extname(fp)] || "application/octet-stream" });
-      fs.createReadStream(fp).pipe(res);
-    });
-    srv.listen(0, "127.0.0.1", () => resolve({ srv, url: `http://127.0.0.1:${srv.address().port}` }));
-  });
-}
-
-async function pollUntil(fn, timeoutMs, desc) {
-  const deadline = Date.now() + timeoutMs;
-  let lastErr = null;
-  while (Date.now() < deadline) {
-    try {
-      if (await fn()) return;
-    } catch (e) {
-      lastErr = e;
-    }
-    await new Promise((r) => setTimeout(r, 80));
-  }
-  throw new Error("等待逾時: " + desc + (lastErr ? " | " + lastErr.message : ""));
-}
 
 function makeBook(id, title, chIndices, opts) {
   const now = Date.now();
@@ -184,37 +131,6 @@ async function seedDevice(page, url, cfg) {
   }, cfg);
 }
 
-async function readIdb(page) {
-  return await page.evaluate(async () => {
-    const db = await new Promise((res, rej) => {
-      const r = indexedDB.open("XStudyPersistentDB_v6", 6);
-      r.onsuccess = () => res(r.result);
-      r.onerror = () => rej(r.error);
-    });
-    const out = { books: null, folders: null, profile: null, chapters: {} };
-    await new Promise((res, rej) => {
-      const tx = db.transaction(["kv", "chapters"], "readonly");
-      const kv = tx.objectStore("kv");
-      const chs = tx.objectStore("chapters");
-      const r1 = kv.get("books_v3");
-      const r2 = kv.get("folders_v5");
-      const r3 = kv.get("profile_v3");
-      const r4 = chs.openCursor();
-      r1.onsuccess = () => { out.books = r1.result; };
-      r2.onsuccess = () => { out.folders = r2.result; };
-      r3.onsuccess = () => { out.profile = r3.result; };
-      r4.onsuccess = () => {
-        const cur = r4.result;
-        if (cur) { out.chapters[cur.key] = cur.value; cur.continue(); }
-      };
-      tx.oncomplete = res;
-      tx.onerror = () => rej(tx.error);
-    });
-    db.close();
-    return out;
-  });
-}
-
 async function createPageCtx(browser, opts) {
   const o = opts || {};
   const ctx = await browser.newContext({ viewport: o.viewport || { width: 1280, height: 800 } });
@@ -229,17 +145,6 @@ async function createPageCtx(browser, opts) {
   });
   page.on("dialog", (d) => d.accept());
   return { ctx, page, errors };
-}
-
-async function closeModalIfOpen(page, modalId) {
-  const m = page.locator("#" + modalId + ":not(.hidden)");
-  if ((await m.count()) > 0) {
-    const btn = page.locator(`#${modalId} button[data-action="close-modal"]`);
-    if ((await btn.count()) > 0) {
-      await btn.first().click();
-      await page.waitForSelector("#" + modalId + ".hidden", { state: "attached", timeout: 4000 });
-    }
-  }
 }
 
 async function openLibrary(page) {
@@ -259,21 +164,6 @@ async function openSettings(page, stab) {
   if (stab) {
     await page.locator(`#settings-sub-tabs button[data-action="switch-stab"][data-stab="${stab}"]`).click();
   }
-}
-
-async function deleteBookViaUI(page, bookId) {
-  await openLibrary(page);
-  await page.waitForSelector(`#library-list [data-action="open-book-menu"][data-book-id="${bookId}"]`, { state: "visible", timeout: 5000 });
-  await page.locator(`#library-list [data-action="open-book-menu"][data-book-id="${bookId}"]`).click();
-  await page.waitForSelector(`button[data-action="menu-delete-book"][data-book-id="${bookId}"]`, { state: "visible", timeout: 5000 });
-  await page.locator(`button[data-action="menu-delete-book"][data-book-id="${bookId}"]`).click();
-  await page.waitForSelector(`button[data-action="confirm-delete-book"][data-book-id="${bookId}"]`, { state: "visible", timeout: 5000 });
-  await page.locator(`button[data-action="confirm-delete-book"][data-book-id="${bookId}"]`).click();
-  await pollUntil(
-    async () => (await page.locator(`#library-list [data-action="open-book-menu"][data-book-id="${bookId}"]`).count()) === 0,
-    5000,
-    `移除書 ${bookId}`
-  );
 }
 
 const CASES = [
@@ -744,10 +634,10 @@ const CASES = [
 
         await page.locator('.tab-btn[data-action="switch-tab"][data-tab="chapters"]').click();
         await page.locator('[data-action="open-ch-menu"][data-ch="0"]').first().click();
-        await page.locator('button[data-action="menu-gen-ch"][data-ch="0"]').click();
+        await page.locator('button[data-action="menu-regen-density"][data-ch="0"]').click();
         // 若跳確認彈窗就點確認
         await page.waitForTimeout(250);
-        const dlgBtn = page.locator("#custom-dialog:not(.hidden) button.btn-primary, #custom-dialog:not(.hidden) button.btn-danger");
+        const dlgBtn = page.locator('#custom-dialog:not(.hidden) button[data-action="confirm-regen-density"], #custom-dialog:not(.hidden) button.btn-primary, #custom-dialog:not(.hidden) button.btn-danger');
         if ((await dlgBtn.count()) > 0) await dlgBtn.last().click();
 
         await pollUntil(() => aiStarted, 5000, "等待 Gemini 請求發出（若逾時表示未吃到測試 API Key）");
@@ -1080,7 +970,7 @@ const CASES = [
 async function main() {
   const args = process.argv.slice(2);
   const appHash = getAppHash();
-  const cp = loadCheckpoint(appHash);
+  const cp = loadCheckpoint(CHECKPOINT_FILE, appHash);
 
   if (args.includes("--list")) {
     for (const c of CASES) {
@@ -1104,7 +994,7 @@ async function main() {
   console.log(`[介面邊界測試] 本次執行 ${targets.length}/${CASES.length} 條：${targets.map((c) => c.id).join(", ") || "無"}`);
   if (targets.length === 0) return;
 
-  const { srv, url } = await startStaticServer();
+  const { server: srv, url } = await startStaticServer({ withEmptyPage: true });
   const browser = await chromium.launch({ headless: true });
   let passCount = 0;
   try {
@@ -1115,14 +1005,14 @@ async function main() {
         const ms = Date.now() - t0;
         cp.passed[c.id] = { name: c.name, at: new Date().toISOString(), ms, appHash };
         delete cp.failed[c.id];
-        saveCheckpoint(cp);
+        saveCheckpoint(CHECKPOINT_FILE, cp);
         passCount++;
         console.log(`  PASS ${c.id} (${ms}ms) ${c.name}`);
       } catch (err) {
         const msg = (err && err.message) || String(err);
         cp.failed[c.id] = { name: c.name, error: msg, at: new Date().toISOString(), appHash };
         delete cp.passed[c.id];
-        saveCheckpoint(cp);
+        saveCheckpoint(CHECKPOINT_FILE, cp);
         console.log(`  FAIL ${c.id} ${c.name}\n       -> ${msg.split("\n")[0]}`);
       }
     }

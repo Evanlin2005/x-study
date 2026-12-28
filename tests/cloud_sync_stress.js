@@ -1,84 +1,24 @@
 "use strict";
-const http = require("http");
 const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");
 const assert = require("assert");
 const { chromium } = require("playwright");
 const { createFakeGoogleDrive } = require("./fake_gdrive");
+const {
+  getAppHash,
+  loadCheckpoint,
+  saveCheckpoint,
+  startStaticServer,
+  pollUntil,
+  readIdb,
+  closeModalIfOpen,
+  deleteBookViaUI,
+} = require("./pw_helpers");
 
-const ROOT = path.resolve(__dirname, "..");
 const CHECKPOINT_FILE = path.join(__dirname, ".cloud_sync_passed.json");
 const FOLDER_NAME = "X-Study_推學教材庫";
 const TINY_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-
-const MIME = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".png": "image/png",
-  ".svg": "image/svg+xml",
-};
-
-function getAppHash() {
-  const buf = fs.readFileSync(path.join(ROOT, "app.js"));
-  return crypto.createHash("sha256").update(buf).digest("hex").slice(0, 12);
-}
-
-function loadCheckpoint() {
-  try {
-    const raw = fs.readFileSync(CHECKPOINT_FILE, "utf8");
-    const parsed = JSON.parse(raw);
-    return {
-      appHash: parsed.appHash || "",
-      passed: parsed.passed && typeof parsed.passed === "object" ? parsed.passed : {},
-      failed: parsed.failed && typeof parsed.failed === "object" ? parsed.failed : {},
-    };
-  } catch (_) {
-    return { appHash: "", passed: {}, failed: {} };
-  }
-}
-
-function saveCheckpoint(cp) {
-  fs.writeFileSync(CHECKPOINT_FILE, JSON.stringify(cp, null, 2) + "\n", "utf8");
-}
-
-function startStaticServer() {
-  return new Promise((resolve) => {
-    const server = http.createServer((req, res) => {
-      const cleanPath = (req.url || "/").split("?")[0];
-      if (cleanPath === "/__test_empty__") {
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-        res.end("<!doctype html><html><body></body></html>");
-        return;
-      }
-      const rel = cleanPath === "/" ? "index.html" : cleanPath.replace(/^\/+/, "");
-      const filePath = path.resolve(ROOT, rel);
-      if (!filePath.startsWith(ROOT) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-        res.writeHead(404);
-        res.end("Not found");
-        return;
-      }
-      const ext = path.extname(filePath).toLowerCase();
-      res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
-      fs.createReadStream(filePath).pipe(res);
-    });
-    server.listen(0, "127.0.0.1", () => {
-      resolve({ server, url: `http://127.0.0.1:${server.address().port}` });
-    });
-  });
-}
-
-async function pollUntil(fn, timeoutMs, desc) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (await fn()) return;
-    await new Promise((r) => setTimeout(r, 70));
-  }
-  throw new Error("等待逾時: " + desc);
-}
 
 function makeBook(id, title, chIndices, opts) {
   const o = opts || {};
@@ -241,38 +181,6 @@ async function seedDevice(page, url, cfg) {
   }, cfg);
 }
 
-async function readIdb(page) {
-  return page.evaluate(async () => {
-    const db = await new Promise((res, rej) => {
-      const req = indexedDB.open("XStudyPersistentDB_v6", 6);
-      req.onsuccess = () => res(req.result);
-      req.onerror = () => rej(req.error);
-    });
-    const out = await new Promise((res, rej) => {
-      const tx = db.transaction(["kv", "chapters"], "readonly");
-      const rBooks = tx.objectStore("kv").get("books_v3");
-      const rProf = tx.objectStore("kv").get("profile_v3");
-      const rKeys = tx.objectStore("chapters").getAllKeys();
-      const rVals = tx.objectStore("chapters").getAll();
-      tx.oncomplete = () => {
-        const chMap = {};
-        const keys = rKeys.result || [];
-        const vals = rVals.result || [];
-        for (let i = 0; i < keys.length; i++) chMap[String(keys[i])] = vals[i];
-        res({
-          books: Array.isArray(rBooks.result) ? rBooks.result : [],
-          profile: rProf.result || null,
-          chapterKeys: keys.map(String),
-          chapters: chMap,
-        });
-      };
-      tx.onerror = () => rej(tx.error);
-    });
-    db.close();
-    return out;
-  });
-}
-
 async function createDevice(browser, fakeDrive, opts) {
   const o = opts || {};
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -333,17 +241,6 @@ async function waitIdle(dev, quietMs, timeoutMs) {
   );
 }
 
-async function closeModalIfOpen(page, modalId) {
-  const modal = page.locator("#" + modalId + ":not(.hidden)");
-  if ((await modal.count()) > 0) {
-    const btn = page.locator('#' + modalId + ' button[data-action="close-modal"]');
-    if ((await btn.count()) > 0) {
-      await btn.first().click();
-      await page.waitForSelector("#" + modalId + ".hidden", { state: "attached", timeout: 5000 });
-    }
-  }
-}
-
 async function openCloudTab(page) {
   const dlg = page.locator("#custom-dialog:not(.hidden)");
   if ((await dlg.count()) > 0) {
@@ -357,30 +254,6 @@ async function openCloudTab(page) {
   }
   await page.locator('#settings-sub-tabs button[data-action="switch-stab"][data-stab="cloud"]').click();
   await page.waitForSelector('#stab-cloud button[data-action="drive-push"]', { state: "visible", timeout: 5000 });
-}
-
-async function deleteBookViaUI(page, bookId) {
-  const dlg = page.locator("#custom-dialog:not(.hidden)");
-  if ((await dlg.count()) > 0) {
-    await page.keyboard.press("Escape");
-    await page.waitForSelector("#custom-dialog.hidden", { state: "attached", timeout: 3000 }).catch(() => {});
-  }
-  await closeModalIfOpen(page, "settings-modal");
-  if ((await page.locator("#library-modal:not(.hidden)").count()) === 0) {
-    await page.locator('.nav-item[data-action="open-library"]').click();
-    await page.waitForSelector("#library-modal:not(.hidden)", { state: "visible", timeout: 5000 });
-  }
-  await page.waitForSelector(`#library-list [data-action="open-book-menu"][data-book-id="${bookId}"]`, { state: "visible", timeout: 5000 });
-  await page.locator(`#library-list [data-action="open-book-menu"][data-book-id="${bookId}"]`).click();
-  await page.waitForSelector(`button[data-action="menu-delete-book"][data-book-id="${bookId}"]`, { state: "visible", timeout: 5000 });
-  await page.locator(`button[data-action="menu-delete-book"][data-book-id="${bookId}"]`).click();
-  await page.waitForSelector(`button[data-action="confirm-delete-book"][data-book-id="${bookId}"]`, { state: "visible", timeout: 5000 });
-  await page.locator(`button[data-action="confirm-delete-book"][data-book-id="${bookId}"]`).click();
-  await pollUntil(
-    async () => (await page.locator(`#library-list [data-action="open-book-menu"][data-book-id="${bookId}"]`).count()) === 0,
-    5000,
-    `書櫃移除 ${bookId}`
-  );
 }
 
 function buildFlatChapters(books, prefix) {
@@ -1207,7 +1080,7 @@ async function main() {
     fs.unlinkSync(CHECKPOINT_FILE);
     console.log("已清除測試紀錄檔:", CHECKPOINT_FILE);
   }
-  const cp = loadCheckpoint();
+  const cp = loadCheckpoint(CHECKPOINT_FILE);
   const appHash = getAppHash();
 
   if (args.includes("--list")) {
@@ -1243,7 +1116,7 @@ async function main() {
   }
 
   console.log(`[雲端同步測試] 本次執行 ${targets.length}/${CASES.length} 條：${targets.map((c) => c.id).join(", ")}`);
-  const { server, url } = await startStaticServer();
+  const { server, url } = await startStaticServer({ withEmptyPage: true });
   const browser = await chromium.launch({ headless: true });
   let runPassed = 0;
   let runFailed = 0;
@@ -1257,7 +1130,7 @@ async function main() {
         cp.passed[c.id] = { name: c.name, at: new Date().toISOString(), ms, appHash };
         delete cp.failed[c.id];
         cp.appHash = appHash;
-        saveCheckpoint(cp);
+        saveCheckpoint(CHECKPOINT_FILE, cp);
         runPassed += 1;
         console.log(`  PASS ${c.id} (${ms}ms) ${c.name}`);
       } catch (err) {
@@ -1265,7 +1138,7 @@ async function main() {
         cp.failed[c.id] = { name: c.name, error: msg, at: new Date().toISOString(), appHash };
         delete cp.passed[c.id];
         cp.appHash = appHash;
-        saveCheckpoint(cp);
+        saveCheckpoint(CHECKPOINT_FILE, cp);
         runFailed += 1;
         console.log(`  FAIL ${c.id} ${c.name}\n       -> ${msg}`);
       }
