@@ -685,4 +685,203 @@ module.exports = async function run_gen_queue(h) {
       env.cleanupTimers();
     }
   });
+
+  await runTest("E36. 預設靜音下覆蓋率體檢防連點、入統一佇列、強制 Toast 與可中止", async () => {
+    const env = createEnv();
+    try {
+      const { api, sandbox, getEl } = env;
+      sandbox.localStorage.setItem("xstudy_mute_toasts", "1");
+      api.state.customApiKey = "AIzaTestCovKey";
+      const bid = "bk_cov_e36";
+      const book = {
+        id: bid, title: "覆蓋體檢測試書",
+        chapters: [{ index: 0, title: "第一章 酵素", status: "ready", postCount: 1 }],
+      };
+      api.state.books = [book];
+      api.state.currentBookId = bid;
+      api.state.selectedChapterIdx = 0;
+      api.chapterCache[bid + "__0"] = {
+        bookId: bid, index: 0, title: "第一章 酵素",
+        rawText: "=== [PAGE 1] ===\n酵素動力學與抑制劑重點原文。",
+        posts: [{ id: "p_cov_1", text: "酵素降低活化能", sourcePage: 1, threads: [] }],
+        pageImages: {},
+      };
+
+      let geminiCalls = 0;
+      let releaseGemini;
+      api.setMockCallGemini(async () => {
+        geminiCalls++;
+        return new Promise((resolve) => {
+          releaseGemini = () => resolve({
+            coveragePercent: 80,
+            summary: "測試完成",
+            missingDetails: [{ page: "P.1", topic: "抑制劑", detail: "競爭型與非競爭型差異" }],
+          });
+        });
+      });
+
+      const btn = { disabled: false, textContent: "覆蓋率體檢", style: { opacity: "" } };
+      const p1 = api.auditChapterCoverage(bid, 0, btn);
+      await new Promise((r) => setTimeout(r, 20));
+      const p2 = api.auditChapterCoverage(bid, 0, btn);
+      assert.strictEqual(geminiCalls, 1, "連續觸發 2 次覆蓋率體檢時 Gemini 僅可呼叫 1 次");
+      assert(sandbox.__activeCoverageAuditTask && sandbox.__activeCoverageAuditTask.mode === "audit", "執行中須建立 __activeCoverageAuditTask");
+      const badgeVal = parseInt(getEl("stab-queue-badge").textContent, 10) || 0;
+      assert(badgeVal >= 1, "#stab-queue-badge 應 >= 1，實際=" + badgeVal);
+      const toastWrap = getEl("toast-wrap");
+      assert(toastWrap && toastWrap.children && toastWrap.children.length > 0 && toastWrap.children[0].textContent.trim().length > 0, "預設靜音下仍須強制顯示可見 Toast");
+
+      // 中止任務驗證
+      api.handleAction("abort-coverage-audit", { dataset: {} });
+      assert.strictEqual(sandbox.__activeCoverageAuditTask, null, "中止後 __activeCoverageAuditTask 須清零");
+      assert.strictEqual(getEl("stab-queue-badge").textContent, "0", "中止後佇列徽章須歸零");
+      if (releaseGemini) releaseGemini();
+      await Promise.allSettled([p1, p2]);
+      assert.strictEqual(btn.disabled, false, "中止後按鈕須解鎖還原");
+    } finally {
+      env.cleanupTimers();
+    }
+  });
+
+  await runTest("E37. 覆蓋率明細一鍵補生成貼文：includeOmitted 控制、純附加不蓋舊、防連點與可中止", async () => {
+    const env = createEnv();
+    try {
+      const { api, sandbox } = env;
+      sandbox.localStorage.setItem("xstudy_mute_toasts", "1");
+      api.state.customApiKey = "AIzaTestSupKey";
+      const bid = "bk_sup_e37";
+      const book = {
+        id: bid, title: "補生成測試書",
+        chapters: [{ index: 0, title: "第一章 細胞", status: "ready", postCount: 1 }],
+      };
+      api.state.books = [book];
+      api.state.currentBookId = bid;
+      api.state.selectedChapterIdx = 0;
+      api.chapterCache[bid + "__0"] = {
+        bookId: bid, index: 0, title: "第一章 細胞",
+        rawText: "=== [PAGE 1] ===\n粒線體負責 ATP 合成，另有內膜皺摺嵴構造與檸檬酸循環酵素。",
+        posts: [{ id: "orig_p1", text: "原有貼文內容不可被改動", sourcePage: 1, threads: [] }],
+        omittedNotes: ["OMIT_SECRET_ITEM_99"],
+        coverageAudit: {
+          percent: 70,
+          summary: "尚有遺漏",
+          missingDetails: [{ page: "P.1", topic: "嵴構造", detail: "增加內膜表面積" }],
+          checkedAt: Date.now(),
+        },
+        pageImages: {},
+      };
+      api.state.likes = { orig_p1: true };
+
+      // 1) includeOmitted: false -> Prompt 不應含 omittedNotes
+      let capturedPrompt = "";
+      let geminiCalls = 0;
+      api.setMockCallGemini(async (prompt) => {
+        geminiCalls++;
+        capturedPrompt = String(prompt || "");
+        return {
+          posts: [
+            { author: "補課學長", avatar: "🧬", text: "補生成貼文一：粒線體嵴構造可大幅增加內膜表面積。", sourcePage: 1, quizzes: [{ q: "嵴的作用？", opts: ["增加表面積", "儲存DNA", "分解脂質", "合成纖維"], ans: 0, exp: "增加表面積" }] },
+          ],
+        };
+      });
+      await api.generateCoverageSupplementPosts(bid, 0, { includeOmitted: false }, null);
+      assert.strictEqual(geminiCalls, 1);
+      assert(!capturedPrompt.includes("OMIT_SECRET_ITEM_99"), "includeOmitted=false 時 Prompt 不得帶入主動略過項目");
+      const cacheAfter1 = api.chapterCache[bid + "__0"];
+      assert.strictEqual(cacheAfter1.posts.length, 2, "應純附加 1 則貼文共 2 則");
+      assert.strictEqual(cacheAfter1.posts[0].id, "orig_p1", "原貼文必須完整保留於 index 0");
+      assert.strictEqual(cacheAfter1.posts[0].text, "原有貼文內容不可被改動", "原貼文內容不可被覆蓋");
+      assert.strictEqual(api.state.likes.orig_p1, true, "既有按讚紀錄不可遺失");
+      assert.strictEqual(cacheAfter1.posts[1].isCoverageSupplement, true, "新貼文須標記 isCoverageSupplement");
+      assert.strictEqual(book.chapters[0].postCount, 2, "ch.postCount 須同步累加為 2");
+      assert(cacheAfter1.coverageAudit.supplementedAt > 0 && cacheAfter1.coverageAudit.supplementedCount === 1, "須記錄 supplementedAt 與 supplementedCount");
+
+      // 2) includeOmitted: true + 連點防重入 + 中止
+      let calls2 = 0;
+      let release2;
+      api.setMockCallGemini(async (prompt) => {
+        calls2++;
+        capturedPrompt = String(prompt || "");
+        return new Promise((res) => { release2 = () => res({ posts: [] }); });
+      });
+      const btn = { disabled: false, textContent: "補生成", style: { opacity: "" } };
+      const pa = api.generateCoverageSupplementPosts(bid, 0, { includeOmitted: true }, btn);
+      await new Promise((r) => setTimeout(r, 20));
+      const pb = api.generateCoverageSupplementPosts(bid, 0, { includeOmitted: true }, btn);
+      assert.strictEqual(calls2, 1, "補生成連點只可呼叫 1 次 Gemini");
+      assert(capturedPrompt.includes("OMIT_SECRET_ITEM_99"), "includeOmitted=true 時 Prompt 須包含主動略過項目");
+      assert(sandbox.__activeCoverageAuditTask && sandbox.__activeCoverageAuditTask.mode === "supplement", "補生成執行中須標記 mode=supplement");
+      api.abortActiveCoverageAudit();
+      assert.strictEqual(sandbox.__activeCoverageAuditTask, null, "abortActiveCoverageAudit 須清零補生成任務");
+      if (release2) release2();
+      await Promise.allSettled([pa, pb]);
+      assert.strictEqual(btn.disabled, false, "中止後按鈕須恢復可點擊");
+    } finally {
+      env.cleanupTimers();
+    }
+  });
+
+  await runTest("E38. 切章頁依歷史習慣 AI 推薦章數：彙整書櫃與歷史紀錄、安全夾限、命中快取不重打 API", async () => {
+    const env = createEnv();
+    try {
+      const { api, sandbox } = env;
+      const pdfMod = sandbox.XStudy.pdfSplit;
+      assert(pdfMod && typeof pdfMod.collectSplitHabitSummary === "function", "XStudy.pdfSplit 須匯出 collectSplitHabitSummary");
+
+      const mockBooks = [
+        { id: "b1", title: "生化一", updatedAt: 1000, chapters: [{ startPage: 1, endPage: 10, charCount: 4000 }, { startPage: 11, endPage: 20, charCount: 4000 }] },
+        { id: "b2", title: "解剖二", updatedAt: 2000, chapters: [{ startPage: 1, endPage: 6, charCount: 3000 }, { startPage: 7, endPage: 12, charCount: 3000 }, { startPage: 13, endPage: 18, charCount: 3000 }] },
+      ];
+      const savedHist = [
+        { ts: 3000, source: "upload", totalPages: 24, totalChars: 12000, targetChapters: 4, avgPagesPerCh: 6, avgCharsPerCh: 3000, bookTitle: "生理三" },
+        { ts: 1000, source: "upload", totalPages: 20, totalChars: 8000, targetChapters: 2, avgPagesPerCh: 10, avgCharsPerCh: 4000, bookTitle: "生化一" }, // 與 b1 去重
+      ];
+      const summary = pdfMod.collectSplitHabitSummary(mockBooks, savedHist);
+      assert.strictEqual(summary.sampleCount, 3, "去重後應為 3 筆樣本，實際=" + summary.sampleCount);
+      assert.strictEqual(summary.medianPagesPerCh, 6, "中位每章頁數應為 6，實際=" + summary.medianPagesPerCh);
+
+      api.state.customApiKey = "AIzaTestSplitRecKey";
+      api.state.books = mockBooks;
+      let calls = 0;
+      api.setMockCallGemini(async () => {
+        calls++;
+        return { recommendedChapters: 99, alternativeChapters: 0, reason: "測試越界夾限", confidence: "high" };
+      });
+      const rec1 = await api.recommendSplitCountWithAI({
+        cacheKey: "resplit_test_e38",
+        bookTitle: "測試書",
+        totalPages: 10,
+        totalChars: 5000,
+        maxTargetY: 12,
+        digest: "摘要內容",
+      }, null);
+      assert.strictEqual(calls, 1, "首次呼叫須打 1 次 Gemini");
+      assert.strictEqual(rec1.recommendedChapters, 12, "超過上限 99 須安全夾限為 12");
+      assert.strictEqual(rec1.alternativeChapters, 1, "低於下限 0 須安全夾限為 1");
+
+      const rec2 = await api.recommendSplitCountWithAI({
+        cacheKey: "resplit_test_e38",
+        bookTitle: "測試書",
+        totalPages: 10,
+        totalChars: 5000,
+        maxTargetY: 12,
+        digest: "摘要內容",
+      }, null);
+      assert.strictEqual(calls, 1, "二次呼叫命中快取不得重打 Gemini");
+      assert.strictEqual(rec2.recommendedChapters, 12);
+
+      await api.recommendSplitCountWithAI({
+        cacheKey: "resplit_test_e38",
+        bookTitle: "測試書",
+        totalPages: 10,
+        totalChars: 5000,
+        maxTargetY: 12,
+        digest: "摘要內容",
+        forceRefresh: true,
+      }, null);
+      assert.strictEqual(calls, 2, "帶 forceRefresh=true 時才應重打 Gemini");
+    } finally {
+      env.cleanupTimers();
+    }
+  });
 };

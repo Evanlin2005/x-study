@@ -1,4 +1,4 @@
-// sw-v159
+// sw-v160
 var PRECACHE_ASSETS = [
   "./",
   "./index.html",
@@ -20,7 +20,7 @@ var PRECACHE_ASSETS = [
 
 self.addEventListener("install", function (event) {
   event.waitUntil(
-    caches.open("xstudy-v159").then(function (cache) {
+    caches.open("xstudy-v160").then(function (cache) {
       return cache.addAll(PRECACHE_ASSETS);
     }).catch(function () {})
   );

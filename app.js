@@ -336,8 +336,16 @@
     ta.remove();
   }
 
-  function showToast(msg, onClick) {
-    return window.XStudy.uiKit.showToast(msg, onClick);
+  function getEffectiveApiKey() {
+    try {
+      return ((typeof state !== "undefined" && state && state.customApiKey) || localStorage.getItem("xstudy_gemini_api_key") || "").trim();
+    } catch (e) {
+      return ((typeof state !== "undefined" && state && state.customApiKey) || "").trim();
+    }
+  }
+
+  function showToast(msg, onClickOrOpts, extraOpts) {
+    return window.XStudy.uiKit.showToast(msg, onClickOrOpts, extraOpts);
   }
 
   // =========================================================================
@@ -2698,16 +2706,32 @@
     if (DriveSync.cfg.connected && isGDriveLoggedIn()) {
       try {
         const dr = await DriveSync.call("load_book", { bookId: bookId });
-        if (dr.data && dr.data.chaptersData && dr.data.chaptersData[chIdx]) {
-          const cData = dr.data.chaptersData[chIdx];
-          cData.posts = sanitizePosts(cData.posts || []);
-          cData.pageImages = cData.pageImages || {};
-          chapterCache[k] = cData;
-          await PersistentDB.setChapter(k, cData);
-          if (Object.keys(cData.pageImages).length === 0) {
-            await recoverBookImagesFromCloud(bookId, true);
+        if (dr.data && dr.data.chaptersData && typeof dr.data.chaptersData === "object") {
+          const allChKeys = Object.keys(dr.data.chaptersData);
+          for (let ci = 0; ci < allChKeys.length; ci++) {
+            const otherIdx = allChKeys[ci];
+            const otherK = chKey(bookId, otherIdx);
+            const rawCh = dr.data.chaptersData[otherIdx];
+            if (!rawCh) continue;
+            if (chapterCache[otherK]) continue;
+            const existLocal = await PersistentDB.getChapter(otherK);
+            if (existLocal) {
+              existLocal.posts = sanitizePosts(existLocal.posts || []);
+              existLocal.pageImages = existLocal.pageImages || {};
+              chapterCache[otherK] = existLocal;
+              continue;
+            }
+            rawCh.posts = sanitizePosts(rawCh.posts || []);
+            rawCh.pageImages = rawCh.pageImages || {};
+            chapterCache[otherK] = rawCh;
+            await PersistentDB.setChapter(otherK, rawCh);
           }
-          return chapterCache[k];
+          if (chapterCache[k]) {
+            if (Object.keys(chapterCache[k].pageImages || {}).length === 0) {
+              await recoverBookImagesFromCloud(bookId, true);
+            }
+            return chapterCache[k];
+          }
         }
       } catch (e) {}
     }
@@ -2931,11 +2955,16 @@
       selectedChapterIdx: state.selectedChapterIdx,
       readingState: loadReadingState() || null,
       etaStats: (function () { try { return JSON.parse(localStorage.getItem("xstudy_eta_stats_v1") || "{}"); } catch (e) { return {}; } })(),
-      customApiKey: (
-        state.customApiKey ||
-        localStorage.getItem("xstudy_gemini_api_key") ||
-        ""
-      ).trim(),
+      splitHabits: (function () {
+        try {
+          const pdfMod = globalThis.XStudy && globalThis.XStudy.pdfSplit;
+          if (pdfMod && typeof pdfMod.loadSplitHabits === "function") return pdfMod.loadSplitHabits();
+          const raw = localStorage.getItem("xstudy_split_habits_v1");
+          const arr = raw ? JSON.parse(raw) : [];
+          return Array.isArray(arr) ? arr : [];
+        } catch (e) { return []; }
+      })(),
+      customApiKey: getEffectiveApiKey(),
       customModel:
         state.customModel ||
         localStorage.getItem("xstudy_gemini_model") ||
@@ -3231,6 +3260,15 @@
             }
           });
           localStorage.setItem("xstudy_eta_stats_v1", JSON.stringify(localStats));
+        } catch (e) {}
+      }
+      if (Array.isArray(indexData.splitHabits) && indexData.splitHabits.length > 0) {
+        try {
+          const pdfMod = globalThis.XStudy && globalThis.XStudy.pdfSplit;
+          if (pdfMod && typeof pdfMod.mergeSplitHabits === "function" && typeof pdfMod.saveSplitHabits === "function") {
+            const mergedHabits = pdfMod.mergeSplitHabits(pdfMod.loadSplitHabits(), indexData.splitHabits, 40);
+            pdfMod.saveSplitHabits(mergedHabits);
+          }
         } catch (e) {}
       }
       if (indexData.behaviorSignals && typeof indexData.behaviorSignals === "object") {
@@ -3658,7 +3696,7 @@
   function getGeminiClientDeps() {
     return {
       getApiKey: function () {
-        return state.customApiKey || localStorage.getItem("xstudy_gemini_api_key") || "";
+        return getEffectiveApiKey();
       },
       getModel: function () {
         return state.customModel || localStorage.getItem("xstudy_gemini_model") || "gemini-3.8-flash";
@@ -4152,6 +4190,9 @@
       getActiveGenTask: function () { return activeGenTask; },
       getAiSplittingBookIds: function () { return aiSplittingBookIds; },
       getResplittingBookIds: function () { return resplittingBookIds; },
+      getActiveCoverageAuditTask: function () { return window.__activeCoverageAuditTask || null; },
+      getSplitRecCache: function () { return window.__splitRecCache || {}; },
+      recommendSplitCountWithAI: recommendSplitCountWithAI,
       getDensityPresets: function () { return GEN_DENSITY_PRESETS; },
       getChapterIdx: getChapterIdx,
       findChapterByIdx: findChapterByIdx,
@@ -4170,6 +4211,68 @@
         aiChLastKey = key;
       },
     };
+  }
+
+  async function recommendSplitCountWithAI(opts, btn) {
+    opts = opts || {};
+    const cacheKey = String(opts.cacheKey || "default");
+    if (!window.__splitRecCache || typeof window.__splitRecCache !== "object") {
+      window.__splitRecCache = {};
+    }
+    if (!opts.forceRefresh && window.__splitRecCache[cacheKey]) {
+      return window.__splitRecCache[cacheKey];
+    }
+    const maxTargetY = Math.max(1, parseInt(opts.maxTargetY, 10) || 30);
+    return runWithBusyButton(
+      "split-rec-" + cacheKey,
+      {
+        btn: btn,
+        busyLabel: "分析習慣中...",
+        startToast: "正在結合歷史習慣與本書結構估算最適章數...",
+        busyToast: "推薦章數分析中，請稍候...",
+      },
+      async function () {
+        if (!getEffectiveApiKey()) {
+          showToast("請先至設定填入 Gemini API Key 再使用 AI 推薦章數", { force: true });
+          return null;
+        }
+        const pdfMod = (typeof XS_PDF_SPLIT !== "undefined" && XS_PDF_SPLIT) || (globalThis.XStudy && globalThis.XStudy.pdfSplit) || null;
+        const habitSummary = pdfMod && typeof pdfMod.collectSplitHabitSummary === "function"
+          ? pdfMod.collectSplitHabitSummary(state.books || [])
+          : { sampleCount: 0, medianPagesPerCh: 0, avgPagesPerCh: 0, medianCharsPerCh: 0, avgCharsPerCh: 0, recentSamples: [] };
+        const schema = XS_PROMPTS.buildSplitRecommendSchema();
+        const prompt = XS_PROMPTS.buildSplitRecommendPrompt({
+          habitSummary: habitSummary,
+          bookTitle: opts.bookTitle || "未命名教材",
+          totalPages: opts.totalPages || 1,
+          totalChars: opts.totalChars || 0,
+          maxTargetY: maxTargetY,
+          digest: String(opts.digest || "").slice(0, 12000),
+        });
+        try {
+          const res = await callGeminiJSON(prompt, schema, null, { noInternalRetry: true });
+          const rawRec = parseInt(res && res.recommendedChapters, 10);
+          const rawAlt = parseInt(res && res.alternativeChapters, 10);
+          const recCount = Math.max(1, Math.min(maxTargetY, isNaN(rawRec) ? 1 : rawRec));
+          const altCount = Math.max(1, Math.min(maxTargetY, isNaN(rawAlt) ? recCount : rawAlt));
+          const out = {
+            recommendedChapters: recCount,
+            alternativeChapters: altCount,
+            reason: String((res && res.reason) || "").trim() || "已依教材頁數與結構估算。",
+            confidence: ["high", "medium", "low"].includes(res && res.confidence) ? res.confidence : (habitSummary.sampleCount < 3 ? "low" : "medium"),
+            sampleCount: habitSummary.sampleCount,
+            ts: Date.now(),
+          };
+          window.__splitRecCache[cacheKey] = out;
+          showToast("已估算最適切章數：推薦 " + recCount + " 章（備選 " + altCount + " 章）", { force: true });
+          return out;
+        } catch (err) {
+          const info = classifyGenError(err, err && err.status);
+          showToast("AI 推薦章數失敗：" + info.label, { force: true });
+          return null;
+        }
+      }
+    );
   }
 
   function renderChaptersTab() {
@@ -4197,7 +4300,7 @@
     } catch (e) {}
 
     if (triggerGen) {
-      if (!state.customApiKey || !state.customApiKey.trim()) return;
+      if (!getEffectiveApiKey()) return;
       if (Date.now() - lastGenStoppedAt < 15000) return;
       if (_prefetchedChKeys.has(nextKey)) return;
       const isActive = activeGenTask && String(activeGenTask.bookId) === String(book.id) && Number(activeGenTask.chapterIdx) === nextIdx;
@@ -5266,6 +5369,17 @@
       if (item.exactChapterCount && item.exactChapterCount > 0) {
         newBook._exactChapterCount = Number(item.exactChapterCount);
       }
+      if (globalThis.XStudy && globalThis.XStudy.pdfSplit && typeof globalThis.XStudy.pdfSplit.recordSplitHabit === "function") {
+        const stTotalPages = (Array.isArray(item.pages) && item.pages.length) || item.chapters.reduce(function (s, c) { return Math.max(s, (c && c.endPage) || 1); }, 1);
+        const stTotalChars = item.chapters.reduce(function (s, c) { return s + ((c && (c.charCount || (c.rawText ? c.rawText.length : 0))) || 0); }, 0);
+        globalThis.XStudy.pdfSplit.recordSplitHabit({
+          source: "upload",
+          totalPages: stTotalPages,
+          totalChars: stTotalChars,
+          targetChapters: item.chapters.length,
+          bookTitle: item.fileName || newBook.title,
+        });
+      }
 
       let overwrittenOldBook = null;
       const dupIdx = item.contentHash ? state.books.findIndex(function (b) {
@@ -5407,7 +5521,7 @@
       }
     });
     const orderedBooks = priorityBooks.concat(regularBooks);
-    const hasApiKey = !!(state.customApiKey && state.customApiKey.trim());
+    const hasApiKey = !!getEffectiveApiKey();
     const bgAiTasks = [];
 
     for (let i = 0; i < orderedBooks.length; i++) {
@@ -6474,7 +6588,7 @@
     }
 
     // ③【Gemini API Key（零 Token 驗證）】
-    const apiKey = (state && state.customApiKey) || localStorage.getItem("xstudy_gemini_api_key") || "";
+    const apiKey = getEffectiveApiKey();
     if (!apiKey.trim()) {
       addResult("③ Gemini API Key 驗證", false, "尚未設定 API Key");
     } else {
@@ -7032,7 +7146,8 @@
     const qBar = document.getElementById("queue-bar");
     const qStatus = document.getElementById("queue-status-text");
     const resplitActive = window.__activeResplitTask || null;
-    const totalInQueue = genQueue.length + (activeGenTask ? 1 : 0) + (resplitActive ? 1 : 0) + aiSplittingBookIds.size;
+    const covAuditActive = window.__activeCoverageAuditTask || null;
+    const totalInQueue = genQueue.length + (activeGenTask ? 1 : 0) + (resplitActive ? 1 : 0) + (covAuditActive ? 1 : 0) + aiSplittingBookIds.size;
     const qTabBadge = document.getElementById("stab-queue-badge");
     if (qTabBadge) {
       qTabBadge.textContent = String(totalInQueue);
@@ -7042,7 +7157,10 @@
       if (totalInQueue > 0) {
         if (!isQueueBarCollapsed) qBar.classList.remove("hidden");
         if (qStatus && (!qStatus.textContent || !qStatus.textContent.includes("秒後第"))) {
-          if (resplitActive) {
+          if (covAuditActive) {
+            const cSec = Math.max(0, Math.floor((Date.now() - covAuditActive.startedAt) / 1000));
+            qStatus.textContent = (covAuditActive.label || "覆蓋率體檢中") + "：" + covAuditActive.bookTitle + " - " + covAuditActive.chTitle + " · " + covAuditActive.stage + "（" + cSec + "s）";
+          } else if (resplitActive) {
             const sec = Math.max(0, Math.floor((Date.now() - resplitActive.startedAt) / 1000));
             qStatus.textContent = "重切分中：" + resplitActive.bookTitle + " · " + resplitActive.stage + "（" + sec + "s）";
           } else if (activeGenTask) {
@@ -7105,7 +7223,7 @@
 
       const k = chKey(b.id, actualChIdx);
       const cache = chapterCache[k];
-      const _hasKey = !!(state.customApiKey && state.customApiKey.trim());
+      const _hasKey = !!getEffectiveApiKey();
       const _onlyRawCache = !!(_hasKey && cache && Array.isArray(cache.posts) && cache.posts.length > 0 && cache.posts.every(function (p) { return p && p.handle === "@textbook"; }));
       const cacheHasPosts = !!(cache && Array.isArray(cache.posts) && cache.posts.length > 0 && !_onlyRawCache);
       const metaHasPosts = !cache && Number(ch.postCount || 0) > 0;
@@ -7156,77 +7274,126 @@
     }
   }
 
+  function abortActiveCoverageAudit() {
+    const task = window.__activeCoverageAuditTask;
+    if (!task) return;
+    try { if (task.abortCtrl) task.abortCtrl.abort(); } catch (_) {}
+    const label = task.mode === "supplement" ? "遺漏補生成" : "覆蓋率體檢";
+    window.__activeCoverageAuditTask = null;
+    if (window.__coverageAuditTimerId) { clearInterval(window.__coverageAuditTimerId); window.__coverageAuditTimerId = null; }
+    refreshGenerationUI();
+    if (state.activeTab === "chapters") renderChaptersTab();
+    showToast("已中止" + label + "任務", { force: true });
+  }
+
   async function auditChapterCoverage(bookId, chIdx, btn) {
     const numIdx = Number(chIdx);
     const book = (state.books || []).find(function (b) { return String(b.id) === String(bookId); });
     if (!book || isNaN(numIdx)) return null;
     const ch = findChapterByIdx(book, numIdx);
     if (!ch) return null;
+    if (window.__activeCoverageAuditTask) {
+      showToast((window.__activeCoverageAuditTask.label || "覆蓋率體檢中") + "進行中，請先等待完成或中止後再操作", { force: true });
+      return null;
+    }
     return runWithBusyButton(
       "audit-cov-" + book.id + "-" + numIdx,
       {
         btn: btn,
         busyLabel: "體檢中...",
-        busyToast: "正在附圖核對本章覆蓋率，請稍候...",
+        startToast: "已開始覆蓋率體檢，可在佇列檢視進度",
+        busyToast: "本章覆蓋率體檢進行中，請稍候...",
       },
       async function () {
-        const apiKey = (state.customApiKey || localStorage.getItem("xstudy_gemini_api_key") || "").trim();
+        const apiKey = getEffectiveApiKey();
         if (!apiKey) {
-          showToast("請先至設定填入 Gemini API Key 再進行覆蓋率體檢");
+          showToast("請先至設定填入 Gemini API Key 再進行覆蓋率體檢", { force: true });
           return null;
         }
-        await ensureChapter(book.id, numIdx);
-        const k = chKey(book.id, numIdx);
-        const data = chapterCache[k];
-        if (!data || !Array.isArray(data.posts) || data.posts.length === 0) {
-          showToast("本章尚未生成貼文，無法進行覆蓋率體檢");
-          return null;
-        }
-        const rawText = stripTocLines(
-          String(data.rawText || "").replace(/^=== \[PAGE (\d+)\] ===/gm, "\n[第$1頁]\n")
-        );
-        const postsDigest = data.posts.map(function (p, pi) {
-          const ths = Array.isArray(p.threads) && p.threads.length
-            ? "\n  [延伸留言]: " + p.threads.map(function (t) { return String(t.text || ""); }).join(" / ")
-            : "";
-          return "【貼文 " + (pi + 1) + "（P." + (p.sourcePage || "?") + "）】\n" + String(p.text || "") + ths;
-        }).join("\n\n");
-
-        const imgPick = selectChapterImagePages(ch, data, rawText);
-        const candidatePages = imgPick.selected || [];
-        const scannedSet = new Set(Array.isArray(ch.scannedPages) ? ch.scannedPages.map(Number) : []);
-        const imageParts = [];
-        if (candidatePages.length > 0 && data.pageImages) {
-          const cnt = candidatePages.length;
-          const baseMaxW = cnt <= 8 ? 1600 : (cnt <= 16 ? 1500 : 1440);
-          const compressed = await Promise.all(candidatePages.map(async function (p) {
-            const srcUrl = data.pageImages[p] || data.pageImages[String(p)];
-            if (!srcUrl) return null;
-            const isSc = scannedSet.has(p);
-            let compUrl = srcUrl;
-            try {
-              if (typeof compressImageForAI === "function" && typeof Image !== "undefined") {
-                const c = await compressImageForAI(srcUrl, isSc ? Math.max(baseMaxW, 1600) : baseMaxW, isSc ? 0.88 : 0.85);
-                if (c) compUrl = c;
-              }
-            } catch (e) {}
-            return compUrl ? { label: "【教材原文 P." + p + " 頁面圖片】", dataUrl: compUrl } : null;
-          }));
-          compressed.forEach(function (it) { if (it) imageParts.push(it); });
-        }
-
-        const auditSchema = XS_PROMPTS.buildAuditCoverageSchema();
         const title = ch.title || ("第 " + (numIdx + 1) + " 章");
-        const auditPrompt = XS_PROMPTS.buildAuditCoveragePrompt({
-          title: title,
-          genDensityLabel: ch.genDensity || data.genDensity || "未記錄",
-          candidatePages: candidatePages,
-          rawText: rawText,
-          postsDigest: postsDigest,
-        });
-
+        const auditAbortCtrl = new AbortController();
+        const isAborted = function () {
+          return !!(auditAbortCtrl.signal.aborted || !window.__activeCoverageAuditTask || window.__activeCoverageAuditTask.abortCtrl !== auditAbortCtrl);
+        };
+        const setStage = function (stageText) {
+          if (window.__activeCoverageAuditTask && window.__activeCoverageAuditTask.abortCtrl === auditAbortCtrl) {
+            window.__activeCoverageAuditTask.stage = stageText;
+            refreshGenerationUI();
+          }
+        };
+        window.__activeCoverageAuditTask = {
+          mode: "audit",
+          label: "覆蓋率體檢中",
+          bookId: String(book.id),
+          chIdx: numIdx,
+          bookTitle: book.title || book.id,
+          chTitle: title,
+          stage: "整理原文與頁圖",
+          startedAt: Date.now(),
+          abortCtrl: auditAbortCtrl,
+        };
+        if (window.__coverageAuditTimerId) clearInterval(window.__coverageAuditTimerId);
+        window.__coverageAuditTimerId = setInterval(function () {
+          if (window.__activeCoverageAuditTask) refreshGenerationUI();
+        }, 1000);
+        isQueueBarCollapsed = false;
+        refreshGenerationUI();
         try {
-          const res = await callGeminiJSON(auditPrompt, auditSchema, imageParts, { noInternalRetry: false });
+          await ensureChapter(book.id, numIdx);
+          if (isAborted()) return null;
+          const k = chKey(book.id, numIdx);
+          const data = chapterCache[k];
+          if (!data || !Array.isArray(data.posts) || data.posts.length === 0) {
+            showToast("本章尚未生成貼文，無法進行覆蓋率體檢", { force: true });
+            return null;
+          }
+          const rawText = stripTocLines(
+            String(data.rawText || "").replace(/^=== \[PAGE (\d+)\] ===/gm, "\n[第$1頁]\n")
+          );
+          const postsDigest = data.posts.map(function (p, pi) {
+            const ths = Array.isArray(p.threads) && p.threads.length
+              ? "\n  [延伸留言]: " + p.threads.map(function (t) { return String(t.text || ""); }).join(" / ")
+              : "";
+            return "【貼文 " + (pi + 1) + "（P." + (p.sourcePage || "?") + "）】\n" + String(p.text || "") + ths;
+          }).join("\n\n");
+
+          const imgPick = selectChapterImagePages(ch, data, rawText);
+          const candidatePages = imgPick.selected || [];
+          const scannedSet = new Set(Array.isArray(ch.scannedPages) ? ch.scannedPages.map(Number) : []);
+          const imageParts = [];
+          if (candidatePages.length > 0 && data.pageImages) {
+            const cnt = candidatePages.length;
+            const baseMaxW = cnt <= 8 ? 1600 : (cnt <= 16 ? 1500 : 1440);
+            const compressed = await Promise.all(candidatePages.map(async function (p) {
+              const srcUrl = data.pageImages[p] || data.pageImages[String(p)];
+              if (!srcUrl) return null;
+              const isSc = scannedSet.has(p);
+              let compUrl = srcUrl;
+              try {
+                if (typeof compressImageForAI === "function" && typeof Image !== "undefined") {
+                  const c = await compressImageForAI(srcUrl, isSc ? Math.max(baseMaxW, 1600) : baseMaxW, isSc ? 0.88 : 0.85);
+                  if (c) compUrl = c;
+                }
+              } catch (e) {}
+              return compUrl ? { label: "【教材原文 P." + p + " 頁面圖片】", dataUrl: compUrl } : null;
+            }));
+            compressed.forEach(function (it) { if (it) imageParts.push(it); });
+          }
+          if (isAborted()) return null;
+
+          const auditSchema = XS_PROMPTS.buildAuditCoverageSchema();
+          const auditPrompt = XS_PROMPTS.buildAuditCoveragePrompt({
+            title: title,
+            genDensityLabel: ch.genDensity || data.genDensity || "未記錄",
+            candidatePages: candidatePages,
+            rawText: rawText,
+            postsDigest: postsDigest,
+          });
+
+          setStage("AI 附圖核對中");
+          const res = await callGeminiJSON(auditPrompt, auditSchema, imageParts, { signal: auditAbortCtrl.signal, noInternalRetry: false });
+          if (isAborted()) return null;
+          setStage("寫入體檢結果");
           const pctRaw = parseInt(res && res.coveragePercent, 10);
           const percent = isNaN(pctRaw) ? 0 : Math.max(0, Math.min(100, pctRaw));
           const missingDetails = Array.isArray(res && res.missingDetails)
@@ -7254,12 +7421,222 @@
           await persistChapterAndBook(book, numIdx);
           if (state.activeTab === "chapters") renderChaptersTab();
           openCoverageAuditDialog(book.id, numIdx);
-          showToast("覆蓋率體檢完成：約 " + percent + "%（檢出 " + missingDetails.length + " 項未提及細節）");
+          showToast("覆蓋率體檢完成：約 " + percent + "%（檢出 " + missingDetails.length + " 項未提及細節）", { force: true });
           return auditObj;
         } catch (err) {
+          if (isAborted() || (err && err.name === "AbortError")) return null;
           const info = classifyGenError(err, err && err.status);
-          showToast("覆蓋率體檢失敗：" + info.label);
+          showToast("覆蓋率體檢失敗：" + info.label, { force: true });
           return null;
+        } finally {
+          if (window.__activeCoverageAuditTask && window.__activeCoverageAuditTask.abortCtrl === auditAbortCtrl) {
+            window.__activeCoverageAuditTask = null;
+          }
+          if (window.__coverageAuditTimerId) {
+            clearInterval(window.__coverageAuditTimerId);
+            window.__coverageAuditTimerId = null;
+          }
+          refreshGenerationUI();
+          if (state.activeTab === "chapters") renderChaptersTab();
+        }
+      }
+    );
+  }
+
+  async function generateCoverageSupplementPosts(bookId, chIdx, opts, btn) {
+    opts = opts || {};
+    const numIdx = Number(chIdx);
+    const book = (state.books || []).find(function (b) { return String(b.id) === String(bookId); });
+    if (!book || isNaN(numIdx)) return null;
+    const ch = findChapterByIdx(book, numIdx);
+    if (!ch) return null;
+    if (window.__activeCoverageAuditTask) {
+      showToast((window.__activeCoverageAuditTask.label || "覆蓋率體檢中") + "進行中，請先等待完成或中止後再操作", { force: true });
+      return null;
+    }
+    return runWithBusyButton(
+      "sup-cov-" + book.id + "-" + numIdx,
+      {
+        btn: btn,
+        busyLabel: "補生成中...",
+        startToast: "已開始將覆蓋率明細補生成貼文，可在佇列檢視進度",
+        busyToast: "遺漏明細補生成進行中，請稍候...",
+      },
+      async function () {
+        const apiKey = getEffectiveApiKey();
+        if (!apiKey) {
+          showToast("請先至設定填入 Gemini API Key 再補生成貼文", { force: true });
+          return null;
+        }
+        const title = ch.title || ("第 " + (numIdx + 1) + " 章");
+        const supAbortCtrl = new AbortController();
+        const isAborted = function () {
+          return !!(supAbortCtrl.signal.aborted || !window.__activeCoverageAuditTask || window.__activeCoverageAuditTask.abortCtrl !== supAbortCtrl);
+        };
+        const setStage = function (stageText) {
+          if (window.__activeCoverageAuditTask && window.__activeCoverageAuditTask.abortCtrl === supAbortCtrl) {
+            window.__activeCoverageAuditTask.stage = stageText;
+            refreshGenerationUI();
+          }
+        };
+        window.__activeCoverageAuditTask = {
+          mode: "supplement",
+          label: "遺漏補生成中",
+          bookId: String(book.id),
+          chIdx: numIdx,
+          bookTitle: book.title || book.id,
+          chTitle: title,
+          stage: "整理遺漏明細",
+          startedAt: Date.now(),
+          abortCtrl: supAbortCtrl,
+        };
+        if (window.__coverageAuditTimerId) clearInterval(window.__coverageAuditTimerId);
+        window.__coverageAuditTimerId = setInterval(function () {
+          if (window.__activeCoverageAuditTask) refreshGenerationUI();
+        }, 1000);
+        isQueueBarCollapsed = false;
+        refreshGenerationUI();
+        try {
+          await ensureChapter(book.id, numIdx);
+          if (isAborted()) return null;
+          const k = chKey(book.id, numIdx);
+          const data = chapterCache[k];
+          if (!data || !Array.isArray(data.posts)) {
+            showToast("找不到本章貼文資料，無法補生成", { force: true });
+            return null;
+          }
+          const audit = data.coverageAudit || {};
+          const missingDetails = Array.isArray(audit.missingDetails) ? audit.missingDetails : [];
+          const includeOmitted = !!opts.includeOmitted;
+          const omittedNotes = includeOmitted && Array.isArray(data.omittedNotes) ? data.omittedNotes : [];
+          if (missingDetails.length === 0 && omittedNotes.length === 0) {
+            showToast(
+              Array.isArray(data.omittedNotes) && data.omittedNotes.length > 0 && !includeOmitted
+                ? "目前無未提及明細，請先勾選「一併補生成主動略過項目」再點擊"
+                : "目前沒有可補生成的遺漏或略過項目",
+              { force: true }
+            );
+            return null;
+          }
+          const rawText = stripTocLines(
+            String(data.rawText || "").replace(/^=== \[PAGE (\d+)\] ===/gm, "\n[第$1頁]\n")
+          );
+          const existingTopicsSummary = data.posts.slice(0, 30).map(function (p, i) {
+            return (i + 1) + ". " + (p.author ? (p.author + "：") : "") + String(p.text || "").replace(/\s+/g, " ").slice(0, 60);
+          }).join("\n");
+
+          const imgPick = selectChapterImagePages(ch, data, rawText);
+          const candidatePages = imgPick.selected || [];
+          const scannedSet = new Set(Array.isArray(ch.scannedPages) ? ch.scannedPages.map(Number) : []);
+          const imageParts = [];
+          if (candidatePages.length > 0 && data.pageImages) {
+            const cnt = candidatePages.length;
+            const baseMaxW = cnt <= 8 ? 1600 : (cnt <= 16 ? 1500 : 1440);
+            const compressed = await Promise.all(candidatePages.map(async function (p) {
+              const srcUrl = data.pageImages[p] || data.pageImages[String(p)];
+              if (!srcUrl) return null;
+              const isSc = scannedSet.has(p);
+              let compUrl = srcUrl;
+              try {
+                if (typeof compressImageForAI === "function" && typeof Image !== "undefined") {
+                  const c = await compressImageForAI(srcUrl, isSc ? Math.max(baseMaxW, 1600) : baseMaxW, isSc ? 0.88 : 0.85);
+                  if (c) compUrl = c;
+                }
+              } catch (e) {}
+              return compUrl ? { label: "【教材原文 P." + p + " 頁面圖片】", dataUrl: compUrl } : null;
+            }));
+            compressed.forEach(function (it) { if (it) imageParts.push(it); });
+          }
+          if (isAborted()) return null;
+
+          const supSchema = XS_PROMPTS.buildCoverageSupplementSchema();
+          const supPrompt = XS_PROMPTS.buildCoverageSupplementPrompt({
+            title: title,
+            rawText: rawText,
+            existingTopicsSummary: existingTopicsSummary,
+            missingDetails: missingDetails,
+            omittedNotes: omittedNotes,
+            includeOmitted: includeOmitted,
+            candidatePages: candidatePages,
+          });
+
+          setStage("AI 補生成貼文中");
+          const res = await callGeminiJSON(supPrompt, supSchema, imageParts, { signal: supAbortCtrl.signal, noInternalRetry: false });
+          if (isAborted()) return null;
+          setStage("附加寫入章節");
+          const rawNewPosts = Array.isArray(res && res.posts) ? res.posts : [];
+          if (!rawNewPosts.length) {
+            showToast("AI 未回傳可附加的新貼文，原有內容維持不變", { force: true });
+            return null;
+          }
+          const existingIds = new Set(data.posts.map(function (p) { return p && p.id ? String(p.id) : ""; }).filter(Boolean));
+          const nowTag = Date.now().toString(36);
+          const prepared = sanitizePosts(rawNewPosts).filter(function (p) {
+            return p && String(p.text || "").trim().length > 0;
+          }).map(function (p, i) {
+            let pid = "sup_" + book.id + "_" + numIdx + "_" + nowTag + "_" + i;
+            let suffix = 0;
+            while (existingIds.has(pid)) {
+              suffix++;
+              pid = "sup_" + book.id + "_" + numIdx + "_" + nowTag + "_" + i + "_" + suffix;
+            }
+            existingIds.add(pid);
+            return Object.assign({}, p, {
+              id: pid,
+              chapter: title,
+              _bookId: book.id,
+              _chIdx: numIdx,
+              isCoverageSupplement: true,
+            });
+          });
+          if (!prepared.length) {
+            showToast("新貼文內容為空，已中止附加寫入", { force: true });
+            return null;
+          }
+          // 純附加寫入，嚴禁修改或覆蓋既有貼文與互動紀錄
+          data.posts = data.posts.concat(prepared);
+          ch.postCount = data.posts.length;
+          if (!data.coverageAudit) data.coverageAudit = { percent: 0, summary: "", missingDetails: [] };
+          data.coverageAudit.supplementedAt = Date.now();
+          data.coverageAudit.supplementedCount = prepared.length;
+          await persistChapterAndBook(book, numIdx);
+
+          const isReadingThis = String(state.currentBookId) === String(book.id) && Number(state.selectedChapterIdx) === numIdx;
+          if (isReadingThis && state.activeTab === "recommend" && typeof renderFeed === "function") {
+            renderFeed(true);
+          }
+          if (state.activeTab === "chapters") renderChaptersTab();
+          openCoverageAuditDialog(book.id, numIdx);
+          showToast(
+            "已補生成 " + prepared.length + " 則普通貼文（點此前往閱讀）",
+            function () {
+              state.currentBookId = book.id;
+              state.selectedChapterIdx = numIdx;
+              state.activeTab = "recommend";
+              syncActiveChapterReadingState(book.id, numIdx);
+              closeCustomDialog();
+              updateHeader();
+              renderChapterBar();
+              renderFeed(true);
+            },
+            { force: true }
+          );
+          return prepared;
+        } catch (err) {
+          if (isAborted() || (err && err.name === "AbortError")) return null;
+          const info = classifyGenError(err, err && err.status);
+          showToast("遺漏明細補生成失敗：" + info.label, { force: true });
+          return null;
+        } finally {
+          if (window.__activeCoverageAuditTask && window.__activeCoverageAuditTask.abortCtrl === supAbortCtrl) {
+            window.__activeCoverageAuditTask = null;
+          }
+          if (window.__coverageAuditTimerId) {
+            clearInterval(window.__coverageAuditTimerId);
+            window.__coverageAuditTimerId = null;
+          }
+          refreshGenerationUI();
+          if (state.activeTab === "chapters") renderChaptersTab();
         }
       }
     );
@@ -7660,7 +8037,7 @@
       const streamedIds = new Set();
       const cleanBodyLen = rawText.replace(/\[第\d+頁\]/g, "").replace(/\s+/g, "").length;
       const isScannedOnlyCh = cleanBodyLen < 80 && imgPages.length > 0;
-      if (state.customApiKey && state.customApiKey.trim() && (cleanBodyLen > 0 || imgPages.length > 0)) {
+      if (getEffectiveApiKey() && (cleanBodyLen > 0 || imgPages.length > 0)) {
         const genSchema = XS_PROMPTS.buildGenPostsSchema();
         const targetCount = opts.targetCount;
         const ratio = opts.ratio !== undefined ? opts.ratio : 0.7;
@@ -7853,7 +8230,7 @@
       if (
         !posts.length &&
         rawText &&
-        !(state.customApiKey && state.customApiKey.trim())
+        !getEffectiveApiKey()
       ) {
         const cleaned = rawText.replace(/\[第\d+頁\]/g, "").trim();
         const blocks = cleaned
@@ -7905,7 +8282,7 @@
         if (
           !opts.silent &&
           posts.length &&
-          !(state.customApiKey && state.customApiKey.trim())
+          !getEffectiveApiKey()
         )
           showToast(
             "未填 Gemini API Key，已改用教材原文段落生成（填入 Key 可啟用 AI 出題）",
@@ -8133,7 +8510,7 @@
         setSentinelText("往下滑動自動接續下一遍複習", true);
         return true;
       } else {
-        if (!state.customApiKey || !state.customApiKey.trim()) {
+        if (!getEffectiveApiKey()) {
           setSentinelText("未設定 API Key，無法自動生成下一章", true);
           window._isAutoGeneratingNextChapter = false;
           return false;
@@ -8297,7 +8674,7 @@
   function collectPendingChaptersForBook(b) {
     const targets = [];
     if (!b || !Array.isArray(b.chapters)) return targets;
-    const _hasKey = !!(state.customApiKey && state.customApiKey.trim());
+    const _hasKey = !!getEffectiveApiKey();
     b.chapters.forEach(function (ch, idx) {
       const cIdx =
         ch.index !== undefined && ch.index !== null
@@ -8437,7 +8814,7 @@
 
     resplittingBookIds.add(bookKey);
     if (typeof closeModal === "function") closeModal("chapter-adjust-modal");
-    showToast("已轉入背景重新切章，可繼續閱讀其他內容");
+    showToast("已轉入背景重新切章，可繼續閱讀其他內容", { force: true });
     const resplitAbortCtrl = new AbortController();
     window.__activeResplitTask = {
       bookId: bookKey,
@@ -8468,7 +8845,11 @@
       genFailedTasks = (genFailedTasks || []).filter(function (t) { return String(t.bookId) !== bookKey; });
 
       const selectedItems = [];
+      const totalSelToRead = endPos - startPos + 1;
+      let readDone = 0;
       for (let pos = startPos; pos <= endPos; pos++) {
+        readDone++;
+        setResplitStage("讀取章節原文（" + readDone + "/" + totalSelToRead + "）");
         const chMeta = initBook.chapters[pos];
         const cIdx = getChIdx(chMeta, pos);
         const cache = await ensureChapter(bookId, cIdx);
@@ -8500,11 +8881,11 @@
       const pageEntries = parseLosslessPagesFromChapters(selectedItems);
       const totalCharsAll = pageEntries.reduce(function (s, p) { return s + p.text.length; }, 0);
       if (pageEntries.length === 0 || (totalCharsAll === 0 && Object.keys(combinedImages).length === 0)) {
-        showToast("所選章節無可用原文或圖片資料，已中止並保留原章節");
+        showToast("所選章節無可用原文或圖片資料，已中止並保留原章節", { force: true });
         return;
       }
 
-      const hasKey = !!(state.customApiKey && state.customApiKey.trim());
+      const hasKey = !!getEffectiveApiKey();
       let builtChapters = null;
       let aiFailReason = "";
 
@@ -8596,7 +8977,7 @@
           const fallbackOk = confirm(
             "AI 語意切分未完成（" + aiFailReason + "），目前仍完整保留原有章節與貼文。\n\n要改用「本地按字數／頁數無損均分」執行重新切分嗎？\n（按「取消」即中止，不更動任何資料）"
           );
-          if (!fallbackOk) { showToast("已中止重新切分，原有章節與貼文完整保留"); return; }
+          if (!fallbackOk) { showToast("已中止重新切分，原有章節與貼文完整保留", { force: true }); return; }
           builtChapters = partitionPagesBalanced(pageEntries, safeTargetY).map(function (slice, k) {
             const rawText = slice.map(function (pg) { return "=== [PAGE " + pg.pageNum + "] ===\n" + pg.text; }).join("\n\n").trim();
             return {
@@ -8635,7 +9016,7 @@
         }
         if (!aiTitles) {
           const fallbackOk = confirm("AI 章節命名未完成（" + aiFailReason + "），目前仍完整保留原有章節與貼文。\n\n要改用本地段落標題完成無損細拆嗎？");
-          if (!fallbackOk) { showToast("已中止重新切分，原有章節與貼文完整保留"); return; }
+          if (!fallbackOk) { showToast("已中止重新切分，原有章節與貼文完整保留", { force: true }); return; }
         }
         builtChapters = subChunks.map(function (ck, k) {
           const rawT = aiTitles && aiTitles[k] ? String(aiTitles[k]).trim() : "";
@@ -8653,7 +9034,7 @@
       setResplitStage("寫入新章節資料");
       const liveBook = state.books.find(function (b) { return String(b.id) === bookKey; });
       if (!liveBook || !Array.isArray(liveBook.chapters) || liveBook.chapters.length !== oldTotalLen) {
-        showToast("切分期間教材清單已變動，已安全取消寫入");
+        showToast("切分期間教材清單已變動，已安全取消寫入", { force: true });
         return;
       }
 
@@ -8779,10 +9160,19 @@
         renderChapterBar();
         updateHeader();
       }
-      showToast("已重新切分為 " + builtChapters.length + " 個章節（完整保留原文）");
+      if (globalThis.XStudy && globalThis.XStudy.pdfSplit && typeof globalThis.XStudy.pdfSplit.recordSplitHabit === "function") {
+        globalThis.XStudy.pdfSplit.recordSplitHabit({
+          source: "resplit",
+          totalPages: pageEntries.length,
+          totalChars: totalCharsAll,
+          targetChapters: builtChapters.length,
+          bookTitle: liveBook.title || bookKey,
+        });
+      }
+      showToast("已重新切分為 " + builtChapters.length + " 個章節（完整保留原文）", { force: true });
     } catch (fatalErr) {
       console.error("[executeChapterResplit] unexpected error:", fatalErr);
-      showToast("重新切分發生錯誤，請稍後再試：" + (fatalErr && fatalErr.message ? fatalErr.message : String(fatalErr)));
+      showToast("重新切分發生錯誤，請稍後再試：" + (fatalErr && fatalErr.message ? fatalErr.message : String(fatalErr)), { force: true });
     } finally {
       resplittingBookIds.delete(bookKey);
       if (window.__activeResplitTask && window.__activeResplitTask.bookId === bookKey) window.__activeResplitTask = null;
@@ -9257,10 +9647,19 @@
       }
       const oldHtml = btn ? btn.innerHTML : "";
       let success = false;
+      const busyDeep = await runWithBusyButton(
+        "deep-post-" + pid,
+        {
+          btn: btn,
+          busyLabel: "解析中...",
+          startToast: "正在生成深度解析...",
+          busyToast: "深度解析進行中，請稍候...",
+          showSeconds: false,
+          preserveTextOnFinish: true,
+        },
+        async function () {
       if (btn) {
-        btn.disabled = true;
         btn.dataset.loading = "1";
-        btn.innerHTML = "生成詳細內容中...";
       }
       try {
         window._deepGeneratingIds.add(pid);
@@ -9286,7 +9685,7 @@
           }) || getCurrentBook();
         const chMeta = findChapterByIdx(book, p._chIdx);
         const chTitle = (chMeta && chMeta.title) || p.chapter || "核心重點";
-        if (state.customApiKey && state.customApiKey.trim()) {
+        if (getEffectiveApiKey()) {
           const deepSchema = {
             type: "OBJECT",
             properties: {
@@ -9391,7 +9790,7 @@
           }
           window.scrollTo(0, _sy);
         }
-        showToast("已生成並展開詳細內容！");
+        showToast("已生成並展開詳細內容！", { force: true });
         success = true;
       } catch (err) {
         console.error("Deep dive error:", err);
@@ -9408,6 +9807,10 @@
           }
         }
       }
+      return { ok: success };
+        }
+      );
+      if (busyDeep && busyDeep.busy) return;
     
     },
   };
@@ -9464,6 +9867,10 @@
     
     },
     "audit-ch-coverage": function (btn, ds) { auditChapterCoverage(ds.bookId, parseInt(ds.ch, 10), btn); },
+    "gen-cov-supplement": function (btn, ds) {
+      const cb = document.getElementById("cov-include-omitted");
+      generateCoverageSupplementPosts(ds.bookId, parseInt(ds.ch, 10), { includeOmitted: !!(cb && cb.checked) }, btn);
+    },
     "view-ch-coverage": function (btn, ds) { openCoverageAuditDialog(ds.bookId, parseInt(ds.ch, 10)); },
     "view-ch-omitted": function (btn, ds) { openChapterOmittedDialog(ds.bookId, parseInt(ds.ch, 10)); },
     "close-ch-dialog": function (btn, ds) { closeCustomDialog(); },
@@ -10112,6 +10519,50 @@
       reorderStagedUploads(sIdx, 0);
     
     },
+    "recommend-staged-split-count": function (btn, ds) {
+      const sIdx = parseInt(ds.sidx, 10);
+      const item = stagedUploads[sIdx];
+      if (!item) return;
+      const pages = Array.isArray(item.pages) ? item.pages : [];
+      const totalPages = pages.length || (Array.isArray(item.chapters) ? item.chapters.length : 1);
+      const totalChars = pages.length
+        ? pages.reduce(function (s, p) { return s + String((p && p.text) || "").length; }, 0)
+        : (item.chapters || []).reduce(function (s, c) { return s + String((c && c.rawText) || "").length; }, 0);
+      const maxTargetY = Math.max(1, totalPages);
+      const digest = pages.length
+        ? pages.slice(0, 60).map(function (p) { return "[P." + (p.pageNum || 1) + "] " + String(p.text || "").replace(/\s+/g, " ").trim().slice(0, 180); }).join("\n")
+        : (item.chapters || []).map(function (c) { return "[" + (c.title || "") + "] " + String(c.rawText || "").replace(/\s+/g, " ").trim().slice(0, 260); }).join("\n");
+      const cacheKey = "staged_" + (item.contentHash || item.fileName || sIdx);
+      const forceRefresh = !!item._splitRec;
+      Promise.resolve(recommendSplitCountWithAI({
+        cacheKey: cacheKey,
+        bookTitle: item.fileName || "待匯入教材",
+        totalPages: totalPages,
+        totalChars: totalChars,
+        maxTargetY: maxTargetY,
+        digest: digest,
+        forceRefresh: forceRefresh,
+      }, btn)).then(function (rec) {
+        if (rec && stagedUploads[sIdx] === item) {
+          item._splitRec = rec;
+          item._expanded = true;
+          renderStagedUploads();
+        }
+      });
+    },
+    "apply-staged-split-rec": function (btn, ds) {
+      const sIdx = parseInt(ds.sidx, 10);
+      const item = stagedUploads[sIdx];
+      if (!item || !Array.isArray(item.pages) || !item.pages.length) return;
+      const maxCh = Math.max(1, item.pages.length);
+      const reqVal = parseInt(ds.count, 10);
+      const clamped = Math.max(1, Math.min(maxCh, isNaN(reqVal) ? item.chapters.length : reqVal));
+      item.exactChapterCount = clamped;
+      item.chapters = splitPagesIntoExactChapters(item.pages, clamped);
+      item._expanded = true;
+      renderStagedUploads();
+      showToast("已套用推薦章數：切分為 " + item.chapters.length + " 章", { force: true });
+    },
     "inline-new-folder": function (btn, ds) {
       const sIdx = parseInt(ds.sidx, 10);
       const name = prompt("請輸入新資料夾名稱：");
@@ -10270,6 +10721,7 @@
     "queue-collapse-list": function (btn, ds) { settingsQueueShowAll = false; renderSettingsQueueTab(); },
     "queue-resume-all": function (btn, ds) { resumeGenQueue(); },
     "abort-resplit-task": function (btn, ds) { abortActiveResplit(); },
+    "abort-coverage-audit": function (btn, ds) { abortActiveCoverageAudit(); },
     "queue-clear-errors": function (btn, ds) {
       clearGenErrorLogs();
       renderSettingsQueueTab();
@@ -10478,7 +10930,7 @@
             }
 
             let newThread = null;
-            if (state.customApiKey && state.customApiKey.trim()) {
+            if (getEffectiveApiKey()) {
               const deepSchema = {
                 type: "OBJECT",
                 properties: {
@@ -10524,7 +10976,7 @@
                 console.warn("Pregen Gemini API failed:", apiErr);
               }
             }
-            if (!newThread && (!state.customApiKey || !state.customApiKey.trim())) {
+            if (!newThread && !getEffectiveApiKey()) {
               newThread = extractOfflineThread(p, chData, chTitle);
             }
             if (newThread && newThread.text && newThread.text.trim()) {
@@ -10784,6 +11236,8 @@
     });
 
     window.addEventListener("scroll", function() {
+      const p = document.getElementById("ch-popover-menu");
+      if (p && p.dataset && p.dataset.openedAt && Date.now() - Number(p.dataset.openedAt) < 180) return;
       closeChPopover();
     }, { passive: true });
 
@@ -11125,7 +11579,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v159";
+     var APP_VER = "v160";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
@@ -11693,7 +12147,7 @@
     window.__activeResplitTask = null;
     if (window.__resplitTimerId) { clearInterval(window.__resplitTimerId); window.__resplitTimerId = null; }
     refreshGenerationUI(); renderSettingsQueueTab();
-    showToast("已中止重新切分，原有章節維持不變");
+    showToast("已中止重新切分，原有章節維持不變", { force: true });
   }
 
   function reorderGenQueue(fromIdx, toIdx) {
@@ -11727,6 +12181,7 @@
           activeGenTask: activeGenTask,
           activeGenStartedAt: activeGenStartedAt,
           resplitTask: window.__activeResplitTask || null,
+          coverageAuditTask: window.__activeCoverageAuditTask || null,
           aiSplittingCount: typeof aiSplittingBookIds !== "undefined" ? aiSplittingBookIds.size : 0,
         };
       },
@@ -11742,6 +12197,7 @@
       activeGenStartedAt: activeGenStartedAt,
       aiSplittingBookIds: aiSplittingBookIds,
       resplitTask: window.__activeResplitTask || null,
+      coverageAuditTask: window.__activeCoverageAuditTask || null,
       genErrorLogs: genErrorLogs,
       genFailedTasks: genFailedTasks,
       showAll: settingsQueueShowAll,
@@ -12881,7 +13337,7 @@
 
   function getSyncAppVerNum() {
     if (typeof window !== "undefined" && window.__XSTUDY_VER_NUM__) return Number(window.__XSTUDY_VER_NUM__) || 151;
-    return 159;
+    return 160;
   }
 
   function detectSyncRegression(remoteIdx) {

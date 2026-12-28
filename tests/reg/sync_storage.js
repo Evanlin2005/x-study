@@ -1212,4 +1212,119 @@ module.exports = async function run_sync_storage(h) {
       }
     }
   });
+
+  await runTest("E35. 舊書冷快取 ensureChapter 批次補缺：load_book 僅呼叫 1 次且絕不覆蓋本機既有章節", async () => {
+    const env = createEnv();
+    try {
+      const { api } = env;
+      const bid = "bk_old_5ch";
+      api.state.books = [{
+        id: bid,
+        title: "舊書五章",
+        chapters: [0, 1, 2, 3, 4].map((i) => ({ index: i, title: "Ch" + i, status: "ready", postCount: 1 })),
+      }];
+      api.DriveSync.cfg.connected = true;
+      api.setGDriveLoggedIn(true);
+
+      // 僅第 0 章在本機有未上傳修改，第 1–4 章冷快取缺失
+      const db = api.PersistentDB || env.sandbox.PersistentDB;
+      await db.setChapter(bid + "__0", {
+        bookId: bid, index: 0, rawText: "LOCAL_DIRTY_CH0", posts: [{ id: "p0", text: "本地修改" }], pageImages: {},
+      });
+
+      let loadBookCalls = 0;
+      const origCall = api.DriveSync.call;
+      api.DriveSync.call = async (action, payload) => {
+        if (action === "load_book" && payload && payload.bookId === bid) {
+          loadBookCalls++;
+          const chaptersData = {};
+          for (let i = 0; i < 5; i++) {
+            chaptersData[i] = {
+              bookId: bid,
+              index: i,
+              rawText: "REMOTE_CH" + i,
+              posts: [{ id: "rp" + i, text: "遠端貼文" + i }],
+              pageImages: {},
+            };
+          }
+          return { ok: true, data: { chaptersData } };
+        }
+        return origCall.call(api.DriveSync, action, payload);
+      };
+
+      const results = [];
+      for (let i = 0; i < 5; i++) {
+        results.push(await api.ensureChapter(bid, i));
+      }
+
+      assert.strictEqual(loadBookCalls, 1, "連續讀取 5 章只應觸發 1 次 load_book，實際=" + loadBookCalls);
+      assert.strictEqual(results[0].rawText, "LOCAL_DIRTY_CH0", "本機第 0 章修改絕不可被遠端覆蓋");
+      const db0 = await db.getChapter(bid + "__0");
+      assert.strictEqual(db0.rawText, "LOCAL_DIRTY_CH0", "DB 中第 0 章仍須保留 LOCAL_DIRTY_CH0");
+      for (let i = 1; i < 5; i++) {
+        assert.strictEqual(results[i].rawText, "REMOTE_CH" + i, "第 " + i + " 章應已從批次補寫回傳");
+        const dbi = await db.getChapter(bid + "__" + i);
+        assert(dbi && dbi.rawText === "REMOTE_CH" + i, "第 " + i + " 章應已補寫入 PersistentDB");
+      }
+    } finally {
+      env.cleanupTimers();
+    }
+  });
+
+  await runTest("E39. 切章習慣 splitHabits 跨機雙向合併、舊版 payload 防蓋與 40 筆裁切", async () => {
+    const env = createEnv();
+    try {
+      const { api, sandbox } = env;
+      const pdfMod = sandbox.XStudy && sandbox.XStudy.pdfSplit;
+      assert(pdfMod && typeof pdfMod.mergeSplitHabits === "function", "xs.pdfSplit.mergeSplitHabits 須已匯出");
+      assert(typeof pdfMod.loadSplitHabits === "function" && typeof pdfMod.saveSplitHabits === "function", "loadSplitHabits / saveSplitHabits 須已匯出");
+
+      // 1. A 機 3 筆，B 機為空陣列 [] 或舊版無 splitHabits 欄位，不可洗掉既有紀錄
+      const local3 = [
+        { ts: 1000, source: "upload", totalPages: 20, totalChars: 5000, targetChapters: 4, bookTitle: "線性代數" },
+        { ts: 2000, source: "resplit", totalPages: 30, totalChars: 9000, targetChapters: 6, bookTitle: "微積分" },
+        { ts: 3000, source: "upload", totalPages: 10, totalChars: 2500, targetChapters: 2, bookTitle: "物理導論" },
+      ];
+      pdfMod.saveSplitHabits(local3);
+
+      const packed = api.buildSettingsIndex();
+      assert(Array.isArray(packed.splitHabits) && packed.splitHabits.length === 3, "buildSettingsIndex() 須打包 splitHabits");
+
+      await api.applyRestoredPayload({ schemaVersion: 6, books: [], folders: [], splitHabits: [] }, null, null, { source: "test" });
+      assert.strictEqual(pdfMod.loadSplitHabits().length, 3, "遠端 splitHabits 為 [] 時不可覆蓋本機 3 筆");
+
+      await api.applyRestoredPayload({ schemaVersion: 6, books: [], folders: [] }, null, null, { source: "test" });
+      assert.strictEqual(pdfMod.loadSplitHabits().length, 3, "舊版無 splitHabits 欄位時不可覆蓋本機 3 筆");
+
+      // 2. 雙向聯集去重（含 1 筆重複、1 筆不合法項目與超長書名裁切）
+      const longTitle = "超長教材名稱".repeat(15); // 90 chars
+      const remoteMixed = [
+        { ts: 2000, source: "resplit", totalPages: 30, totalChars: 9000, targetChapters: 6, bookTitle: "微積分" }, // 重複
+        { ts: 4000, source: "upload", totalPages: 50, totalChars: 12000, targetChapters: 10, bookTitle: longTitle }, // 新
+        { ts: 5000, source: "upload", totalPages: 0, targetChapters: 3, bookTitle: "不合法頁數" }, // 過濾
+        { ts: 6000, source: "upload", totalPages: 15, targetChapters: -1, bookTitle: "不合法章數" }, // 過濾
+        null,
+      ];
+      await api.applyRestoredPayload({ schemaVersion: 6, books: [], folders: [], splitHabits: remoteMixed }, null, null, { source: "test" });
+      const merged = pdfMod.loadSplitHabits();
+      assert.strictEqual(merged.length, 4, "聯集去重並過濾不合法項後應為 4 筆，實際=" + merged.length);
+      assert.strictEqual(merged[0].ts, 4000, "應依 ts 由新到舊排序");
+      assert.strictEqual(merged[0].bookTitle.length, 60, "bookTitle 應裁切為不超過 60 字");
+      assert.strictEqual(merged[3].ts, 1000, "最舊紀錄應排最後");
+
+      // 3. 超過 40 筆自動裁切保留最新 40 筆
+      const manyLocal = Array.from({ length: 25 }, (_, i) => ({
+        ts: 100 + i, totalPages: 10 + i, totalChars: 1000, targetChapters: 2, bookTitle: "L" + i,
+      }));
+      const manyRemote = Array.from({ length: 25 }, (_, i) => ({
+        ts: 200 + i, totalPages: 20 + i, totalChars: 1000, targetChapters: 4, bookTitle: "R" + i,
+      }));
+      const capped = pdfMod.mergeSplitHabits(manyLocal, manyRemote, 40);
+      assert.strictEqual(capped.length, 40, "合併超過 40 筆應自動截斷為 40 筆");
+      assert.strictEqual(capped[0].ts, 224, "保留之第 1 筆應為最新 ts=224");
+      assert.strictEqual(capped[39].ts, 110, "保留之第 40 筆應為 ts=110");
+    } finally {
+      env.cleanupTimers();
+    }
+  });
 };

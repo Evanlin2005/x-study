@@ -726,7 +726,188 @@
     return "重切分章節 " + (fallbackIdx + 1);
   }
 
+  const SPLIT_HABITS_LS_KEY = "xstudy_split_habits_v1";
+
+  function loadSplitHabitHistory() {
+    try {
+      if (typeof localStorage === "undefined") return [];
+      const raw = localStorage.getItem(SPLIT_HABITS_LS_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function loadSplitHabits() {
+    return loadSplitHabitHistory();
+  }
+
+  function mergeSplitHabits(localList, remoteList, limit) {
+    const maxItems = Math.max(1, parseInt(limit, 10) || 40);
+    const localArr = Array.isArray(localList) ? localList : [];
+    const remoteArr = Array.isArray(remoteList) ? remoteList : [];
+    const combined = localArr.concat(remoteArr);
+    const seen = new Set();
+    const out = [];
+
+    for (let i = 0; i < combined.length; i++) {
+      const h = combined[i];
+      if (!h || typeof h !== "object") continue;
+      const tpRaw = Number(h.totalPages);
+      const tcRaw = Number(h.targetChapters);
+      if (!Number.isInteger(tpRaw) || tpRaw <= 0) continue;
+      if (!Number.isInteger(tcRaw) || tcRaw <= 0) continue;
+      const ts = Number(h.ts) || 0;
+      const bookTitle = String(h.bookTitle || "").slice(0, 60);
+      const dedupKey = ts + "|" + bookTitle.slice(0, 40) + "|" + tpRaw + "|" + tcRaw;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      const totalChars = Math.max(0, Math.round(Number(h.totalChars) || 0));
+      out.push({
+        ts: ts,
+        source: h.source === "resplit" ? "resplit" : (h.source === "book" ? "book" : "upload"),
+        totalPages: tpRaw,
+        totalChars: totalChars,
+        targetChapters: tcRaw,
+        avgPagesPerCh: Number(h.avgPagesPerCh) > 0
+          ? Math.round(Number(h.avgPagesPerCh) * 10) / 10
+          : Math.round((tpRaw / tcRaw) * 10) / 10,
+        avgCharsPerCh: Number(h.avgCharsPerCh) > 0
+          ? Math.round(Number(h.avgCharsPerCh))
+          : Math.round(totalChars / tcRaw),
+        bookTitle: bookTitle,
+      });
+    }
+
+    out.sort(function (a, b) {
+      return (b.ts || 0) - (a.ts || 0);
+    });
+    return out.slice(0, maxItems);
+  }
+
+  function saveSplitHabits(list) {
+    const clean = mergeSplitHabits([], list, 40);
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(SPLIT_HABITS_LS_KEY, JSON.stringify(clean));
+      }
+    } catch (e) {}
+    return clean;
+  }
+
+  function recordSplitHabit(entry) {
+    if (!entry) return null;
+    const totalPages = Math.max(1, parseInt(entry.totalPages, 10) || 1);
+    const totalChars = Math.max(0, parseInt(entry.totalChars, 10) || 0);
+    const targetChapters = Math.max(1, parseInt(entry.targetChapters, 10) || 1);
+    const rec = {
+      ts: Date.now(),
+      source: entry.source === "resplit" ? "resplit" : "upload",
+      totalPages: totalPages,
+      totalChars: totalChars,
+      targetChapters: targetChapters,
+      avgPagesPerCh: Math.round((totalPages / targetChapters) * 10) / 10,
+      avgCharsPerCh: Math.round(totalChars / targetChapters),
+      bookTitle: String(entry.bookTitle || "").slice(0, 48),
+    };
+    try {
+      if (typeof localStorage !== "undefined") {
+        const list = loadSplitHabitHistory();
+        list.push(rec);
+        const trimmed = list.slice(-40);
+        localStorage.setItem(SPLIT_HABITS_LS_KEY, JSON.stringify(trimmed));
+      }
+    } catch (e) {}
+    return rec;
+  }
+
+  function _medianNum(nums) {
+    if (!Array.isArray(nums) || !nums.length) return 0;
+    const s = nums.slice().sort(function (a, b) { return a - b; });
+    const mid = Math.floor(s.length / 2);
+    return s.length % 2 === 1 ? s[mid] : Math.round(((s[mid - 1] + s[mid]) / 2) * 10) / 10;
+  }
+
+  function collectSplitHabitSummary(books, savedHistory) {
+    const history = Array.isArray(savedHistory) ? savedHistory : loadSplitHabitHistory();
+    const bookList = Array.isArray(books) ? books : [];
+    const seen = new Set();
+    const samples = [];
+
+    for (let i = 0; i < history.length; i++) {
+      const h = history[i];
+      if (!h || !(h.targetChapters > 0) || !(h.totalPages > 0)) continue;
+      const sig = String(h.bookTitle || "") + "|" + h.totalPages + "|" + h.targetChapters;
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      samples.push({
+        ts: Number(h.ts) || 0,
+        source: h.source === "resplit" ? "resplit" : "upload",
+        totalPages: Number(h.totalPages) || 1,
+        totalChars: Number(h.totalChars) || 0,
+        targetChapters: Number(h.targetChapters) || 1,
+        avgPagesPerCh: Number(h.avgPagesPerCh) || Math.round((Number(h.totalPages) / Number(h.targetChapters)) * 10) / 10,
+        avgCharsPerCh: Number(h.avgCharsPerCh) || Math.round((Number(h.totalChars) || 0) / Number(h.targetChapters)),
+        bookTitle: String(h.bookTitle || "").slice(0, 48),
+      });
+    }
+
+    for (let i = 0; i < bookList.length; i++) {
+      const b = bookList[i];
+      if (!b || !Array.isArray(b.chapters) || b.chapters.length === 0) continue;
+      const chs = b.chapters;
+      let minP = Infinity, maxP = -Infinity, totalChars = 0;
+      for (let j = 0; j < chs.length; j++) {
+        const c = chs[j] || {};
+        if (c.startPage && c.startPage < minP) minP = c.startPage;
+        if (c.endPage && c.endPage > maxP) maxP = c.endPage;
+        totalChars += Number(c.charCount) || 0;
+      }
+      const totalPages = (minP !== Infinity && maxP >= minP) ? (maxP - minP + 1) : chs.length;
+      const targetChapters = chs.length;
+      const title = String(b.title || "").slice(0, 48);
+      const sig = title + "|" + totalPages + "|" + targetChapters;
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      samples.push({
+        ts: Number(b.updatedAt || b.createdAt) || 0,
+        source: "book",
+        totalPages: totalPages,
+        totalChars: totalChars,
+        targetChapters: targetChapters,
+        avgPagesPerCh: Math.round((totalPages / targetChapters) * 10) / 10,
+        avgCharsPerCh: Math.round(totalChars / targetChapters),
+        bookTitle: title,
+      });
+    }
+
+    samples.sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
+    const count = samples.length;
+    const pagesPerCh = samples.map(function (s) { return s.avgPagesPerCh; }).filter(function (v) { return v > 0; });
+    const charsPerCh = samples.map(function (s) { return s.avgCharsPerCh; }).filter(function (v) { return v > 0; });
+    const avg = function (arr) {
+      if (!arr.length) return 0;
+      return Math.round((arr.reduce(function (a, b) { return a + b; }, 0) / arr.length) * 10) / 10;
+    };
+    return {
+      sampleCount: count,
+      medianPagesPerCh: _medianNum(pagesPerCh),
+      avgPagesPerCh: avg(pagesPerCh),
+      medianCharsPerCh: Math.round(_medianNum(charsPerCh)),
+      avgCharsPerCh: Math.round(avg(charsPerCh)),
+      recentSamples: samples.slice(-8),
+    };
+  }
+
   XS.pdfSplit = {
+    SPLIT_HABITS_LS_KEY: SPLIT_HABITS_LS_KEY,
+    loadSplitHabitHistory: loadSplitHabitHistory,
+    loadSplitHabits: loadSplitHabits,
+    saveSplitHabits: saveSplitHabits,
+    mergeSplitHabits: mergeSplitHabits,
+    recordSplitHabit: recordSplitHabit,
+    collectSplitHabitSummary: collectSplitHabitSummary,
     stripTocLines: stripTocLines,
     isTocChapter: isTocChapter,
     cleanRepeatedPageArtifacts: cleanRepeatedPageArtifacts,

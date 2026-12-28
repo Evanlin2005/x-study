@@ -107,8 +107,25 @@
               '    <div style="display:flex; align-items:center; gap:6px;">',
               '      <input type="number" min="1" max="' + maxExactCh + '" value="' + item.chapters.length + '" data-action="change-staged-chapter-count" data-sidx="' + sIdx + '" class="input-box" style="width:72px; min-height:30px; padding:2px 8px; font-size:12.5px; text-align:center;" />',
               '      <span style="font-size:11.5px; color:var(--text-muted);">章</span>',
+              (item.exactChapterCount && item.exactChapterCount > 0
+                ? '      <span data-staged-exact-badge="' + sIdx + '" style="font-size:11px; font-weight:700; color:var(--xblue); border:1px solid var(--xblue); border-radius:9999px; padding:1px 7px; white-space:nowrap;">已套用 ' + item.exactChapterCount + " 章</span>"
+                : ""),
               "    </div>",
               "  </div>",
+              '  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:4px 0 6px;">',
+              '    <button type="button" class="btn btn-ghost" style="padding:3px 9px; font-size:11.5px; color:var(--xblue); border:1px solid var(--xblue); border-radius:9999px;" data-action="recommend-staged-split-count" data-sidx="' + sIdx + '">' + (item._splitRec ? "重新分析推薦章數" : "依習慣 AI 推薦章數") + "</button>",
+              "  </div>",
+              item._splitRec
+                ? ('  <div style="margin:4px 0 8px; padding:8px 10px; border:1px solid var(--border); border-left:3px solid var(--xblue); border-radius:8px; background:var(--bg-soft); font-size:11.5px;">' +
+                    '<div style="font-weight:800; margin-bottom:3px;">AI 推薦：主推薦 ' + item._splitRec.recommendedChapters + ' 章｜備選 ' + item._splitRec.alternativeChapters + ' 章</div>' +
+                    '<div style="color:var(--text-muted); line-height:1.45; margin-bottom:6px;">' + escapeHtml(item._splitRec.reason || "") + '</div>' +
+                    '<div style="display:flex; gap:6px; flex-wrap:wrap;">' +
+                      '<button type="button" class="btn btn-primary" style="padding:2px 8px; font-size:11.5px;" data-action="apply-staged-split-rec" data-sidx="' + sIdx + '" data-count="' + item._splitRec.recommendedChapters + '">套用 ' + item._splitRec.recommendedChapters + ' 章</button>' +
+                      (item._splitRec.alternativeChapters !== item._splitRec.recommendedChapters
+                        ? '<button type="button" class="btn btn-ghost" style="padding:2px 8px; font-size:11.5px;" data-action="apply-staged-split-rec" data-sidx="' + sIdx + '" data-count="' + item._splitRec.alternativeChapters + '">套用 ' + item._splitRec.alternativeChapters + ' 章</button>'
+                        : "") +
+                    '</div></div>')
+                : "",
               '  <div style="font-size:11.5px; color:var(--text-muted);">可直接在下方微調章節名稱，或將過短章節向上合併：</div>',
               '  <div style="display:flex; flex-direction:column; gap:6px;">',
               item.chapters

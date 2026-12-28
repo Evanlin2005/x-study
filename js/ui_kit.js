@@ -18,9 +18,15 @@
     checkSquare: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
   });
 
-  function showToast(msg, onClick) {
+  function showToast(msg, onClickOrOpts, extraOpts) {
     const strMsg = String(msg || "");
+    const onClick = typeof onClickOrOpts === "function" ? onClickOrOpts : null;
+    const opts = (onClickOrOpts && typeof onClickOrOpts === "object")
+      ? onClickOrOpts
+      : ((extraOpts && typeof extraOpts === "object") ? extraOpts : {});
+    const force = !!opts.force;
     if (
+      !force &&
       localStorage.getItem("xstudy_mute_toasts") !== "0" &&
       !/❌|失敗|錯誤|無法|異常|⚠️|過期|💡|✨|✅|限流|逾時|離線|無效|暫停|待續期|尚未生成|點此/.test(strMsg)
     )
@@ -120,10 +126,11 @@
     const key = String(lockKey || "default");
     const silent = !!opts.silent;
     if (_busyButtonLocks[key]) {
-      if (!silent && opts.busyToast) showToast(opts.busyToast);
+      if (!silent && opts.busyToast) showToast(opts.busyToast, { force: true });
       return { ok: false, busy: true };
     }
     _busyButtonLocks[key] = true;
+    if (!silent && opts.startToast) showToast(opts.startToast, { force: true });
     let btn = opts.btn || null;
     if (!btn && opts.selector && typeof document !== "undefined" && document.querySelector) {
       btn = document.querySelector(opts.selector);

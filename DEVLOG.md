@@ -1,5 +1,12 @@
 # X-Study 開發歷程（DEVLOG）
 
+## 2026-12-28｜階段 1–3 穩定度根治、防空殼測試升級與兩項 AI 新功能（維持 `v159`，待確認後升 `v160`）
+- **階段 1A**：`showToast` 與 `runWithBusyButton` 支援 `{ force: true }`（靜音模式下仍強制顯示主動操作回饋）；抽出統一 `getEffectiveApiKey()` 並替換全站散落的 `state.customApiKey` 判空；根治舊書 `ensureChapter` 逐章重抓 `load_book` 風暴（批次補缺且不覆蓋本機既有章節）；強化 `executeChapterResplit` 讀取進度與 Toast；單篇「深入解析」接入 `runWithBusyButton` 防連點。
+- **階段 1B**：`js/runtime.js` 註冊 `__activeCoverageAuditTask`、`__coverageAuditTimerId`、`__splitRecCache`（36 鍵）；覆蓋率體檢升級為可入統一佇列（`#queue-bar` / `#stab-queue` 原地跳秒＋`abort-coverage-audit` 中止）且重繪後維持防連點鎖；移除 `openCoverageAuditDialog` 內嵌 `42vh`/`20vh` 巢狀捲軸，改外層自然捲動。
+- **階段 1C**：新增 `E34`（全站 `callGemini*` 呼叫點與 `getEffectiveApiKey()` 反向掃描）、`E35`（`ensureChapter` 批次補缺不蓋本地）、`E36`（靜音下覆蓋率體檢防連點／入佇列／可中止）及 `Q13`、`Q14` E2E；`CONCEPTS.md` 補記第 24 條、`GEMINI.md` 更新斷層 D 與防空殼測試五鐵律。
+- **階段 2（覆蓋率明細一鍵補生成普通貼文）**：`js/prompts.js` 新增補生成 Prompt/Schema；`app.js` 新增 `generateCoverageSupplementPosts` 與 `gen-cov-supplement`（與體檢共用任務鎖與佇列、純附加寫入不覆蓋既有貼文／按讚／書籤／測驗）；`js/chapters_ui.js` 新增預設不勾選之 `#cov-include-omitted` 與主按鈕。補齊 `E37`、`Q15`。
+- **階段 3（切章頁依歷史習慣 AI 推薦章數）**：`js/pdf_split.js` 新增 `xstudy_split_habits_v1` 歷史紀錄與 `collectSplitHabitSummary`（整合書櫃去重）；`js/prompts.js` 新增推薦 Schema/Prompt；`app.js` 新增 `recommendSplitCountWithAI`（快取防重打、安全夾限 `[1, maxTargetY]`）；雙入口整合至重切分彈窗與上傳待匯入清單（維持 1A 風格，未恢復舊 1–5 滑桿）。補齊 `E38`、`Q16`。
+
 ## 2026-12-28｜階段 6A–6D 最後一波高 ROI 清債與架構加固（維持 `v159`，未改 `DriveSync` / `PersistentDB`）
 - **測試全量通過：108/108**（`tests/regression.js` **65/65** 含新增 `6A`/`6B`/`6C`/`E33`、`tests/ui_stress.js` **16/16**、`tests/cloud_sync_stress.js` **15/15**、`tests/ui_quirks_stress.js` **12/12**）
 - **第三輪子系統拆檔（`app.js` `14,213 → 13,048` 行，本輪淨減 1,165 行；自 `15,552` 累計淨減 2,504 行）**：

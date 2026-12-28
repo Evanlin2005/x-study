@@ -42,6 +42,9 @@
     "_lastApiErr",
     "_lastGenError",
     "__activeResplitTask",
+    "__activeCoverageAuditTask",
+    "__coverageAuditTimerId",
+    "__splitRecCache",
     "__bgAiSplitPromise",
     "__pregenDeepRunning",
     "__resplitTimerId",
@@ -107,6 +110,7 @@
     opts = opts || {};
     clearTimerHandle(transient._waitingEtaTimer);
     clearTimerHandle(transient.__resplitTimerId);
+    clearTimerHandle(transient.__coverageAuditTimerId);
     for (let i = 0; i < TRANSIENT_KEYS.length; i++) {
       const key = TRANSIENT_KEYS[i];
       if (opts.preserveResetting && key === "__xstudyResetting") continue;

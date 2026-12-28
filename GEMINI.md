@@ -96,7 +96,7 @@
 - **斷層 A（無防呆高危批次與自動排隊｜v156 部分收斂）**：已封死「全部生成／清空佇列」確認防呆、`gen-ch` 延遲載入跨書防覆蓋與非連續章節共用索引（E11/E19/E21）；持續巡檢其餘章節與上傳批次動作。
 - **斷層 B（跨裝置分檔同步分裂｜v158 強化）**：已補齊 `PersistentDB.clearAll`＋`__xstudyResetting` 防復活、雲端空章節 `[]` 防倒退熔斷（E20/E21）、`autoSync` 全路徑尊重、`_dirtySeq`／`_delSeq` 雙佇列序號條件清除、`hasPending`（含健檢第 6 項與合併安全鎖）納入 `deletedBooks`、`load_all` 圖片失敗不升版不洗圖、被動停留 `localOnly`（`S0–S14` 15/15 鎖定）；持續關注真實 Google Drive 限流、多機 `rev` 衝突、實機 OAuth 續期與 `autoCheckRemoteOnBoot` 取消讚/書籤的逐筆判定。
 - **斷層 C（單檔大程式碼耦合｜v159 5A–6D 大幅收斂）**：已完成三輪無打包拆檔（12 支 `js/*.js` 合計 4,921 行＋`ACTION_HANDLERS` 查表＋`js/runtime.js` 收斂 33 個全域變數＋`tests/reg/` 模組化＋`E31`/`E32`/`E33` 全模組靜態守門），`app.js` 由 `15,552 → 13,048` 行（累計淨減 2,504 行）；持續以 `code_index.js --audit` 與 E12/E19 零孤兒 action 通則測試守門。
-- **斷層 D（耗時按鈕缺乏統一生命週期｜v159 6A 強化收斂）**：全站 15 支雲端／備份／時光機耗時函式已全面納入共用引擎 `js/ui_kit.js`（`runWithBusyButton`／`startDriveOpProgress`）並由 E17 與 `6A` 實測斷言守門；未來新增任何耗時按鈕須持續接入共用引擎並補入清單。
+- **斷層 D（耗時按鈕缺乏統一生命週期｜v159 強化收斂）**：全站雲端／備份／時光機與 AI 互動耗時函式皆已納入共用引擎 `js/ui_kit.js`（`runWithBusyButton`／`startDriveOpProgress`），並由 `E17`（雲端與耗時函式）＋ `E34`（全站 `callGemini*` 呼叫點與 `getEffectiveApiKey()` 反向掃描）雙守門；未來新增任何雲端或 AI 耗時按鈕須持續接入共用引擎並補入清單。
 - **斷層 E（長佇列與大教材效能邊界｜v159 6B 強化）**：書櫃（`js/library_ui.js` `renderLibraryView`）與雙佇列面板已完成線性化與 50 筆上限渲染（E10/E19/E20），`js/upload_staged.js`（`renderStagedUploads`）已完成 `Map` 線性查重、資料夾 `<option>` 預建消除巢狀迴圈與單次拖曳監聽綁定；後續持續關注大檔上傳／重切分邊界。
 
 ## 8. 現行版本基準與跨視窗接手速查（v159）
@@ -126,3 +126,25 @@
 9. **高頻狀態更新採「原地節點更新」，禁整塊重繪打斷互動**：如佇列每秒耗時與 ETA 跳秒（`syncSettingsQueueTicker`），僅在視窗與分頁可見且有進行中任務時啟動單一 `setInterval`，每秒只更新專屬 `data-*` 文字節點，嚴禁重繪整個列表 `innerHTML` 打斷長按拖曳或點擊，離開即 `clearInterval` 防洩漏。
 10. **CSS `!important` 整併紅線**：刪死規則前須全倉核對動態組字前綴（如 `media-grid-`、`staged-`）與第三方樣式（如 KaTeX）；凡壓制行內 `style`、`.hidden`、縮放安全區與拖曳狀態者必須保留，重複補丁改以正確層疊順序向上合併取代硬蓋。
 11. **無打包模組拆檔契約（`globalThis.XStudy`）**：靜態 PWA 拆檔一律採傳統 `<script>` 依序載入＋`globalThis.XStudy` 命名空間（禁用 ES Module），保持瀏覽器與 Node `vm` 沙盒零打包一致；所有拆出的 `js/*.js` 必須同步註冊於 `index.html` 與 `sw.js` 並由永久守門測試（`E31`）強制鎖死。
+
+12. **防空殼測試五鐵律**：撰寫或升級任何自動化測試時，必須嚴守：(1) **Red-First**（能抓到未修復前的真實失敗）；(2) **髒夾具**（模擬預設靜音、冷快取、部分失敗、僅 localStorage 有 Key 等真實環境）；(3) **外在契約活路徑**（驗證按鈕狀態、Toast、佇列徽章、DB 落盤等真實可見結果，不測假內部指標）；(4) **全域反向掃描**（如 `E17`/`E34` 自動掃描全站新舊呼叫點防漏網）；(5) **盲區誠實劃界**（明列尚未連真實 API 或實機親測的項目）。
+13. **單一功能完整檢驗 4 件套（Feature DoD）**：凡新增或大改任何功能，必須依「每個 UI 入口」逐一通過 4 關才算完工：(1) 活路徑真實點擊 E2E（不得只測入口 A 而跳過入口 B）；(2) 抗連點／可中止／靜音下可見回饋；(3) 冷重整與跨機合併防空值覆蓋；(4) 髒夾具邊界（預設靜音、冷快取、僅 localStorage Key、長清單）。
+
+## 9. 高效開發工作流與提速工具箱（新視窗與 CLI 必用）
+
+1. **索引優先定位與靜態體檢（延續前文第 6 條，禁讀整支萬行大檔）**：
+   - 改碼前一律先跑 `node scripts/code_index.js <關鍵字>` 秒查函式、`ACTION_HANDLERS` 鍵值與 HTML ID 精準行號，再局部讀取。
+   - 每次大改或清債前後跑 `node scripts/code_index.js --audit`，自動盤點超過 150 行的超長函式、孤兒 action 與候選零引用死碼。
+2. **一鍵升版防漏（`scripts/bump_version.js`，詳見第 8 節同步點）**：
+   - 升版不再手動改多檔；先跑 `node scripts/bump_version.js <新版號> --dry-run` 確認同步清單（`index.html` 全部 `?v=`、`app.js`、`sw.js`、`S13`/`Q11` 高版本鎖 `新+1`，保留舊基準 `156`），無誤再正式執行，並由 `E31` 自動守門。
+3. **三級分層測試節奏（快篩 → 離線回歸 → 平行四軌；細化前文第 7 條）**：
+   - **寫碼中（約 1 秒）**：`node --check <異動檔>` 搭配 `node tests/regression.js --suite=<領域>`（僅跑 `tests/reg/` 對應領域：`core_render` / `sync_storage` / `gen_queue` / `arch_guards`）。
+   - **單批完工（約 2 秒）**：`npm test` 跑完 65 題離線回歸。
+   - **跨模組節點／封版**：`npm run test:all`（3 套 Playwright 以 `.listen(0, "127.0.0.1")` 隨機空埠平行併發）。遇併發偶發逾時先單跑該軌比對耗時倍率，區分真 Bug 與 CPU 搶資源。
+4. **CLI 多階段批次派工格式（防假綠燈＋Fail-Fast）**：
+   - 一次派發多段任務給 CLI 時，每段必備四要素：(a) 開工前唯讀盤點並記下基準行數與題數；(b) 每段附帶「直接呼叫新增／搬遷模組的專屬斷言」，防空殼或漏掃假綠燈；(c) 強制停損閘門（單段失敗最多精準重修 1 次，第 2 次未過立刻停機，嚴禁帶病往下跑）；(d) CLI 嚴禁執行 `git`，由使用者在綠燈節點手動明確列檔留存本機小 commit。
+5. **共用零件＋自動守門優先（不靠人腦記憶；擴充前文第 11 條）**：
+   - 新增按鈕、SVG 圖示、防連點進度或彈出選單優先複用 `js/ui_kit.js`；新增全域暫態統一納入 `js/runtime.js`（嚴格區分 `bootGuards` 與 `transient`）；新增 Playwright 測試複用 `tests/pw_helpers.js`。
+   - 新拆模組維持 IIFE＋`globalThis.XStudy` 零打包契約，並直接交由 `E31`（多檔／SW／版號同步）、`E32`（暫態分層）與 `E33`（全模組 1A 視覺與單一 `visibilitychange` 紅線）永久守門。
+6. **架構重構煞車線（防過度拆檔變傳參地獄）**：
+   - 僅拆離高內聚子系統（API、Prompt、切章、渲染、燈箱、測驗、上傳、佇列、書櫃、章節）；高度連動的核心主幹（`renderFeed`、閱讀錨點捲動鎖、`DriveSync`、`PersistentDB`）刻意留在 `app.js`，不為追行數硬拆。

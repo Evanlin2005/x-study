@@ -262,6 +262,100 @@
     ].filter(Boolean).join("\n\n");
   }
 
+  function buildCoverageSupplementSchema() {
+    return {
+      type: "OBJECT",
+      properties: {
+        posts: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              author: { type: "STRING" },
+              avatar: { type: "STRING" },
+              text: { type: "STRING" },
+              sourcePage: { type: "INTEGER" },
+              sourcePages: { type: "ARRAY", items: { type: "INTEGER" } },
+              needsImage: { type: "BOOLEAN" },
+              imageCaption: { type: "STRING" },
+              quote: {
+                type: "OBJECT",
+                properties: {
+                  author: { type: "STRING" },
+                  avatar: { type: "STRING" },
+                  text: { type: "STRING" },
+                },
+              },
+              quizzes: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    q: { type: "STRING" },
+                    opts: { type: "ARRAY", items: { type: "STRING" } },
+                    ans: { type: "INTEGER" },
+                    exp: { type: "STRING" },
+                  },
+                  required: ["q", "opts", "ans", "exp"],
+                },
+              },
+              threads: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    author: { type: "STRING" },
+                    avatar: { type: "STRING" },
+                    text: { type: "STRING" },
+                  },
+                  required: ["author", "avatar", "text"],
+                },
+              },
+            },
+            required: ["author", "avatar", "text", "sourcePage", "quizzes"],
+          },
+        },
+      },
+      required: ["posts"],
+    };
+  }
+
+  function buildCoverageSupplementPrompt(params) {
+    const p = params || {};
+    const missing = Array.isArray(p.missingDetails) ? p.missingDetails : [];
+    const omitted = p.includeOmitted && Array.isArray(p.omittedNotes) ? p.omittedNotes : [];
+    const candidatePages = Array.isArray(p.candidatePages) ? p.candidatePages : [];
+    const missingText = missing.length
+      ? missing.map(function (m, i) {
+          const pg = m && m.page ? ("[" + m.page + "] ") : "";
+          const tp = m && m.topic ? (m.topic + "：") : "";
+          const dt = m && m.detail ? m.detail : (typeof m === "string" ? m : "");
+          return (i + 1) + ". " + pg + tp + dt;
+        }).join("\n")
+      : "（無額外未提及明細）";
+    const omittedSection = (p.includeOmitted && omitted.length > 0)
+      ? ("\n\n【一併補生成之主動略過項目】：\n" + omitted.map(function (s, i) { return (i + 1) + ". " + String(s || ""); }).join("\n"))
+      : "";
+    const imgHint = candidatePages.length
+      ? ("【已隨附頁面圖片供核對】：第 " + candidatePages.join(", ") + " 頁（僅於必要時設 needsImage=true 並填 sourcePage；跨頁多圖可填 sourcePages 最多 4 頁）")
+      : "";
+    return [
+      "你是一位很會說故事、口條流暢自然且精準不漏考點的頂大資深學長姐兼知識推主。",
+      "任務：請針對下方「尚未講到的覆蓋率遺漏明細" + (p.includeOmitted && omitted.length > 0 ? "與主動略過項目" : "") + "」，將這些缺漏細節直接轉寫成流暢好讀、風格銜接本章的普通知識貼文。",
+      "【章節名稱】：" + (p.title || ""),
+      p.existingTopicsSummary ? ("【既有貼文已涵蓋主題（嚴禁重複寫已講過的內容）】：\n" + p.existingTopicsSummary) : "",
+      "【本次必須補齊的遺漏細節】：\n" + missingText + omittedSection,
+      imgHint,
+      "【教材章節原文（供核對精確數值與脈絡）】：\n" + String(p.rawText || "").slice(0, 26000),
+      "",
+      "輸出要求（繁體中文 JSON）：",
+      "1. 每則貼文只專注補齊上述尚未講到的缺漏細節（相近概念可適度合併，不硬湊篇數），口吻自然流暢、俐落好懂。",
+      "2. 【英文教材雙語輸出鐵律】：一律以繁體中文為主體，核心專有名詞／縮寫／代號首次出現採『English（中文）』格式。",
+      "3. 【公式排版與格式規範】：嚴禁輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤（斜體用 `*斜體*`、粗體用 `**粗體**`）；數學／物理／化學公式使用標準 LaTeX（`$...$`／`$$...$$`），JSON 反斜線須雙重跳脫（如 `\\\\sqrt`、`\\\\frac`、`\\\\Delta`）。",
+      "4. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），可視需要附 quote 與 threads 縱向補充細節，但嚴禁重複既有貼文內容。",
+    ].filter(Boolean).join("\n\n");
+  }
+
   function buildAiSplitSchema() {
     return {
       type: "OBJECT",
@@ -296,6 +390,52 @@
     ].join("\n\n");
   }
 
+  function buildSplitRecommendSchema() {
+    return {
+      type: "OBJECT",
+      properties: {
+        recommendedChapters: { type: "INTEGER" },
+        alternativeChapters: { type: "INTEGER" },
+        reason: { type: "STRING" },
+        confidence: { type: "STRING" },
+      },
+      required: ["recommendedChapters", "alternativeChapters", "reason", "confidence"],
+    };
+  }
+
+  function buildSplitRecommendPrompt(params) {
+    const p = params || {};
+    const h = p.habitSummary || { sampleCount: 0, medianPagesPerCh: 0, avgPagesPerCh: 0, medianCharsPerCh: 0, avgCharsPerCh: 0, recentSamples: [] };
+    const sampleCount = Number(h.sampleCount) || 0;
+    const recentText = Array.isArray(h.recentSamples) && h.recentSamples.length > 0
+      ? h.recentSamples.map(function (s, i) {
+          return (i + 1) + ". 「" + (s.bookTitle || "教材") + "」共 " + s.totalPages + " 頁 / " + (s.totalChars || 0) + " 字 → 切成 " + s.targetChapters + " 章（每章平均 " + s.avgPagesPerCh + " 頁 / " + (s.avgCharsPerCh || 0) + " 字）";
+        }).join("\n")
+      : "（目前尚無足夠歷史切章樣本）";
+    const lowSampleNote = sampleCount < 3
+      ? "【注意】：歷史樣本數少於 3 筆（目前 " + sampleCount + " 筆），請務必在 reason 中誠實註明「歷史樣本較少，本次主要依本書結構與頁數估算」。"
+      : "";
+    return [
+      "你是一位熟悉醫學與理工教材閱讀節奏的學習架構師。",
+      "請根據使用者的「歷史切章習慣摘要」與本次「待切範圍結構摘要」，推薦最適合的切分章數與一個備選章數。",
+      "【使用者歷史切章習慣摘要（共 " + sampleCount + " 筆有效樣本）】：",
+      "- 每章中位頁數：" + (h.medianPagesPerCh || 0) + " 頁｜平均：" + (h.avgPagesPerCh || 0) + " 頁",
+      "- 每章中位字數：" + (h.medianCharsPerCh || 0) + " 字｜平均：" + (h.avgCharsPerCh || 0) + " 字",
+      recentText,
+      lowSampleNote,
+      "【本次待切範圍】：",
+      "- 教材名稱：" + (p.bookTitle || "未命名教材"),
+      "- 頁數：" + (p.totalPages || 1) + " 頁｜總字數：約 " + (p.totalChars || 0) + " 字｜允許上限：" + (p.maxTargetY || 30) + " 章",
+      "【逐頁標題／前段摘要】：\n" + String(p.digest || "").slice(0, 12000),
+      "",
+      "輸出 JSON 規則：",
+      "1. recommendedChapters：1～" + (p.maxTargetY || 30) + " 的整數（主推薦章數）。",
+      "2. alternativeChapters：1～" + (p.maxTargetY || 30) + " 的整數（備選章數，建議與主推薦相差 1～2 章）。",
+      "3. reason：2～3 句繁體中文白話說明（結合歷史每章份量偏好與本書主題段落結構）。",
+      "4. confidence：只能填 \"high\"、\"medium\" 或 \"low\"（樣本少於 3 筆時最高填 \"low\"）。",
+    ].filter(Boolean).join("\n\n");
+  }
+
   XS.prompts = {
     GEN_DENSITY_PRESETS: GEN_DENSITY_PRESETS,
     normalizeGenDensity: normalizeGenDensity,
@@ -305,7 +445,11 @@
     buildGenPostsPrompt: buildGenPostsPrompt,
     buildAuditCoverageSchema: buildAuditCoverageSchema,
     buildAuditCoveragePrompt: buildAuditCoveragePrompt,
+    buildCoverageSupplementSchema: buildCoverageSupplementSchema,
+    buildCoverageSupplementPrompt: buildCoverageSupplementPrompt,
     buildAiSplitSchema: buildAiSplitSchema,
     buildAiSplitPrompt: buildAiSplitPrompt,
+    buildSplitRecommendSchema: buildSplitRecommendSchema,
+    buildSplitRecommendPrompt: buildSplitRecommendPrompt,
   };
 })(globalThis);

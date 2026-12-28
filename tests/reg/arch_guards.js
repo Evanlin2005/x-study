@@ -353,7 +353,7 @@ module.exports = async function run_arch_guards(h) {
     const env = createEnv();
     const rt = env.sandbox.XStudy && env.sandbox.XStudy.runtime;
     assert(rt, "createEnv 沙盒須成功載入 XStudy.runtime");
-    assert.strictEqual(rt.BOOT_GUARD_KEYS.length + rt.TRANSIENT_KEYS.length, 33, "runtime 須完整收斂 33 個全域鍵");
+    assert.strictEqual(rt.BOOT_GUARD_KEYS.length + rt.TRANSIENT_KEYS.length, 36, "runtime 須完整收斂 36 個全域鍵");
 
     // 雙向同步驗證
     env.sandbox._preserveScrollOnce = true;
@@ -523,6 +523,65 @@ module.exports = async function run_arch_guards(h) {
     for (const f of allFiles) {
       assert(!badLsWriteRe.test(f.src), f.file + " 嚴禁將 books_v3 / profile_v3 寫入 localStorage");
     }
+  });
+
+  await runTest("E34. 全站 AI 互動防連點與 API Key 統一反向守門：全部 callGemini* 呼叫點必受鎖保護且禁散落裸 state.customApiKey 判空", async () => {
+    const modFiles = getOrderedModuleScriptsFromHtml();
+    const scanFiles = [
+      { file: "app.js", src: appSrc },
+      ...modFiles
+        .filter((f) => f !== "js/gemini_client.js")
+        .map((f) => ({ file: f, src: fs.readFileSync(path.join(ROOT, f), "utf8") })),
+    ];
+
+    const callRe = /\b(?:callGeminiJSON|callGeminiPostsStream)\s*\(/g;
+    let totalCalls = 0;
+    const unprotected = [];
+    const whitelistSnippets = ["pregenNextChapterDeep", "Pregen Gemini API failed"];
+
+    for (const f of scanFiles) {
+      const lines = f.src.split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        const ln = lines[i];
+        if (/^\s*(?:async\s+)?function\s+callGemini/.test(ln)) continue;
+        if (ln.includes("globalThis.XStudy.geminiClient.callGemini")) continue;
+        if (!callRe.test(ln)) { callRe.lastIndex = 0; continue; }
+        callRe.lastIndex = 0;
+        totalCalls++;
+        const ctxStart = Math.max(0, i - 320);
+        const ctxEnd = Math.min(lines.length, i + 40);
+        const ctx = lines.slice(ctxStart, ctxEnd).join("\n");
+        const isGuarded =
+          ctx.includes("runWithBusyButton(") ||
+          ctx.includes("resplittingBookIds") ||
+          ctx.includes("resplitAbortCtrl") ||
+          ctx.includes("aiSplittingBookIds") ||
+          ctx.includes("runBackgroundAiSplitForBook") ||
+          ctx.includes("activeGenTask") ||
+          ctx.includes("__activeCoverageAuditTask") ||
+          ctx.includes("processGenQueue") ||
+          ctx.includes("generateChapterPosts") ||
+          whitelistSnippets.some((w) => ctx.includes(w));
+        if (!isGuarded) {
+          unprotected.push(f.file + ":" + (i + 1) + " -> " + ln.trim());
+        }
+      }
+    }
+    assert(totalCalls >= 5, "應至少掃描到 5 處 callGemini* 呼叫點，實際=" + totalCalls);
+    assert.deepStrictEqual(unprotected, [], "發現未受鎖保護的 callGemini* 呼叫點: " + unprotected.join(" | "));
+
+    // 反向掃描散落的裸 state.customApiKey && state.customApiKey.trim() 判空（應一律改走 getEffectiveApiKey()）
+    const bareKeyChecks = [];
+    const bareKeyRe = /state\.customApiKey\s*&&\s*state\.customApiKey\.trim\(\)|!\s*state\.customApiKey\s*\|\|\s*!\s*state\.customApiKey\.trim\(\)/;
+    for (const f of scanFiles) {
+      const lines = f.src.split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        if (bareKeyRe.test(lines[i])) {
+          bareKeyChecks.push(f.file + ":" + (i + 1) + " -> " + lines[i].trim());
+        }
+      }
+    }
+    assert.deepStrictEqual(bareKeyChecks, [], "發現未統一改走 getEffectiveApiKey() 的裸 state.customApiKey 判空: " + bareKeyChecks.join(" | "));
   });
 
 };

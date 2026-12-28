@@ -136,7 +136,7 @@
     const stQueuePanel = document.getElementById("stab-queue");
     const isTabOpen = !!(stModal && !stModal.classList.contains("hidden") && stQueuePanel && !stQueuePanel.classList.contains("hidden"));
     const cur = getState();
-    const hasWork = !!(cur.activeGenTask || cur.resplitTask || (cur.aiSplittingCount > 0));
+    const hasWork = !!(cur.activeGenTask || cur.resplitTask || cur.coverageAuditTask || (cur.aiSplittingCount > 0));
     if (!isTabOpen || !hasWork) {
       if (_settingsQueueTickerId) {
         clearInterval(_settingsQueueTickerId);
@@ -150,7 +150,7 @@
       const p = document.getElementById("stab-queue");
       const stillOpen = !!(m && !m.classList.contains("hidden") && p && !p.classList.contains("hidden"));
       const live = getState();
-      const stillWorking = !!(live.activeGenTask || live.resplitTask || (live.aiSplittingCount > 0));
+      const stillWorking = !!(live.activeGenTask || live.resplitTask || live.coverageAuditTask || (live.aiSplittingCount > 0));
       if (!stillOpen || !stillWorking) {
         clearInterval(_settingsQueueTickerId);
         _settingsQueueTickerId = null;
@@ -175,6 +175,12 @@
         const rEl = host.querySelector("[data-resplit-live-sec]");
         if (rEl) {
           rEl.textContent = Math.max(0, Math.floor((Date.now() - live.resplitTask.startedAt) / 1000)) + "s";
+        }
+      }
+      if (live.coverageAuditTask) {
+        const cEl = host.querySelector("[data-cov-live-sec]");
+        if (cEl) {
+          cEl.textContent = Math.max(0, Math.floor((Date.now() - live.coverageAuditTask.startedAt) / 1000)) + "s";
         }
       }
     }, 1000);
@@ -287,6 +293,7 @@
     const activeGenStartedAt = d.activeGenStartedAt || 0;
     const aiSplittingBookIds = d.aiSplittingBookIds || new Set();
     const resplit = d.resplitTask || null;
+    const covTask = d.coverageAuditTask || null;
     const errs = Array.isArray(d.genErrorLogs) ? d.genErrorLogs : [];
     const failedList = Array.isArray(d.genFailedTasks) ? d.genFailedTasks : [];
     const escapeHtml = typeof d.escapeHtml === "function" ? d.escapeHtml : function (s) { return String(s || ""); };
@@ -315,6 +322,11 @@
     if (resplit) {
       const sec = Math.max(0, Math.floor((Date.now() - resplit.startedAt) / 1000));
       parts.push('<div style="border:1px solid var(--xblue);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">重切分進行中 · <span data-resplit-live-sec="1">' + sec + 's</span></div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(resplit.bookTitle) + '</div><div style="font-size:12px;color:var(--muted);">階段：' + escapeHtml(resplit.stage) + '</div></div><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;color:#e0245e;flex-shrink:0;" data-action="abort-resplit-task">中止</button></div>');
+    }
+
+    if (covTask) {
+      const cSec = Math.max(0, Math.floor((Date.now() - covTask.startedAt) / 1000));
+      parts.push('<div style="border:1px solid var(--xblue);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">' + escapeHtml(covTask.label || "覆蓋率體檢中") + ' · <span data-cov-live-sec="1">' + cSec + 's</span></div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml((covTask.bookTitle || covTask.bookId || "") + (covTask.chTitle ? " - " + covTask.chTitle : "")) + '</div><div style="font-size:12px;color:var(--muted);">階段：' + escapeHtml(covTask.stage || "處理中") + '</div></div><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;color:#e0245e;flex-shrink:0;" data-action="abort-coverage-audit">中止</button></div>');
     }
 
     if (activeGenTask) {
