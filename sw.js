@@ -4,6 +4,7 @@ var PRECACHE_ASSETS = [
   "./index.html",
   "./styles.css",
   "./js/runtime.js",
+  "./js/ui_kit.js",
   "./js/prompts.js",
   "./js/gemini_client.js",
   "./js/pdf_split.js",
@@ -11,6 +12,8 @@ var PRECACHE_ASSETS = [
   "./js/lightbox_gestures.js",
   "./js/quiz_reels.js",
   "./js/upload_staged.js",
+  "./js/library_ui.js",
+  "./js/chapters_ui.js",
   "./js/queue_ui.js",
   "./app.js"
 ];

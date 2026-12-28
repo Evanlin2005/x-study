@@ -199,10 +199,11 @@ module.exports = async function run_arch_guards(h) {
     assert(listHtml.includes("生成中"), "佇列中有任務的書卡須顯示生成中");
 
     // 4) 靜態通則：renderLibraryView 線性 Map 與 index.html data-action 零孤兒
-    const libStart = appSrc.indexOf("function renderLibraryView()");
-    const nextFnMatch = appSrc.slice(libStart + 30).match(/\n  (?:async )?function /);
-    const libEnd = nextFnMatch ? libStart + 30 + nextFnMatch.index : appSrc.length;
-    const libBody = appSrc.slice(libStart, libEnd);
+    const libUiSrc = fs.readFileSync(path.join(ROOT, "js", "library_ui.js"), "utf8");
+    const libStart = libUiSrc.indexOf("function renderLibraryView(");
+    const nextFnMatch = libUiSrc.slice(libStart + 30).match(/\n  (?:async )?function /);
+    const libEnd = nextFnMatch ? libStart + 30 + nextFnMatch.index : libUiSrc.length;
+    const libBody = libUiSrc.slice(libStart, libEnd);
     assert(libBody.includes("folderCounts") && libBody.includes("queueCountByBook"), "renderLibraryView 須使用線性計數 Map");
     assert(!libBody.includes("genQueue.filter("), "renderLibraryView 不得在書卡迴圈內線性 filter genQueue");
 
@@ -380,6 +381,148 @@ module.exports = async function run_arch_guards(h) {
     assert.strictEqual(env.sandbox._hasGlobalAutoScrollListener, true, "resetAllTransient 絕不可清除 bootGuards");
     rt.resetAllTransient();
     assert.strictEqual(env.sandbox.__xstudyResetting, false, "resetAllTransient 預設須歸零 __xstudyResetting");
+  });
+
+  await runTest("6A. XStudy.uiKit 掛載、ICONS 單色線條 SVG 無裝飾 Emoji 與 runWithBusyButton 防重入解鎖", async () => {
+    const env = createEnv();
+    const uiKit = env.sandbox.XStudy && env.sandbox.XStudy.uiKit;
+    assert(uiKit, "createEnv 沙盒須成功載入 XStudy.uiKit");
+    assert(typeof uiKit.showToast === "function", "uiKit.showToast 須為函式");
+    assert(typeof uiKit.runWithBusyButton === "function", "uiKit.runWithBusyButton 須為函式");
+    assert(typeof uiKit.startDriveOpProgress === "function", "uiKit.startDriveOpProgress 須為函式");
+    assert(typeof uiKit.positionPopoverMenu === "function", "uiKit.positionPopoverMenu 須為函式");
+    assert(typeof uiKit.closePopoverMenu === "function", "uiKit.closePopoverMenu 須為函式");
+
+    const iconKeys = Object.keys(uiKit.ICONS || {});
+    assert(iconKeys.length >= 10, "uiKit.ICONS 須至少收錄 10 個共用圖示，實際=" + iconKeys.length);
+    for (const k of iconKeys) {
+      const svg = uiKit.ICONS[k];
+      assert(typeof svg === "string" && svg.startsWith("<svg") && svg.endsWith("</svg>"), "圖示 " + k + " 必須為有效 <svg>...</svg>");
+      assert(!/[\p{Extended_Pictographic}\uFE0F\u200D]/u.test(svg), "圖示 " + k + " 不可含裝飾 Emoji");
+    }
+
+    const btn = { disabled: false, textContent: "測試執行", style: { opacity: "" } };
+    let rejectTask;
+    const p1 = uiKit.runWithBusyButton("uikit-lock", { btn, busyLabel: "進行中...", showSeconds: false }, () => new Promise((_, rej) => {
+      rejectTask = () => rej(new Error("boom"));
+    }));
+    assert.strictEqual(btn.disabled, true, "執行中按鈕須立即禁用");
+    const dup = await uiKit.runWithBusyButton("uikit-lock", { btn, busyLabel: "進行中..." }, async () => "bad");
+    assert.strictEqual(dup && dup.busy, true, "同鎖重入必須被阻擋");
+    rejectTask();
+    let caught = false;
+    try { await p1; } catch (e) { caught = true; }
+    assert.strictEqual(caught, true, "任務異常應照常向外拋出");
+    assert.strictEqual(btn.disabled, false, "異常後 finally 須強制解除禁用");
+    assert.strictEqual(btn.textContent, "測試執行", "異常後 finally 須還原按鈕文字");
+  });
+
+  await runTest("6B. XStudy.libraryUi 掛載、computeBookChapterStats 非連續章節線性統計", async () => {
+    const env = createEnv();
+    const libUi = env.sandbox.XStudy && env.sandbox.XStudy.libraryUi;
+    assert(libUi, "createEnv 沙盒須成功載入 XStudy.libraryUi");
+    assert(typeof libUi.renderLibraryView === "function", "libraryUi.renderLibraryView 須為函式");
+    assert(typeof libUi.bindLibraryDragToFolder === "function", "libraryUi.bindLibraryDragToFolder 須為函式");
+    assert(typeof libUi.moveBookToFolder === "function", "libraryUi.moveBookToFolder 須為函式");
+    assert(typeof libUi.openNewFolderDialog === "function", "libraryUi.openNewFolderDialog 須為函式");
+    assert(typeof libUi.openRenameBookDialog === "function", "libraryUi.openRenameBookDialog 須為函式");
+    assert(typeof libUi.openRenameFolderDialog === "function", "libraryUi.openRenameFolderDialog 須為函式");
+    assert(typeof libUi.openDeleteFolderDialog === "function", "libraryUi.openDeleteFolderDialog 須為函式");
+    assert(typeof libUi.openMoveBookDialog === "function", "libraryUi.openMoveBookDialog 須為函式");
+
+    const sampleBook = {
+      id: "b_gap",
+      chapters: [
+        { index: 2, status: "ready", postCount: 4 },
+        { index: 5, status: "pending", postCount: 0 }
+      ]
+    };
+    const cache = { "b_gap__2": { posts: [{}, {}, {}, {}, {}] } };
+    const stats = libUi.computeBookChapterStats(sampleBook, cache, (bid, idx) => bid + "__" + idx);
+    assert.strictEqual(stats.totalCh, 2, "總章數須為 2");
+    assert.strictEqual(stats.readyCount, 1, "已就緒章數須為 1");
+    assert.strictEqual(stats.totalTweets, 5, "貼文總數須優先取 cache.posts.length");
+  });
+
+  await runTest("6C. XStudy.chaptersUi 掛載與跳號教材 [2,5] 渲染安全（不混用陣列位置與真實 index）", async () => {
+    const env = createEnv();
+    const chUi = env.sandbox.XStudy && env.sandbox.XStudy.chaptersUi;
+    assert(chUi, "createEnv 沙盒須成功載入 XStudy.chaptersUi");
+    assert(typeof chUi.renderChaptersTab === "function", "chaptersUi.renderChaptersTab 須為函式");
+    assert(typeof chUi.openRenameChapterDialog === "function", "chaptersUi.openRenameChapterDialog 須為函式");
+    assert(typeof chUi.openChapterPopoverMenu === "function", "chaptersUi.openChapterPopoverMenu 須為函式");
+    assert(typeof chUi.openCoverageAuditDialog === "function", "chaptersUi.openCoverageAuditDialog 須為函式");
+    assert(typeof chUi.openChapterOmittedDialog === "function", "chaptersUi.openChapterOmittedDialog 須為函式");
+    assert(typeof chUi.openRegenDensityDialog === "function", "chaptersUi.openRegenDensityDialog 須為函式");
+    assert(typeof chUi.openChapterResplitModal === "function", "chaptersUi.openChapterResplitModal 須為函式");
+
+    const { api, getEl } = env;
+    api.state.books = [{
+      id: "b_gap_6c",
+      title: "跳號測試書",
+      chapters: [
+        { index: 2, title: "跳號章二", status: "ready", postCount: 3 },
+        { index: 5, title: "跳號章五", status: "ready", postCount: 7 },
+      ]
+    }];
+    api.state.currentBookId = "b_gap_6c";
+    api.state.selectedChapterIdx = 5;
+    api.renderChaptersTab();
+    const html = getEl("feed-container").innerHTML;
+    assert(html.includes('data-ch="2"') && html.includes('data-ch="5"'), "章節列表必須保留真實 data-ch=2 與 data-ch=5");
+    assert(!html.includes('data-ch="0"') && !html.includes('data-ch="1"'), "嚴禁將陣列位置 0/1 誤寫為 data-ch");
+    assert(html.includes("跳號章五") && html.includes("data-active-chapter=\"true\""), "目前閱讀中章節必須標記 data-active-chapter");
+  });
+
+  await runTest("E33. 全模組靜態紅線守門（app.js + 全部 js/*.js）：單一 visibilitychange、IIFE、1A 禁用紫色/裝飾 Emoji 與 localStorage 禁寫大型鍵", async () => {
+    const modFiles = getOrderedModuleScriptsFromHtml();
+    assert(modFiles.length >= 12, "須載入至少 12 支 js/*.js 模組，實際=" + modFiles.length);
+    const modContents = modFiles.map((f) => ({ file: f, src: fs.readFileSync(path.join(ROOT, f), "utf8") }));
+    const allFiles = [...modContents, { file: "app.js", src: appSrc }];
+
+    // 1) 全站僅允許 1 處 visibilitychange 監聽器註冊
+    let visCount = 0;
+    const visHits = [];
+    for (const f of allFiles) {
+      const m = f.src.match(/addEventListener\(\s*["']visibilitychange["']/g) || [];
+      if (m.length) { visCount += m.length; visHits.push(f.file + ":" + m.length); }
+    }
+    assert.strictEqual(visCount, 1, "全站僅允許 1 處 visibilitychange 監聽器，實際=" + visCount + " (" + visHits.join(", ") + ")");
+
+    // 2) 所有 js/*.js 皆須符合 IIFE 封裝、禁頂層裸宣告與 ESM import/export
+    for (const f of modContents) {
+      const trimmed = f.src.trim();
+      assert(/^\(\s*function\s*\(\s*global\s*\)\s*\{/.test(trimmed), f.file + " 必須以 (function (global) { 開頭");
+      assert(/\}\s*\)\s*\(\s*globalThis\s*\)\s*;?$/.test(trimmed), f.file + " 必須以 })(globalThis); 結尾");
+      const hasBareTopDecl = trimmed.split("\n").some((l) => /^(?:const|let|var|import|export)\s+/.test(l));
+      assert(!hasBareTopDecl, f.file + " 嚴禁出現頂層裸 const/let/var/import/export");
+      const hasEsm = /\bexport\s+(?:default|const|let|var|function|class|\{)|\bimport\s+[^(\n]+from\s+["']/.test(trimmed);
+      assert(!hasEsm, f.file + " 嚴禁使用 ESM import/export 語法");
+    }
+
+    // 3) 1A 視覺底線：禁紫色系色碼（涵蓋 app.js + 所有 js/*.js）
+    const purpleRe = /#(?:7c3aed|8b5cf6|a855f7|9333ea|6d28d9|5b21b6|c084fc|d8b4fe|a78bfa|7e22ce|6b21a8|581c87)\b/i;
+    for (const f of allFiles) {
+      assert(!purpleRe.test(f.src), f.file + " 不得新增紫色系色碼（違反 1A 視覺底線）");
+    }
+
+    // 4) 1A 視覺底線：UI 模組禁止新增裝飾性 Emoji（保留頭像/資料夾圖示/showToast 正規分類式/indexOf("🖼️") 等白名單）
+    const bannedUiEmojiRe = /[⚠️✅⏳📋🔄💡✨🔥⚡📌]/u;
+    for (const f of modContents) {
+      if (f.file === "js/ui_kit.js") continue; // showToast 內建正規分類式白名單
+      if (f.file === "js/prompts.js") continue; // AI prompt 文字規格
+      const stripped = f.src
+        .replace(/const\s+FALLBACK_EMOJIS\s*=\s*\[[^\]]*\];/g, "")
+        .replace(/indexOf\(["']🖼️["']\)/g, "")
+        .replace(/\/[^\n]*?\/[gimsuy]*/g, "");
+      assert(!bannedUiEmojiRe.test(stripped), f.file + " 不得含 UI 裝飾性 Emoji");
+    }
+
+    // 5) 全站禁止任何新模組將 books_v3 / profile_v3 寫入 localStorage
+    const badLsWriteRe = /localStorage\.setItem\([^)]*(?:books_v3|profile_v3)/;
+    for (const f of allFiles) {
+      assert(!badLsWriteRe.test(f.src), f.file + " 嚴禁將 books_v3 / profile_v3 寫入 localStorage");
+    }
   });
 
 };

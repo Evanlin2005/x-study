@@ -1,5 +1,15 @@
 # X-Study 開發歷程（DEVLOG）
 
+## 2026-12-28｜階段 6A–6D 最後一波高 ROI 清債與架構加固（維持 `v159`，未改 `DriveSync` / `PersistentDB`）
+- **測試全量通過：108/108**（`tests/regression.js` **65/65** 含新增 `6A`/`6B`/`6C`/`E33`、`tests/ui_stress.js` **16/16**、`tests/cloud_sync_stress.js` **15/15**、`tests/ui_quirks_stress.js` **12/12**）
+- **第三輪子系統拆檔（`app.js` `14,213 → 13,048` 行，本輪淨減 1,165 行；自 `15,552` 累計淨減 2,504 行）**：
+  - `js/ui_kit.js`（275 行，掛載 `XStudy.uiKit`）：集中提供 `ICONS`（13 個單色線條 SVG 圖示表）、`showToast`（保留正規分類式與判斷邏輯）、`runWithBusyButton`、`startDriveOpProgress`、`positionPopoverMenu`（嚴守 `v158` 240px 上限、`visualViewport`、`safe-area` 探測與 `zoom` 換算）與 `closePopoverMenu`。
+  - `js/library_ui.js`（517 行，掛載 `XStudy.libraryUi`）：書櫃渲染（維持線性計數 `folderMap`/`folderCounts`/`queueCountByBook`）、資料夾頁籤、長按拖曳移資料夾與新增／改名／刪除／移動對話框，沿用 `XStudy.uiKit.ICONS`。
+  - `js/chapters_ui.js`（613 行，掛載 `XStudy.chaptersUi`）：章節列表渲染（嚴守非連續章節共用索引）、附圖覆蓋率體檢與遺漏明細彈窗、`#ch-popover-menu` 組裝定位、換密度重寫與重切分彈窗 UI。
+- **全部 12 支無打包 IIFE 模組（合計 4,921 行，全數 12/12 通過 IIFE 封裝檢查）**：`js/runtime.js`（141）、`js/ui_kit.js`（275）、`js/prompts.js`（311）、`js/gemini_client.js`（358）、`js/pdf_split.js`（746）、`js/post_render.js`（470）、`js/lightbox_gestures.js`（440）、`js/quiz_reels.js`（403）、`js/upload_staged.js`（252）、`js/library_ui.js`（517）、`js/chapters_ui.js`（613）、`js/queue_ui.js`（395）。
+- **死碼審慎清理（移除 5 支 100% 零引用死碼）**：`buildGasFetchOptions`、`recordPostInteraction`、`closeAllModals`、`findNextReadyChapterIdx`、`getGranularityLabel`；保守保留 2 支待人工確認項目（`resetDriveFolderCache`、`generatePendingChaptersForBook`）。
+- **全站守門補盲 `E33`＋體檢升級**：升級 `scripts/code_index.js --audit` 新增超長函式（>150 行）、全倉候選零引用函式交叉比對與 `js/*.js` IIFE 檢查；於 `tests/reg/arch_guards.js` 新增 `E33` 將單一 `visibilitychange`、IIFE／禁 ESM、1A 禁用紫色與裝飾 Emoji、以及 `localStorage` 禁寫 `books_v3`/`profile_v3` 升級覆蓋 **`app.js` ＋ 全部 12 支 `js/*.js`**。
+
 ## 2026-12-28｜階段 4A–4E 無打包拆檔與 v159 封版基準
 
 ### 階段 5A–5D 第二輪清債與架構優化（維持 `v159`，未改 `DriveSync` / `PersistentDB`）

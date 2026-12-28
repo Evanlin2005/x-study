@@ -162,11 +162,11 @@ module.exports = async function run_core_render(h) {
     assert.strictEqual(api.moveBookToFolder("b1", "uncategorized"), true, "移回未分類應成功");
     assert.strictEqual(api.state.books[0].folderId, "", "移回未分類應正規化為空字串");
 
-    const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
-    assert(appSrc.includes('data-name-id="dlg-rn-name"'), "重命名資料夾對話框須具備 AI 選 Emoji 按鈕");
-    assert(appSrc.includes('"ai-folder-emoji"') && appSrc.includes('"ai-book-title"') && appSrc.includes('"ai-ch-title"'), "三支 AI 命名須納入 runWithBusyButton");
-    assert(appSrc.includes('closeModal("chapter-adjust-modal")'), "重切分確認送出後須自動關閉彈窗");
-    assert(appSrc.includes("bindLibraryDragToFolder"), "書櫃須具備長按拖曳進資料夾引擎");
+    const allFrontendSrc = h.getAllFrontendSource();
+    assert(allFrontendSrc.includes('data-name-id="dlg-rn-name"'), "重命名資料夾對話框須具備 AI 選 Emoji 按鈕");
+    assert(allFrontendSrc.includes('"ai-folder-emoji"') && allFrontendSrc.includes('"ai-book-title"') && allFrontendSrc.includes('"ai-ch-title"'), "三支 AI 命名須納入 runWithBusyButton");
+    assert(allFrontendSrc.includes('closeModal("chapter-adjust-modal")'), "重切分確認送出後須自動關閉彈窗");
+    assert(allFrontendSrc.includes("bindLibraryDragToFolder"), "書櫃須具備長按拖曳進資料夾引擎");
   });
 
   await runTest("E21. v156 批次5通則：非連續章節共用索引、佇列實移數、跳號換章/進度條與跨裝置章節清空防呆", async () => {
@@ -477,8 +477,9 @@ module.exports = async function run_core_render(h) {
     const rsuBody = usSrc.slice(rsuStart, rsuNext ? rsuStart + 30 + rsuNext.index : usSrc.length);
     assert(rsuBody.includes("new Map()") && !rsuBody.includes("state.books.find("), "renderStagedUploads 須使用 Map 線性比對 contentHash");
     assert(!rsuBody.includes("🖼️"), "renderStagedUploads 不得含裝飾性 Emoji");
-    assert(appSrc.includes('data-action="gen-ch" data-book-id="'), "章節列 gen-ch 按鈕須帶 data-book-id");
-    assert(appSrc.includes('data-action="open-ch" data-book-id="'), "章節列 open-ch 按鈕須帶 data-book-id");
+    const allFrontendSrc = h.getAllFrontendSource();
+    assert(allFrontendSrc.includes('data-action="gen-ch" data-book-id="'), "章節列 gen-ch 按鈕須帶 data-book-id");
+    assert(allFrontendSrc.includes('data-action="open-ch" data-book-id="'), "章節列 open-ch 按鈕須帶 data-book-id");
 
     const sliceAction = (name) => {
       const marker = '"' + name + '": ';

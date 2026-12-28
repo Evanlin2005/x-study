@@ -337,98 +337,7 @@
   }
 
   function showToast(msg, onClick) {
-    const strMsg = String(msg || "");
-    if (
-      localStorage.getItem("xstudy_mute_toasts") !== "0" &&
-      !/❌|失敗|錯誤|無法|異常|⚠️|過期|💡|✨|✅|限流|逾時|離線|無效|暫停|待續期|尚未生成|點此/.test(strMsg)
-    )
-      return;
-    const wrap = document.getElementById("toast-wrap");
-    if (!wrap) return;
-    const el = document.createElement("div");
-    let toastType = "";
-    if (/❌|失敗|錯誤|無法|異常|⚠️|過期|限流|逾時|離線|無效/.test(strMsg)) {
-      toastType = " toast-err";
-    } else if (/✅|成功|完成|完畢|已複製|已更新|已套用|已同步|已刪除|已重新命名|已儲存|已切換|已停止/.test(strMsg)) {
-      toastType = " toast-ok";
-    }
-    el.className = "toast-item" + toastType;
-    let cleanMsg = strMsg;
-    if (!/Emoji/i.test(strMsg)) {
-      cleanMsg = strMsg.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, "").replace(/\s{2,}/g, " ").trim();
-    }
-    el.textContent = cleanMsg || strMsg;
-    if (typeof onClick === "function") {
-      el.style.cursor = "pointer";
-      el.addEventListener("click", function () {
-        onClick();
-        el.remove();
-      });
-    }
-
-    let startX = 0, startY = 0, currentX = 0, currentY = 0, isDragging = false;
-    let autoDismissTimer = null;
-
-    function scheduleDismiss(delay) {
-      if (autoDismissTimer) clearTimeout(autoDismissTimer);
-      autoDismissTimer = setTimeout(function () {
-        if (el.parentNode) {
-          el.style.opacity = "0";
-          el.style.transform = "translateY(-12px)";
-          setTimeout(function () { if (el.parentNode) el.remove(); }, 220);
-        }
-      }, delay);
-    }
-
-    const dismissDelay = toastType === " toast-err" ? 3600 : 2400;
-    scheduleDismiss(dismissDelay);
-
-    el.addEventListener("pointerdown", function (e) {
-      isDragging = true;
-      startX = e.clientX;
-      startY = e.clientY;
-      currentX = 0;
-      currentY = 0;
-      try { el.setPointerCapture(e.pointerId); } catch (err) {}
-      if (autoDismissTimer) {
-        clearTimeout(autoDismissTimer);
-        autoDismissTimer = null;
-      }
-    });
-
-    el.addEventListener("pointermove", function (e) {
-      if (!isDragging) return;
-      currentX = e.clientX - startX;
-      currentY = e.clientY - startY;
-      el.style.transform = "translate(" + currentX + "px, " + currentY + "px)";
-      el.style.opacity = String(Math.max(0.3, 1 - Math.abs(currentY) / 120));
-    });
-
-    function endDrag(e) {
-      if (!isDragging) return;
-      isDragging = false;
-      try { el.releasePointerCapture(e.pointerId); } catch (err) {}
-      if (currentY < -24 || Math.abs(currentX) > 55 || currentY > 40) {
-        el.style.transition = "transform 0.2s ease, opacity 0.2s ease";
-        el.style.transform = "translate(" + currentX + "px, " + (currentY < 0 ? -80 : 80) + "px)";
-        el.style.opacity = "0";
-        setTimeout(function () { if (el.parentNode) el.remove(); }, 200);
-      } else {
-        el.style.transition = "transform 0.2s ease, opacity 0.2s ease";
-        el.style.transform = "translate(0, 0)";
-        el.style.opacity = "0.95";
-        setTimeout(function () {
-          el.style.transition = "";
-        }, 200);
-        scheduleDismiss(2000);
-      }
-    }
-
-    el.addEventListener("pointerup", endDrag);
-    el.addEventListener("pointercancel", endDrag);
-
-    wrap.innerHTML = "";
-    wrap.appendChild(el);
+    return window.XStudy.uiKit.showToast(msg, onClick);
   }
 
   // =========================================================================
@@ -680,16 +589,6 @@
       document.head.appendChild(sc);
     });
     return pdfJsLoading;
-  }
-
-  function buildGasFetchOptions(payload) {
-    return {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify(payload),
-      redirect: "follow",
-      mode: "cors",
-    };
   }
 
   function validateGasUrl(url) {
@@ -1859,15 +1758,6 @@
     if (bookId && !p.bookId) p.bookId = bookId;
     if (chIdx !== undefined && (p.chIdx === undefined || p.chIdx === 0)) p.chIdx = Number(chIdx);
     return p;
-  }
-
-  function recordPostInteraction(pid) {
-    if (!pid) return;
-    const pSig = ensurePostSignal(pid);
-    if (pSig) {
-      pSig.interactCount = (pSig.interactCount || 0) + 1;
-      markBehaviorSignalModified();
-    }
   }
 
   function getPostIndexInFeed(postId) {
@@ -3814,15 +3704,6 @@
     syncBodyScrollLock();
     if (id === "settings-modal" && typeof syncSettingsQueueTicker === "function") syncSettingsQueueTicker();
   }
-  function closeAllModals() {
-    document
-      .querySelectorAll(".modal-backdrop, .lightbox-backdrop, .dialog-backdrop")
-      .forEach(function (m) {
-        m.classList.add("hidden");
-      });
-    syncBodyScrollLock();
-    if (typeof syncSettingsQueueTicker === "function") syncSettingsQueueTicker();
-  }
   function openDrawer() {
     updateDrawerInfo();
     document.getElementById("drawer-backdrop").classList.remove("hidden");
@@ -3847,8 +3728,7 @@
     syncBodyScrollLock();
   }
   function closeChPopover() {
-    const p = document.getElementById("ch-popover-menu");
-    if (p) p.remove();
+    window.XStudy.uiKit.closePopoverMenu("ch-popover-menu");
   }
 
   if (!window._v125EscBound) {
@@ -4124,13 +4004,6 @@
     state.chapterStats[k] = cs;
     persistIndexOnly();
   }
-  function findNextReadyChapterIdx(book, curIdx) {
-    if (!book || !book.chapters) return -1;
-    for (let i = curIdx + 1; i < book.chapters.length; i++) {
-      if (book.chapters[i] && book.chapters[i].status === "ready") return i;
-    }
-    return -1;
-  }
   function getChapterStatsText(book, ch, mapIdx) {
     const cIdx = getChapterIdx(ch, mapIdx);
     const k = chKey(book.id, cIdx);
@@ -4270,174 +4143,37 @@
     return buildRoundDividerHTML(renderedRounds, book);
   }
 
+  function _getChaptersUiDeps() {
+    return {
+      getState: function () { return state; },
+      getCurrentBook: getCurrentBook,
+      getChapterCache: function () { return chapterCache; },
+      getGenQueue: function () { return genQueue; },
+      getActiveGenTask: function () { return activeGenTask; },
+      getAiSplittingBookIds: function () { return aiSplittingBookIds; },
+      getResplittingBookIds: function () { return resplittingBookIds; },
+      getDensityPresets: function () { return GEN_DENSITY_PRESETS; },
+      getChapterIdx: getChapterIdx,
+      findChapterByIdx: findChapterByIdx,
+      chKey: chKey,
+      escapeHtml: escapeHtml,
+      showToast: showToast,
+      getChapterStatsText: getChapterStatsText,
+      normalizeGenDensity: normalizeGenDensity,
+      ensureChapter: ensureChapter,
+      openCustomDialog: openCustomDialog,
+      openModal: openModal,
+      executeChapterResplit: executeChapterResplit,
+      resetAiChTitleCache: function (key) {
+        aiChTitleCache = [];
+        aiChTitleIdx = 0;
+        aiChLastKey = key;
+      },
+    };
+  }
+
   function renderChaptersTab() {
-    const sentinel = document.getElementById("scroll-sentinel");
-    if (sentinel) {
-      sentinel.style.display = "none";
-      sentinel.classList.add("hidden");
-    }
-    const book = getCurrentBook();
-    const feed = document.getElementById("feed-container");
-    if (!book || !feed) return;
-    const _preserveScrollY = feed.querySelector('[data-active-chapter]') ? window.scrollY : null;
-    const pendingCount = book.chapters.filter(function (c, idx) {
-      const chIdx =
-        c.index !== undefined && c.index !== null
-          ? c.index
-          : c.idx !== undefined && c.idx !== null
-            ? c.idx
-            : idx;
-      const cache = chapterCache[chKey(book.id, chIdx)];
-      const postCount =
-        cache && Array.isArray(cache.posts)
-          ? cache.posts.length
-          : c.postCount || 0;
-      return !(postCount > 0);
-    }).length;
-
-    const activeForThisBook = (activeGenTask && String(activeGenTask.bookId) === String(book.id)) ? 1 : 0;
-    const queueForThisBook = genQueue.filter(function (item) { return String(item.bookId) === String(book.id); }).length;
-    const pendingInQueue = activeForThisBook + queueForThisBook;
-    const unqueuedPending = book.chapters.filter(function (c, idx) {
-      const chIdx = c.index !== undefined && c.index !== null ? c.index : (c.idx !== undefined && c.idx !== null ? c.idx : idx);
-      const k = chKey(book.id, chIdx);
-      const cache = chapterCache[k];
-      const hasPosts = (cache && Array.isArray(cache.posts) && cache.posts.length > 0) || (c.postCount || 0) > 0;
-      const isActive = activeGenTask && String(activeGenTask.bookId) === String(book.id) && Number(activeGenTask.chapterIdx) === Number(chIdx);
-      const isInQueue = genQueue.some(function (item) { return String(item.bookId) === String(book.id) && Number(item.chapterIdx) === Number(chIdx); });
-      return !hasPosts && !isActive && !isInQueue;
-    }).length;
-
-    let chaptersBatchBtnHTML = "";
-    if (pendingCount > 0 || pendingInQueue > 0) {
-      const flashIcon = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
-      const stopSquareIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>';
-      if (pendingInQueue > 0) {
-        const addRemBtnHTML = unqueuedPending > 0
-          ? '<button class="btn" style="min-height:32px; padding:5px 10px; font-size:12px; font-weight:700; background:var(--text); color:var(--bg); border-radius:9999px; border:none; display:inline-flex; align-items:center; gap:4px;" data-action="lib-gen" data-book-id="' + escapeHtml(book.id) + '" type="button">' + flashIcon + ' 補排剩餘 (' + unqueuedPending + ')</button>'
-          : '';
-        chaptersBatchBtnHTML = '<div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; justify-content:flex-end;">' +
-          addRemBtnHTML +
-          '<button class="btn" style="min-height:32px; padding:5px 10px; font-size:12px; font-weight:700; background:var(--xblue-soft); color:var(--xblue); border:1px solid var(--xblue); border-radius:9999px; display:inline-flex; align-items:center; gap:4px;" data-action="gen-status-hint" data-book-id="' + escapeHtml(book.id) + '" type="button">生成中 (剩 ' + pendingInQueue + ')</button>' +
-          '<button class="x-ico-btn" style="width:32px; height:32px;" data-action="stop-gen" type="button" data-tip="停止生成">' + stopSquareIcon + '</button>' +
-          '</div>';
-      } else {
-        chaptersBatchBtnHTML = '<button class="btn" style="min-height:32px; padding:5px 12px; font-size:12px; font-weight:700; background:var(--text); color:var(--bg); border-radius:9999px; border:none; display:inline-flex; align-items:center; gap:5px;" data-action="lib-gen" data-book-id="' + escapeHtml(book.id) + '" type="button">' + flashIcon + ' 生成全部待處理 (' + pendingCount + ')</button>';
-      }
-    }
-
-    if (book && aiSplittingBookIds.has(String(book.id))) {
-      feed.innerHTML =
-        '<div style="padding:10px 12px; border:1px solid var(--xblue); border-radius:10px; background:var(--xblue-soft); color:var(--xblue); font-size:12.5px; font-weight:700;">正在背景進行 AI 語意切章與命名，完成後將自動開始生成前 2 章…</div>';
-      return;
-    }
-
-    const scissorsIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>';
-    const resplitBtnHTML = '<button class="x-ico-btn" data-action="open-chapter-resplit" type="button" data-tip="重新切分章節">' + scissorsIcon + '</button>';
-
-    feed.innerHTML =
-      '<div style="padding:14px; display:flex; flex-direction:column; gap:10px;">' +
-      '<div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">' +
-      '  <span style="font-size:13px; color:var(--text-muted); font-weight:700;">共 ' +
-      book.chapters.length +
-      " 個實質章節</span>" +
-      '<div style="display:flex; gap:6px; align-items:center;">' +
-      resplitBtnHTML +
-      chaptersBatchBtnHTML +
-      "</div></div>" +
-      book.chapters
-        .map(function (ch, _chMapIdx) {
-          const chIdx =
-            ch.index !== undefined && ch.index !== null
-              ? ch.index
-              : ch.idx !== undefined && ch.idx !== null
-                ? ch.idx
-                : _chMapIdx;
-          const cache = chapterCache[chKey(book.id, chIdx)];
-          const postCount =
-            cache && Array.isArray(cache.posts)
-              ? cache.posts.length
-              : ch.postCount || 0;
-          const isReady = postCount > 0;
-          const isCurrent = Number(state.selectedChapterIdx) === Number(chIdx);
-
-          const isActiveTask = activeGenTask && String(activeGenTask.bookId) === String(book.id) && Number(activeGenTask.chapterIdx) === Number(chIdx);
-          const isInQueueTask = genQueue.some(function (item) { return String(item.bookId) === String(book.id) && Number(item.chapterIdx) === Number(chIdx); });
-
-          const spinner = '<span class="x-ch-spin"></span>';
-          const clockIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
-          const ellipsisIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>';
-          const menuBtnHTML = '<button class="x-ico-btn" style="width:32px; height:32px; border:none; background:transparent;" data-action="open-ch-menu" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + chIdx + '" type="button" data-tip="章節操作">' + ellipsisIcon + '</button>';
-
-          let chActionBtnHTML = "";
-          if (isActiveTask) {
-            chActionBtnHTML = '<button class="btn" style="min-height:30px; padding:4px 10px; font-size:12px; font-weight:700; background:var(--surface-hover, rgba(15,20,25,0.06)); color:var(--text); border:1px solid var(--border); border-radius:9999px; display:inline-flex; align-items:center; gap:5px;" data-action="gen-status-hint" type="button">' + spinner + ' 生成中</button>';
-          } else if (isInQueueTask) {
-            chActionBtnHTML = '<button class="btn" style="min-height:30px; padding:4px 10px; font-size:12px; font-weight:600; background:transparent; color:var(--text-muted); border:1px solid var(--border); border-radius:9999px; display:inline-flex; align-items:center; gap:4px;" disabled>' + clockIcon + ' 排隊</button>';
-          } else if (!isReady) {
-            chActionBtnHTML = '<div style="display:flex; align-items:center; gap:4px;">' +
-              '<button class="btn" style="min-height:30px; padding:4px 12px; font-size:12px; font-weight:700; background:var(--text); color:var(--bg); border-radius:9999px; border:none;" data-action="gen-ch" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + chIdx + '" type="button">生成</button>' +
-              menuBtnHTML +
-              '</div>';
-          } else {
-            chActionBtnHTML = menuBtnHTML;
-          }
-
-          const statsTxt = getChapterStatsText(book, ch, _chMapIdx);
-          const chDensityCode = ch.genDensity || (cache && cache.genDensity) || "";
-          const chDensityCfg = chDensityCode && GEN_DENSITY_PRESETS[chDensityCode] ? GEN_DENSITY_PRESETS[chDensityCode] : null;
-          const chOmittedCount = typeof ch.omittedCount === "number"
-            ? ch.omittedCount
-            : (cache && Array.isArray(cache.omittedNotes) ? cache.omittedNotes.length : 0);
-          const chCovPct = typeof ch.coveragePercent === "number"
-            ? ch.coveragePercent
-            : (cache && cache.coverageAudit && typeof cache.coverageAudit.percent === "number" ? cache.coverageAudit.percent : null);
-          const metaPills = [];
-          if (isReady && chDensityCfg) {
-            metaPills.push('<span class="ch-meta-pill">' + escapeHtml(chDensityCfg.shortLabel) + '</span>');
-          }
-          if (isReady) {
-            if (chCovPct !== null) {
-              metaPills.push('<button type="button" class="ch-meta-pill ch-meta-pill-btn ch-meta-pill-cov" data-action="view-ch-coverage" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + chIdx + '">覆蓋 ' + Math.round(chCovPct) + '%</button>');
-            } else {
-              metaPills.push('<button type="button" class="ch-meta-pill ch-meta-pill-btn" data-action="audit-ch-coverage" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + chIdx + '">覆蓋率體檢</button>');
-            }
-            if (chOmittedCount > 0) {
-              metaPills.push('<button type="button" class="ch-meta-pill ch-meta-pill-btn" data-action="view-ch-omitted" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + chIdx + '">略過 ' + chOmittedCount + ' 項</button>');
-            }
-          }
-          const chMetaPillsHTML = metaPills.length ? ('<div class="ch-meta-pills">' + metaPills.join("") + '</div>') : "";
-          const chRowActionsHTML = '<div class="chapter-row-actions">' + chActionBtnHTML + '</div>';
-          return (
-            '<div class="book-card x-list-row' +
-            (isCurrent ? " active-book" : "") +
-            '" data-chapter-row="true" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + chIdx + '"' + (isCurrent ? ' data-active-chapter="true"' : '') + '><div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">' +
-            '<div style="flex:1; min-width:0;">' +
-            (isReady
-              ? '<div data-action="open-ch" data-book-id="' + escapeHtml(book.id) + '" data-ch="' +
-                chIdx +
-                '" style="cursor:pointer;">'
-              : '<div>') +
-            '<div style="font-weight:800; font-size:14.5px; display:flex; align-items:center; gap:6px;">' +
-            escapeHtml(ch.title) +
-            (isCurrent
-              ? '<span class="chapter-tag" style="background:var(--xblue-soft); color:var(--xblue); font-size:11px; padding:2px 6px; border-radius:4px; font-weight:700;">閱讀中</span>'
-              : "") +
-            '</div><div style="font-size:12px; color:var(--text-muted); display:flex; align-items:center; flex-wrap:wrap; gap:2px;">' +
-            (isReady
-              ? postCount + " 則推文" + statsTxt
-              : "待生成" + statsTxt) +
-            "</div></div>" +
-            chMetaPillsHTML +
-            "</div>" +
-            chRowActionsHTML +
-            "</div></div>"
-          );
-        })
-        .join("") +
-      "</div>";
-
-    if (_preserveScrollY !== null) { window.scrollTo(0, _preserveScrollY); }
+    return window.XStudy.chaptersUi.renderChaptersTab(_getChaptersUiDeps());
   }
 
   async function prefetchNextChapterIfNeeded(book, curChIdx, triggerGen) {
@@ -4738,360 +4474,49 @@
   // =========================================================================
   // 10. 教材庫、自訂資料夾 CRUD、刪除教材、移動資料夾、單本匯出
   // =========================================================================
+  function _getLibraryUiDeps() {
+    return {
+      getState: function () { return state; },
+      getChapterCache: function () { return chapterCache; },
+      chKey: chKey,
+      getGenQueue: function () { return genQueue; },
+      getActiveGenTask: function () { return activeGenTask; },
+      getFolderById: getFolderById,
+      getFolderDisplay: getFolderDisplay,
+      escapeHtml: escapeHtml,
+      showToast: showToast,
+      persistIndexOnly: persistIndexOnly,
+      renderLibraryView: renderLibraryView,
+      moveBookToFolder: moveBookToFolder,
+      openCustomDialog: openCustomDialog,
+      enqueueIndexSync: function () {
+        if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
+          DriveSync.enqueueIndex();
+        }
+      },
+      resetAiFolderEmojiCache: function () {
+        aiFolderEmojiCache = [];
+        aiFolderEmojiIdx = 0;
+        aiFolderLastPromptName = "";
+      },
+      resetAiBookTitleCache: function (bookId) {
+        aiBookTitleCache = [];
+        aiBookTitleIdx = 0;
+        aiBookLastId = bookId;
+      },
+    };
+  }
+
   function moveBookToFolder(bookId, fid) {
-    const b = state.books.find(function (x) {
-      return String(x.id) === String(bookId);
-    });
-    if (!b) return false;
-    const nextFid = !fid || fid === "uncategorized" ? "" : String(fid);
-    const curFid = !b.folderId || b.folderId === "uncategorized" || !getFolderById(b.folderId) ? "" : String(b.folderId);
-    if (curFid === nextFid) {
-      const sameName = nextFid ? ((getFolderById(nextFid) && getFolderById(nextFid).name) || "該資料夾") : "未分類";
-      showToast("「" + (b.title || "教材") + "」已在「" + sameName + "」中");
-      return false;
-    }
-    b.folderId = nextFid;
-    b.updatedAt = Date.now();
-    persistIndexOnly();
-    renderLibraryView();
-    if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
-      DriveSync.enqueueIndex();
-    }
-    const targetFolder = nextFid ? getFolderById(nextFid) : null;
-    const targetName = targetFolder ? targetFolder.name : "未分類";
-    showToast("已將「" + (b.title || "教材") + "」移至「" + targetName + "」");
-    return true;
+    return window.XStudy.libraryUi.moveBookToFolder(bookId, fid, _getLibraryUiDeps());
   }
 
   function bindLibraryDragToFolder() {
-    if (typeof document === "undefined" || window.__libDragToFolderBound) return;
-    window.__libDragToFolderBound = true;
-    let pressTimer = null;
-    let dragging = false;
-    let dragBookId = "";
-    let dragCard = null;
-    let ghostEl = null;
-    let activePill = null;
-    let startX = 0, startY = 0, lastX = 0, lastY = 0;
-    let suppressClickUntil = 0;
-
-    function findDropFolderPill(x, y) {
-      const bar = document.getElementById("lib-folder-bar");
-      if (!bar) return null;
-      const pills = bar.querySelectorAll('.folder-pill[data-action="lib-filter-folder"]');
-      if (typeof document.elementFromPoint === "function") {
-        const hit = document.elementFromPoint(x, y);
-        const hitPill = hit && hit.closest ? hit.closest('#lib-folder-bar .folder-pill[data-action="lib-filter-folder"]') : null;
-        if (hitPill && hitPill.dataset && hitPill.dataset.fid !== "all") return hitPill;
-      }
-      for (let i = 0; i < pills.length; i++) {
-        const p = pills[i];
-        if (!p.dataset || p.dataset.fid === "all") continue;
-        const r = p.getBoundingClientRect ? p.getBoundingClientRect() : null;
-        if (r && x >= r.left - 4 && x <= r.right + 4 && y >= r.top - 4 && y <= r.bottom + 4) return p;
-      }
-      return null;
-    }
-
-    function setHoverPill(pill) {
-      if (activePill && activePill !== pill) activePill.classList.remove("drop-target-hover");
-      activePill = pill || null;
-      if (activePill) activePill.classList.add("drop-target-hover");
-    }
-
-    function cleanupDrag() {
-      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
-      if (dragCard) dragCard.classList.remove("lib-dragging-card");
-      if (ghostEl && ghostEl.parentNode) ghostEl.parentNode.removeChild(ghostEl);
-      ghostEl = null;
-      setHoverPill(null);
-      const bar = document.getElementById("lib-folder-bar");
-      if (bar) bar.classList.remove("lib-drag-active");
-      dragging = false;
-      dragBookId = "";
-      dragCard = null;
-    }
-
-    document.addEventListener("pointerdown", function () {
-      suppressClickUntil = 0;
-    }, true);
-
-    document.addEventListener("click", function (ev) {
-      if (suppressClickUntil && Date.now() < suppressClickUntil) {
-        ev.stopImmediatePropagation();
-        ev.preventDefault();
-        suppressClickUntil = 0;
-      }
-    }, true);
-
-    document.addEventListener("pointerdown", function (ev) {
-      if (ev.button !== undefined && ev.button !== 0) return;
-      const card = ev.target && ev.target.closest ? ev.target.closest("#library-list .book-card[data-book-id]") : null;
-      if (!card) return;
-      if (ev.target.closest && ev.target.closest("button, input, select, a")) return;
-      cleanupDrag();
-      startX = lastX = ev.clientX;
-      startY = lastY = ev.clientY;
-      dragCard = card;
-      dragBookId = card.dataset.bookId || "";
-      if (!dragBookId) { cleanupDrag(); return; }
-      pressTimer = setTimeout(function () {
-        pressTimer = null;
-        if (!dragCard || !dragCard.isConnected) { cleanupDrag(); return; }
-        dragging = true;
-        if (typeof navigator !== "undefined" && navigator.vibrate) {
-          try { navigator.vibrate(15); } catch (_) {}
-        }
-        dragCard.classList.add("lib-dragging-card");
-        const bar = document.getElementById("lib-folder-bar");
-        if (bar) bar.classList.add("lib-drag-active");
-        const b = state.books.find(function (x) { return String(x.id) === String(dragBookId); });
-        ghostEl = document.createElement("div");
-        ghostEl.className = "lib-drag-ghost";
-        ghostEl.textContent = "移至資料夾：" + ((b && b.title) || "教材");
-        ghostEl.style.left = lastX + "px";
-        ghostEl.style.top = (lastY - 22) + "px";
-        document.body.appendChild(ghostEl);
-        setHoverPill(findDropFolderPill(lastX, lastY));
-      }, 280);
-    });
-
-    document.addEventListener("pointermove", function (ev) {
-      lastX = ev.clientX;
-      lastY = ev.clientY;
-      if (pressTimer && !dragging) {
-        if (Math.abs(ev.clientX - startX) > 8 || Math.abs(ev.clientY - startY) > 8) {
-          clearTimeout(pressTimer);
-          pressTimer = null;
-          dragCard = null;
-          dragBookId = "";
-        }
-        return;
-      }
-      if (!dragging) return;
-      if (ghostEl) {
-        ghostEl.style.left = ev.clientX + "px";
-        ghostEl.style.top = (ev.clientY - 22) + "px";
-      }
-      setHoverPill(findDropFolderPill(ev.clientX, ev.clientY));
-    });
-
-    document.addEventListener("touchmove", function (ev) {
-      if (dragging && ev.cancelable) ev.preventDefault();
-    }, { passive: false });
-
-    function finishLibDrag(ev) {
-      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
-      if (!dragging) {
-        dragCard = null;
-        dragBookId = "";
-        return;
-      }
-      const bId = dragBookId;
-      const dropPill = (ev && ev.type === "pointerup")
-        ? (activePill || findDropFolderPill(ev.clientX, ev.clientY))
-        : null;
-      suppressClickUntil = Date.now() + 450;
-      cleanupDrag();
-      if (dropPill && dropPill.dataset && dropPill.dataset.fid && dropPill.dataset.fid !== "all") {
-        moveBookToFolder(bId, dropPill.dataset.fid);
-      }
-    }
-
-    document.addEventListener("pointerup", finishLibDrag);
-    document.addEventListener("pointercancel", finishLibDrag);
+    return window.XStudy.libraryUi.bindLibraryDragToFolder(_getLibraryUiDeps());
   }
 
   function renderLibraryView() {
-    bindLibraryDragToFolder();
-    const folderBar = document.getElementById("lib-folder-bar");
-    const folderActions = document.getElementById("lib-folder-actions");
-    const folderLabel = document.getElementById("lib-active-folder-label");
-    const list = document.getElementById("library-list");
-    if (!folderBar || !list) return;
-
-    const folderMap = Object.create(null);
-    (state.folders || []).forEach(function (f) {
-      if (f && f.id) folderMap[f.id] = f;
-    });
-    const folderCounts = Object.create(null);
-    let uncatCount = 0;
-    (state.books || []).forEach(function (b) {
-      if (b && b.folderId && folderMap[b.folderId]) {
-        folderCounts[b.folderId] = (folderCounts[b.folderId] || 0) + 1;
-      } else {
-        uncatCount++;
-      }
-    });
-    const totalCount = state.books.length;
-
-    let fHtml =
-      '<button class="folder-pill ' +
-      (state.libFolderFilter === "all" ? "active" : "") +
-      '" data-action="lib-filter-folder" data-fid="all" type="button">全部教材 (' +
-      totalCount +
-      ")</button>";
-    fHtml +=
-      '<button class="folder-pill ' +
-      (state.libFolderFilter === "uncategorized" ? "active" : "") +
-      '" data-action="lib-filter-folder" data-fid="uncategorized" type="button">未分類 (' +
-      uncatCount +
-      ")</button>";
-    (state.folders || []).forEach(function (f) {
-      const cnt = folderCounts[f.id] || 0;
-      fHtml +=
-        '<button class="folder-pill ' +
-        (state.libFolderFilter === f.id ? "active" : "") +
-        '" data-action="lib-filter-folder" data-fid="' +
-        escapeHtml(f.id) +
-        '" type="button" style="display:inline-flex; align-items:center; gap:6px;">' +
-        escapeHtml(f.icon + " " + f.name) +
-        " (" +
-        cnt +
-        ")" +
-        '<span data-action="delete-folder" data-fid="' + escapeHtml(f.id) + '" data-fname="' + escapeHtml(f.name) + '" style="font-size:12px; opacity:0.8; padding:0 2px; cursor:pointer;" onclick="event.stopPropagation();" title="刪除資料夾">×</span>' +
-        "</button>";
-    });
-    fHtml +=
-      '<button class="folder-pill" style="color:var(--xblue); border-color:var(--xblue);" data-action="open-new-folder" type="button">+ 新增資料夾</button>';
-    folderBar.innerHTML = fHtml;
-
-    const activeCustomFolder = getFolderById(state.libFolderFilter);
-    if (folderActions) {
-      folderActions.classList.toggle("hidden", !activeCustomFolder);
-      if (activeCustomFolder && folderLabel) {
-        folderLabel.textContent =
-          activeCustomFolder.icon + " " + activeCustomFolder.name;
-      }
-    }
-
-    document
-      .querySelectorAll("#lib-status-filters button")
-      .forEach(function (b) {
-        const active = b.dataset.status === state.libStatusFilter;
-        b.className = active ? "pill pill-blue" : "pill pill-sync";
-      });
-
-    const qEl = document.getElementById("lib-search");
-    const q = ((qEl && qEl.value) || "").trim().toLowerCase();
-
-    const getBookChapterStats = function (b) {
-      const totalCh = (b.chapters || []).length;
-      let readyCount = 0;
-      let totalTweets = 0;
-      (b.chapters || []).forEach(function (c, idx) {
-        const chIdx =
-          c.index !== undefined && c.index !== null
-            ? c.index
-            : c.idx !== undefined && c.idx !== null
-              ? c.idx
-              : idx;
-        const cache = chapterCache[chKey(b.id, chIdx)];
-        const postCount =
-          cache && Array.isArray(cache.posts)
-            ? cache.posts.length
-            : c.postCount || 0;
-        if (c.status === "ready" && postCount > 0) {
-          readyCount++;
-        }
-        totalTweets += postCount;
-      });
-      return {
-        totalCh: totalCh,
-        readyCount: readyCount,
-        totalTweets: totalTweets,
-      };
-    };
-
-    const bookStatsMap = Object.create(null);
-    const getCachedBookStats = function (b) {
-      if (!bookStatsMap[b.id]) bookStatsMap[b.id] = getBookChapterStats(b);
-      return bookStatsMap[b.id];
-    };
-
-    const filtered = state.books.filter(function (b) {
-      if (
-        state.libFolderFilter === "uncategorized" &&
-        b.folderId &&
-        folderMap[b.folderId]
-      )
-        return false;
-      if (
-        state.libFolderFilter !== "all" &&
-        state.libFolderFilter !== "uncategorized" &&
-        b.folderId !== state.libFolderFilter
-      )
-        return false;
-      const stats = getCachedBookStats(b);
-      if (state.libStatusFilter === "ready" && stats.readyCount === 0)
-        return false;
-      if (
-        state.libStatusFilter === "pending" &&
-        stats.readyCount >= stats.totalCh
-      )
-        return false;
-      if (
-        q &&
-        !b.title.toLowerCase().includes(q) &&
-        !(b.contentHash || "").toLowerCase().includes(q)
-      )
-        return false;
-      return true;
-    });
-
-    if (!filtered.length) {
-      list.innerHTML =
-        '<div style="padding:36px 16px; text-align:center; color:var(--text-muted); font-size:13.5px; font-weight:700;">此資料夾目前沒有符合條件的教材<br><span style="font-size:12px; font-weight:500;">點右上角「+ 上傳」或把其他教材移進來</span></div>';
-      return;
-    }
-
-    const queueCountByBook = Object.create(null);
-    (genQueue || []).forEach(function (item) {
-      if (item && item.bookId) {
-        queueCountByBook[item.bookId] = (queueCountByBook[item.bookId] || 0) + 1;
-      }
-    });
-
-    list.innerHTML = filtered
-      .map(function (b) {
-        const stats = getCachedBookStats(b);
-        const readyCount = stats.readyCount;
-        const totalCh = stats.totalCh;
-        const totalTweets = stats.totalTweets;
-        const pct = totalCh ? Math.round((readyCount / totalCh) * 100) : 0;
-        const isCurrent = b.id === state.currentBookId;
-
-        const activeForThisBook = (activeGenTask && activeGenTask.bookId === b.id) ? 1 : 0;
-        const queueForThisBook = queueCountByBook[b.id] || 0;
-        const pendingInQueueForBook = activeForThisBook + queueForThisBook;
-
-        let bookActionHTML = "";
-        if (pendingInQueueForBook > 0) {
-          bookActionHTML = '<button class="btn" style="min-height:30px; padding:4px 10px; font-size:12px; font-weight:700; background:var(--xblue-soft); color:var(--xblue); border:1px solid var(--xblue); border-radius:9999px; display:inline-flex; align-items:center; gap:4px;" data-action="gen-status-hint" data-book-id="' + escapeHtml(b.id) + '" type="button">生成中</button>';
-        } else if (readyCount < totalCh) {
-          bookActionHTML = '<button class="x-pill-btn x-pill-primary" data-action="lib-gen" data-book-id="' + escapeHtml(b.id) + '" type="button">生成 (' + (totalCh - readyCount) + ')</button>';
-        }
-
-        const ellipsisIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>';
-        const bookMenuBtnHTML = '<button class="x-ico-btn" style="width:32px; height:32px; border:none; background:transparent;" data-action="open-book-menu" data-book-id="' + escapeHtml(b.id) + '" type="button" data-tip="教材操作" aria-label="教材操作">' + ellipsisIcon + '</button>';
-
-        return [
-          '<div class="book-card x-list-row ' + (isCurrent ? "active-book" : "") + '" data-book-id="' + escapeHtml(b.id) + '">',
-          '  <div class="x-list-top">',
-          '    <div class="x-list-info">',
-          '      <div class="x-list-title">' + escapeHtml(b.title) + (isCurrent ? '<span class="x-list-cur">閱讀中</span>' : "") + '</div>',
-          '      <div class="x-list-meta">' + escapeHtml(getFolderDisplay(b.folderId)) + " · " + readyCount + "/" + totalCh + " 章 · " + totalTweets + " 則" + '</div>',
-          '    </div>',
-          '    <div class="x-list-actions">',
-          bookActionHTML,
-          bookMenuBtnHTML,
-          '    </div>',
-          '  </div>',
-          '  <div class="progress-track x-list-prog"><div class="progress-fill" style="width:' + pct + '%;"></div></div>',
-          '</div>',
-        ].join("");
-      })
-      .join("");
+    return window.XStudy.libraryUi.renderLibraryView(_getLibraryUiDeps());
   }
 
   let aiFolderEmojiCache = [];
@@ -5107,161 +4532,27 @@
   let aiChLastKey = "";
 
   function openRenameChapterDialog(bookId, chIdx) {
-    const book = state.books.find(function(b) { return b.id === bookId; });
-    if (!book) return;
-    const ch = book.chapters.find(function(c, i) {
-      const idx = c.index !== undefined && c.index !== null ? c.index : (c.idx !== undefined && c.idx !== null ? c.idx : i);
-      return idx === chIdx;
-    });
-    if (!ch) return;
-    aiChTitleCache = [];
-    aiChTitleIdx = 0;
-    aiChLastKey = bookId + "_" + chIdx;
-    openCustomDialog(
-      [
-        '<div style="font-size:16px; font-weight:800;">重新命名章節</div>',
-        '<div style="margin:10px 0;">',
-        '  <label class="field-label" for="dlg-ch-title">章節名稱</label>',
-        '  <input id="dlg-ch-title" class="input-box" type="text" value="' + escapeHtml(ch.title) + '" />',
-        '</div>',
-        '<div style="display:flex; gap:8px; margin-bottom:12px;">',
-        '  <button class="btn btn-ghost" style="font-size:12px; padding:4px 8px;" data-action="ai-ch-title" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">AI 命名</button>',
-        '</div>',
-        '<div class="grid-2">',
-        '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
-        '  <button class="btn btn-primary" data-action="confirm-rename-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">確認儲存</button>',
-        '</div>',
-      ].join(""),
-    );
+    return window.XStudy.chaptersUi.openRenameChapterDialog(bookId, chIdx, _getChaptersUiDeps());
   }
 
   function openNewFolderDialog() {
-    aiFolderEmojiCache = [];
-    aiFolderEmojiIdx = 0;
-    aiFolderLastPromptName = "";
-    openCustomDialog(
-      [
-        '<div style="font-size:16px; font-weight:800;">新增自訂資料夾</div>',
-        '<div class="grid-2" style="align-items:end;">',
-        '  <div><label class="field-label" for="new-folder-icon">資料夾圖示</label><input id="new-folder-icon" class="input-box" type="text" maxlength="4" value="" /></div>',
-        '  <div><label class="field-label" for="new-folder-name">資料夾名稱</label><input id="new-folder-name" class="input-box" type="text" placeholder="例如：牙體形態學 / 大三上" /></div>',
-        "</div>",
-        '<div style="display:flex; gap:8px; margin:10px 0;">',
-        '  <button class="btn btn-ghost" style="font-size:12px; padding:4px 8px;" data-action="ai-folder-emoji" type="button">AI 選 Emoji</button>',
-        "</div>",
-        '<div class="grid-2">',
-        '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
-        '  <button class="btn btn-primary" data-action="confirm-new-folder" type="button">建立資料夾</button>',
-        "</div>",
-      ].join(""),
-    );
+    return window.XStudy.libraryUi.openNewFolderDialog(_getLibraryUiDeps());
   }
 
   function openRenameBookDialog(bookId) {
-    const book = state.books.find(function(b) { return b.id === bookId; });
-    if (!book) return;
-    aiBookTitleCache = [];
-    aiBookTitleIdx = 0;
-    aiBookLastId = bookId;
-    openCustomDialog(
-      [
-        '<div style="font-size:16px; font-weight:800;">重新命名教材</div>',
-        '<div style="margin:10px 0;">',
-        '  <label class="field-label" for="dlg-book-title">教材名稱</label>',
-        '  <input id="dlg-book-title" class="input-box" type="text" value="' + escapeHtml(book.title) + '" />',
-        '</div>',
-        '<div style="display:flex; gap:8px; margin-bottom:12px;">',
-        '  <button class="btn btn-ghost" style="font-size:12px; padding:4px 8px;" data-action="ai-book-title" data-book-id="' + escapeHtml(book.id) + '" type="button">AI 命名</button>',
-        '</div>',
-        '<div class="grid-2">',
-        '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
-        '  <button class="btn btn-primary" data-action="confirm-rename-book" data-book-id="' + escapeHtml(book.id) + '" type="button">確認儲存</button>',
-        '</div>',
-      ].join(""),
-    );
+    return window.XStudy.libraryUi.openRenameBookDialog(bookId, _getLibraryUiDeps());
   }
 
   function openRenameFolderDialog() {
-    const folder = getFolderById(state.libFolderFilter);
-    if (!folder) return;
-    aiFolderEmojiCache = [];
-    aiFolderEmojiIdx = 0;
-    aiFolderLastPromptName = "";
-    openCustomDialog(
-      [
-        '<div style="font-size:16px; font-weight:800;">重新命名資料夾</div>',
-        '<div class="grid-2" style="align-items:end;">',
-        '  <div><label class="field-label" for="dlg-rn-icon">資料夾圖示</label><input id="dlg-rn-icon" class="input-box" type="text" maxlength="4" value="' +
-          escapeHtml(folder.icon) +
-          '" /></div>',
-        '  <div><label class="field-label" for="dlg-rn-name">新名稱</label><input id="dlg-rn-name" class="input-box" type="text" value="' +
-          escapeHtml(folder.name) +
-          '" /></div>',
-        "</div>",
-        '<div style="display:flex; gap:8px; margin:10px 0;">',
-        '  <button class="btn btn-ghost" style="font-size:12px; padding:4px 8px;" data-action="ai-folder-emoji" data-name-id="dlg-rn-name" data-icon-id="dlg-rn-icon" type="button">AI 選 Emoji</button>',
-        "</div>",
-        '<div class="grid-2">',
-        '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
-        '  <button class="btn btn-primary" data-action="confirm-rename-folder" type="button">儲存名稱</button>',
-        "</div>",
-      ].join(""),
-    );
+    return window.XStudy.libraryUi.openRenameFolderDialog(_getLibraryUiDeps());
   }
 
   function openDeleteFolderDialog() {
-    const folder = getFolderById(state.libFolderFilter);
-    if (!folder) return;
-    openCustomDialog(
-      [
-        '<div style="font-size:16px; font-weight:800; color:var(--rose);">刪除資料夾「' +
-          escapeHtml(folder.name) +
-          "」？</div>",
-        '<div style="font-size:13px; color:var(--text-2);">資料夾內的教材<b>不會被刪除</b>，會安全移回「未分類」，並於 1.5 秒後同步雲端。</div>',
-        '<div class="grid-2">',
-        '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
-        '  <button class="btn btn-danger" data-action="confirm-delete-folder" type="button">確認刪除資料夾</button>',
-        "</div>",
-      ].join(""),
-    );
+    return window.XStudy.libraryUi.openDeleteFolderDialog(_getLibraryUiDeps());
   }
 
   function openMoveBookDialog(bookId) {
-    const book = state.books.find(function (b) {
-      return b.id === bookId;
-    });
-    if (!book) return;
-    const options = [{ id: "", icon: "📂", name: "未分類" }].concat(
-      state.folders || [],
-    );
-    openCustomDialog(
-      [
-        '<div style="font-size:16px; font-weight:800;">移動「' +
-          escapeHtml(book.title) +
-          "」</div>",
-        '<div style="font-size:12.5px; color:var(--text-muted);">選擇要放入的目標資料夾（移動後 1.5 秒自動同步雲端）：</div>',
-        '<div style="display:flex; flex-direction:column; gap:8px;">',
-        options
-          .map(function (f) {
-            const isCur = (book.folderId || "") === f.id;
-            return (
-              '<button class="quiz-opt ' +
-              (isCur ? "correct" : "") +
-              '" data-action="confirm-move-book" data-book-id="' +
-              escapeHtml(book.id) +
-              '" data-fid="' +
-              escapeHtml(f.id) +
-              '" type="button">' +
-              escapeHtml(f.icon + " " + f.name) +
-              (isCur ? "（目前所在）" : "") +
-              "</button>"
-            );
-          })
-          .join(""),
-        "</div>",
-        '<button class="btn btn-ghost btn-full" data-action="close-dialog" type="button">取消</button>',
-      ].join(""),
-    );
+    return window.XStudy.libraryUi.openMoveBookDialog(bookId, _getLibraryUiDeps());
   }
 
   function openDeleteBookDialog(bookId) {
@@ -5694,17 +4985,6 @@
     }
     await Promise.all(workers);
     renderStagedUploads();
-  }
-
-  function getGranularityLabel(g) {
-    const labels = {
-      1: "1: 極細・~600字",
-      2: "2: 偏細・~1200字",
-      3: "3: 標準・~2000字",
-      4: "4: 偏寬・~3200字",
-      5: "5: 最粗・僅大單元",
-    };
-    return labels[g] || labels[2];
   }
 
   function getUploadStagedDeps() {
@@ -6359,59 +5639,8 @@
     }
   }
 
-  const _busyButtonLocks = Object.create(null);
-
-  async function runWithBusyButton(lockKey, opts, taskFn) {
-    opts = opts || {};
-    const key = String(lockKey || "default");
-    const silent = !!opts.silent;
-    if (_busyButtonLocks[key]) {
-      if (!silent && opts.busyToast) showToast(opts.busyToast);
-      return { ok: false, busy: true };
-    }
-    _busyButtonLocks[key] = true;
-    let btn = opts.btn || null;
-    if (!btn && opts.selector && typeof document !== "undefined" && document.querySelector) {
-      btn = document.querySelector(opts.selector);
-    }
-    const manageBtn = !!(btn && !silent);
-    const origText = manageBtn ? btn.textContent : "";
-    const origOpacity = manageBtn && btn.style ? btn.style.opacity : "";
-    const startedAt = Date.now();
-    let label = opts.busyLabel || "處理中...";
-    let timer = null;
-    const paint = function () {
-      if (!manageBtn) return;
-      const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-      btn.textContent = opts.showSeconds === false ? label : (label + " " + sec + "s");
-    };
-    if (manageBtn) {
-      btn.disabled = true;
-      if (btn.style) btn.style.opacity = "0.6";
-      paint();
-      if (opts.showSeconds !== false) {
-        timer = setInterval(paint, 1000);
-      }
-    }
-    const ctrl = {
-      setLabel: function (nextLabel) {
-        if (nextLabel) {
-          label = nextLabel;
-          paint();
-        }
-      }
-    };
-    try {
-      return await taskFn(ctrl);
-    } finally {
-      if (timer) clearInterval(timer);
-      if (manageBtn) {
-        btn.disabled = false;
-        if (btn.style) btn.style.opacity = origOpacity || "";
-        if (!opts.preserveTextOnFinish) btn.textContent = origText;
-      }
-      delete _busyButtonLocks[key];
-    }
+  function runWithBusyButton(lockKey, opts, taskFn) {
+    return window.XStudy.uiKit.runWithBusyButton(lockKey, opts, taskFn);
   }
 
   async function handleDriveConnect(btn) {
@@ -8036,110 +7265,16 @@
     );
   }
 
-  async function openCoverageAuditDialog(bookId, chIdx) {
-    const numIdx = Number(chIdx);
-    const book = (state.books || []).find(function (b) { return String(b.id) === String(bookId); });
-    if (!book || isNaN(numIdx)) return;
-    const ch = findChapterByIdx(book, numIdx);
-    if (!ch) return;
-    await ensureChapter(book.id, numIdx);
-    const data = chapterCache[chKey(book.id, numIdx)] || {};
-    const audit = data.coverageAudit || null;
-    const omitted = Array.isArray(data.omittedNotes) ? data.omittedNotes : [];
-    const densityCode = ch.genDensity || data.genDensity || "";
-    const densityLabel = (densityCode && GEN_DENSITY_PRESETS[densityCode]) ? GEN_DENSITY_PRESETS[densityCode].label : "未記錄";
-    const title = ch.title || ("第 " + (numIdx + 1) + " 章");
-
-    let bodyHtml = "";
-    if (!audit) {
-      bodyHtml = '<div style="font-size:13px; color:var(--text-muted); padding:10px 0;">本章尚未執行過覆蓋率體檢。點擊下方按鈕將附帶頁圖核對原文與貼文，列出未講到的細節。</div>';
-    } else {
-      const missing = Array.isArray(audit.missingDetails) ? audit.missingDetails : [];
-      const imgNote = audit.imageCount > 0
-        ? ("已核對 " + audit.imageCount + " 張頁圖" + (audit.skippedImages > 0 ? ("；另有 " + audit.skippedImages + " 張超過單次 24 張上限未送圖") : ""))
-        : "純文字核對（本章無頁圖）";
-      bodyHtml = [
-        '<div style="display:flex; align-items:baseline; justify-content:space-between; gap:8px; padding:10px 12px; border-radius:12px; background:var(--xblue-soft); margin-bottom:10px;">',
-        '  <div><div style="font-size:11.5px; color:var(--text-muted); font-weight:700;">內容覆蓋率（安心參考）</div><div style="font-size:24px; font-weight:900; color:var(--xblue);">' + Math.round(audit.percent) + '%</div></div>',
-        '  <div style="text-align:right; font-size:11.5px; color:var(--text-muted);"><div>密度：' + escapeHtml(densityLabel) + '</div><div>' + escapeHtml(imgNote) + '</div></div>',
-        '</div>',
-        '<div style="font-size:13px; line-height:1.55; margin-bottom:12px;">' + escapeHtml(audit.summary || "") + '</div>',
-        '<div style="font-weight:800; font-size:13px; margin-bottom:6px;">未講到的細節明細（' + missing.length + ' 項）</div>',
-        missing.length === 0
-          ? '<div class="cov-detail-item" style="color:var(--text-muted);">未檢出明顯遺漏的實質細節。</div>'
-          : '<div style="display:flex; flex-direction:column; gap:6px; max-height:42vh; overflow-y:auto;">' + missing.map(function (m) {
-              return '<div class="cov-detail-item"><div style="font-weight:800; font-size:12.5px; margin-bottom:2px;">' +
-                (m.page ? '<span class="ch-meta-pill" style="margin-right:6px;">' + escapeHtml(m.page) + '</span>' : '') +
-                escapeHtml(m.topic || "細節") + '</div><div style="color:var(--text-muted);">' + escapeHtml(m.detail || "") + '</div></div>';
-            }).join("") + '</div>'
-      ].join("");
-    }
-    if (omitted.length > 0) {
-      bodyHtml += '<div style="font-weight:800; font-size:12.5px; margin:12px 0 6px; color:var(--text-muted);">生成時主動略過項目（' + omitted.length + ' 項）</div>' +
-        '<div style="display:flex; flex-direction:column; gap:4px; max-height:20vh; overflow-y:auto;">' +
-        omitted.map(function (s) {
-          return '<div style="font-size:12px; padding:6px 9px; border-radius:8px; border:1px dashed var(--border); color:var(--text-muted);">' + escapeHtml(s) + '</div>';
-        }).join("") + '</div>';
-    }
-
-    openCustomDialog([
-      '<div style="font-weight:800; font-size:15px; margin-bottom:4px;">覆蓋率體檢 · ' + escapeHtml(title) + '</div>',
-      bodyHtml,
-      '<div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">',
-      '  <button type="button" class="btn btn-ghost" data-action="close-ch-dialog">關閉</button>',
-      '  <button type="button" class="btn btn-primary" data-action="audit-ch-coverage" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + numIdx + '">' + (audit ? "重新體檢" : "開始體檢") + '</button>',
-      '</div>'
-    ].join(""));
+  function openCoverageAuditDialog(bookId, chIdx) {
+    return window.XStudy.chaptersUi.openCoverageAuditDialog(bookId, chIdx, _getChaptersUiDeps());
   }
 
-  async function openChapterOmittedDialog(bookId, chIdx) {
-    const numIdx = Number(chIdx);
-    const book = (state.books || []).find(function (b) { return String(b.id) === String(bookId); });
-    if (!book || isNaN(numIdx)) return;
-    const ch = findChapterByIdx(book, numIdx);
-    if (!ch) return;
-    await ensureChapter(book.id, numIdx);
-    const data = chapterCache[chKey(book.id, numIdx)] || {};
-    const omitted = Array.isArray(data.omittedNotes) ? data.omittedNotes : [];
-    const densityCode = ch.genDensity || data.genDensity || "";
-    const densityLabel = (densityCode && GEN_DENSITY_PRESETS[densityCode]) ? GEN_DENSITY_PRESETS[densityCode].label : "濃縮模式";
-    openCustomDialog([
-      '<div style="font-weight:800; font-size:15px; margin-bottom:4px;">主動略過清單 · ' + escapeHtml(ch.title || ("第 " + (numIdx + 1) + " 章")) + '</div>',
-      '<div style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">本章以「' + escapeHtml(densityLabel) + '」生成，以下為模型主動省略之次要項目：</div>',
-      omitted.length
-        ? '<div style="display:flex; flex-direction:column; gap:6px; max-height:46vh; overflow-y:auto;">' + omitted.map(function (s) {
-            return '<div class="cov-detail-item">' + escapeHtml(s) + '</div>';
-          }).join("") + '</div>'
-        : '<div class="cov-detail-item" style="color:var(--text-muted);">本章無記錄主動略過項目。</div>',
-      '<div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">',
-      '  <button type="button" class="btn btn-ghost" data-action="close-ch-dialog">關閉</button>',
-      '  <button type="button" class="btn btn-primary" data-action="audit-ch-coverage" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + numIdx + '">附圖覆蓋率體檢</button>',
-      '</div>'
-    ].join(""));
+  function openChapterOmittedDialog(bookId, chIdx) {
+    return window.XStudy.chaptersUi.openChapterOmittedDialog(bookId, chIdx, _getChaptersUiDeps());
   }
 
   function openRegenDensityDialog(bookId, chIdx) {
-    const numIdx = Number(chIdx);
-    const book = (state.books || []).find(function (b) { return String(b.id) === String(bookId); });
-    if (!book || isNaN(numIdx)) return;
-    const ch = findChapterByIdx(book, numIdx);
-    if (!ch) return;
-    const initCode = normalizeGenDensity(ch.genDensity || state.genDensity);
-    window._pendingRegenDensity = initCode;
-    const btns = ["D1", "D2", "D3", "D4", "D5"].map(function (code) {
-      const cfg = GEN_DENSITY_PRESETS[code];
-      return '<button type="button" class="density-seg-btn' + (code === initCode ? ' active' : '') + '" data-action="pick-regen-density" data-density="' + code + '">' + escapeHtml(cfg.shortLabel) + '</button>';
-    }).join("");
-    openCustomDialog([
-      '<div style="font-weight:800; font-size:15px; margin-bottom:6px;">選擇密度重寫本章</div>',
-      '<div style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">章節：' + escapeHtml(ch.title || ("第 " + (numIdx + 1) + " 章")) + '（將清除本章舊貼文並以選定密度重新生成，不改變全域預設）</div>',
-      '<div class="density-seg-group" role="radiogroup">' + btns + '</div>',
-      '<div id="regen-density-desc" class="info-callout" style="font-size:12px; line-height:1.5; margin-top:8px;">' + escapeHtml(GEN_DENSITY_PRESETS[initCode].desc) + '</div>',
-      '<div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">',
-      '  <button type="button" class="btn btn-ghost" data-action="close-ch-dialog">取消</button>',
-      '  <button type="button" class="btn btn-primary" data-action="confirm-regen-density" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + numIdx + '">開始重寫</button>',
-      '</div>'
-    ].join(""));
+    return window.XStudy.chaptersUi.openRegenDensityDialog(bookId, chIdx, _getChaptersUiDeps());
   }
 
   async function processGenQueue() {
@@ -9259,193 +8394,7 @@
   }
 
   function openChapterResplitModal() {
-    const book = getCurrentBook();
-    if (!book || !Array.isArray(book.chapters) || book.chapters.length === 0) {
-      showToast("目前沒有可切分的章節");
-      return;
-    }
-    if (resplittingBookIds.has(String(book.id))) {
-      showToast("此教材正在重新切分章節中，請稍候完成");
-      return;
-    }
-    if (aiSplittingBookIds.has(String(book.id))) {
-      showToast("此教材正在背景進行 AI 語意切章與命名，請稍候完成");
-      return;
-    }
-    const body = document.getElementById("chapter-adjust-modal-body");
-    if (!body) return;
-    body.dataset.resplitBookId = String(book.id);
-
-    const allChIdxs = book.chapters.map(function (c, i) {
-      return (c.index !== undefined && c.index !== null) ? Number(c.index) : ((c.idx !== undefined && c.idx !== null) ? Number(c.idx) : i);
-    });
-    const initIdx = allChIdxs.indexOf(Number(state.selectedChapterIdx)) >= 0 ? Number(state.selectedChapterIdx) : (allChIdxs[0] || 0);
-    let selectedSet = new Set([initIdx]);
-    let targetYCount = 3;
-    let trimNotice = "";
-
-    function getSelectionMetrics(selArr) {
-      let minP = Infinity, maxP = -Infinity, totalChars = 0, hasBusy = false;
-      selArr.forEach(function (cid) {
-        const ch = book.chapters.find(function (c, i) {
-          const ci = (c.index !== undefined && c.index !== null) ? Number(c.index) : ((c.idx !== undefined && c.idx !== null) ? Number(c.idx) : i);
-          return ci === cid;
-        });
-        if (ch) {
-          if (ch.startPage && ch.startPage < minP) minP = ch.startPage;
-          if (ch.endPage && ch.endPage > maxP) maxP = ch.endPage;
-          const cache = chapterCache[chKey(book.id, cid)];
-          if (cache && cache.rawText) totalChars += cache.rawText.length;
-          else if (ch.charCount) totalChars += ch.charCount;
-        }
-        const isAct = activeGenTask && String(activeGenTask.bookId) === String(book.id) && Number(activeGenTask.chapterIdx) === Number(cid);
-        const isQ = genQueue.some(function (t) { return String(t.bookId) === String(book.id) && Number(t.chapterIdx) === Number(cid); });
-        if (isAct || isQ) hasBusy = true;
-      });
-      const pageSpan = (minP !== Infinity && maxP >= minP) ? (maxP - minP + 1) : selArr.length;
-      const maxTargetY = Math.max(30, Math.min(80, Math.max(pageSpan, selArr.length * 4)));
-      return { minP: minP === Infinity ? 1 : minP, maxP: maxP === -Infinity ? 1 : maxP, pageSpan: pageSpan, totalChars: totalChars, hasBusy: hasBusy, maxTargetY: maxTargetY };
-    }
-
-    function renderModalContent() {
-      const chapters = book.chapters;
-      const selArr = Array.from(selectedSet).sort(function (a, b) { return a - b; });
-      const isAllSelected = allChIdxs.every(function (id) { return selectedSet.has(id); });
-      const metrics = getSelectionMetrics(selArr);
-      let html = "";
-
-      html += '<div class="step-card" style="margin-bottom:12px;">';
-      html += '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">';
-      html += '<div style="font-weight:800; font-size:13.5px;">1. 選擇要重新切分的連續章節</div>';
-      html += '<div style="display:flex; gap:6px;">';
-      html += '<button type="button" class="btn btn-ghost" style="font-size:11.5px; padding:2px 8px; min-height:auto;" data-action="ch-select-all">' + (isAllSelected ? "取消全選" : "全選所有章節") + "</button>";
-      html += '<button type="button" class="btn btn-ghost" style="font-size:11.5px; padding:2px 8px; min-height:auto;" data-action="ch-select-current">僅選目前章節</button>';
-      html += "</div></div>";
-
-      html += '<div style="max-height:180px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; border:1px solid var(--border); padding:8px; border-radius:8px;">';
-      chapters.forEach(function (ch, idx) {
-        const chIdx = (ch.index !== undefined && ch.index !== null) ? Number(ch.index) : ((ch.idx !== undefined && ch.idx !== null) ? Number(ch.idx) : idx);
-        const cache = chapterCache[chKey(book.id, chIdx)];
-        const postCount = cache && Array.isArray(cache.posts) ? cache.posts.length : (ch.postCount || 0);
-        const isChecked = selectedSet.has(chIdx);
-        const pgTxt = ch.startPage ? ("P." + ch.startPage + "-" + (ch.endPage || ch.startPage) + " · ") : "";
-        html += '<label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer; padding:4px 6px; border-radius:6px; background:' + (isChecked ? "var(--surface-2)" : "transparent") + ';">';
-        html += '<input type="checkbox" data-action="toggle-ch-check" data-ch="' + chIdx + '" ' + (isChecked ? "checked" : "") + ' style="width:16px; height:16px; accent-color:var(--xblue);">';
-        html += '<span style="flex:1; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + escapeHtml(ch.title || ("第 " + (chIdx + 1) + " 章")) + "</span>";
-        html += '<span style="font-size:11.5px; color:var(--text-muted); flex-shrink:0;">' + pgTxt + postCount + " 則</span>";
-        html += "</label>";
-      });
-      html += "</div>";
-      if (trimNotice) {
-        html += '<div style="font-size:11.5px; color:var(--xblue); margin-top:6px;">' + escapeHtml(trimNotice) + "</div>";
-      }
-      html += "</div>";
-
-      const minIdx = selArr.length > 0 ? selArr[0] : 0;
-      const maxIdx = selArr.length > 0 ? selArr[selArr.length - 1] : 0;
-      html += '<div class="step-card" style="margin-bottom:14px;" id="ch-resplit-preview-box">';
-      if (selArr.length === 0) {
-        html += '<div style="font-size:13px; color:var(--text-muted);">請至少勾選 1 個章節</div>';
-      } else {
-        targetYCount = Math.max(1, Math.min(metrics.maxTargetY, targetYCount));
-        html += '<div style="font-weight:800; font-size:13px; margin-bottom:8px;">2. 設定目標切分數量</div>';
-        html += '<div style="font-size:13px; color:var(--text); margin-bottom:6px;">已選 <b>' + selArr.length + "</b> 章（第 <b>" + (minIdx + 1) + "</b>～<b>" + (maxIdx + 1) + "</b> 章，P." + metrics.minP + "-" + metrics.maxP + "，共 " + metrics.pageSpan + " 頁" + (metrics.totalChars > 0 ? (" / 約 " + metrics.totalChars.toLocaleString() + " 字") : "") + "）→ 重新切為：</div>";
-        html += '<div style="display:flex; align-items:center; gap:8px;">';
-        html += '<button type="button" class="btn btn-ghost" style="padding:4px 10px; font-weight:800;" data-action="dec-count">−</button>';
-        html += '<input type="number" min="1" max="' + metrics.maxTargetY + '" id="ch-resplit-target-input" value="' + targetYCount + '" style="width:74px; text-align:center; padding:6px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:800; font-size:14px;">';
-        html += '<button type="button" class="btn btn-ghost" style="padding:4px 10px; font-weight:800;" data-action="inc-count">＋</button>';
-        html += '<span style="font-size:12.5px; color:var(--text-muted);">章（上限 ' + metrics.maxTargetY + "）</span>";
-        html += "</div>";
-        html += '<div id="ch-resplit-warn-hint" style="font-size:11.5px; color:var(--text-muted); margin-top:8px;">' +
-          (targetYCount > metrics.pageSpan
-            ? "目標章數大於所選頁數，將以段落為單位無損細拆（不丟失原文）。"
-            : "AI 會依全範圍逐頁內容規劃不重疊頁碼邊界，原文 100% 無損保留。") +
-          (metrics.hasBusy ? "（注意：範圍內含生成／排隊任務，執行時將先中止該書佇列）" : "") +
-          "</div>";
-      }
-      html += "</div>";
-
-      const canSubmit = selArr.length > 0;
-      html += '<button type="button" class="btn btn-full" data-action="confirm-chapter-resplit" style="width:100%; min-height:42px; border-radius:9999px; border:none; background:var(--xblue); color:#fff; font-weight:700; font-size:14px; cursor:' + (canSubmit ? "pointer" : "not-allowed") + "; opacity:" + (canSubmit ? "1" : "0.45") + ';" ' + (!canSubmit ? "disabled" : "") + ">開始重新切章</button>";
-      body.innerHTML = html;
-    }
-
-    renderModalContent();
-    openModal("chapter-adjust-modal");
-
-    body.onclick = function (e) {
-      const btn = e.target.closest("[data-action]");
-      if (!btn) return;
-      const action = btn.getAttribute("data-action");
-      const selArr = Array.from(selectedSet).sort(function (a, b) { return a - b; });
-      const metrics = getSelectionMetrics(selArr);
-      trimNotice = "";
-      if (action === "ch-select-all") {
-        const allSelected = allChIdxs.every(function (id) { return selectedSet.has(id); });
-        selectedSet = allSelected ? new Set() : new Set(allChIdxs);
-        renderModalContent();
-      } else if (action === "ch-select-current") {
-        const cur = allChIdxs.indexOf(Number(state.selectedChapterIdx)) >= 0 ? Number(state.selectedChapterIdx) : (allChIdxs[0] || 0);
-        selectedSet = new Set([cur]);
-        renderModalContent();
-      } else if (action === "dec-count") {
-        const input = document.getElementById("ch-resplit-target-input");
-        if (input) { targetYCount = Math.max(1, (parseInt(input.value, 10) || 1) - 1); input.value = targetYCount; }
-      } else if (action === "inc-count") {
-        const input = document.getElementById("ch-resplit-target-input");
-        if (input) { targetYCount = Math.min(metrics.maxTargetY, (parseInt(input.value, 10) || 1) + 1); input.value = targetYCount; }
-      } else if (action === "confirm-chapter-resplit") {
-        const input = document.getElementById("ch-resplit-target-input");
-        if (input) {
-          const val = parseInt(input.value, 10);
-          if (!isNaN(val)) { targetYCount = Math.max(1, Math.min(metrics.maxTargetY, val)); input.value = targetYCount; }
-        }
-        executeChapterResplit(book.id, selArr, targetYCount);
-      }
-    };
-
-    body.oninput = function (e) {
-      if (e.target && e.target.id === "ch-resplit-target-input") {
-        const selArr = Array.from(selectedSet).sort(function (a, b) { return a - b; });
-        const metrics = getSelectionMetrics(selArr);
-        const val = parseInt(e.target.value, 10);
-        if (!isNaN(val)) targetYCount = Math.max(1, Math.min(metrics.maxTargetY, val));
-      }
-    };
-
-    body.onchange = function (e) {
-      const target = e.target;
-      if (target.matches('[data-action="toggle-ch-check"]')) {
-        const chIdx = parseInt(target.getAttribute("data-ch"), 10);
-        trimNotice = "";
-        if (target.checked) {
-          selectedSet.add(chIdx);
-          const arr = Array.from(selectedSet);
-          const minV = Math.min.apply(null, arr), maxV = Math.max.apply(null, arr);
-          selectedSet.clear();
-          allChIdxs.forEach(function (id) { if (id >= minV && id <= maxV) selectedSet.add(id); });
-        } else {
-          selectedSet.delete(chIdx);
-          if (selectedSet.size > 0) {
-            const rem = Array.from(selectedSet).sort(function (a, b) { return a - b; });
-            const left = rem.filter(function (id) { return id < chIdx; });
-            const right = rem.filter(function (id) { return id > chIdx; });
-            if (left.length > 0 && right.length > 0) {
-              const keep = right.length >= left.length ? right : left;
-              selectedSet.clear();
-              keep.forEach(function (id) { selectedSet.add(id); });
-              trimNotice = "重切分須為連續區段，已自動保留較長一側。";
-            }
-          }
-        }
-        renderModalContent();
-      } else if (target.id === "ch-resplit-target-input") {
-        const selArr = Array.from(selectedSet).sort(function (a, b) { return a - b; });
-        const metrics = getSelectionMetrics(selArr);
-        const val = parseInt(target.value, 10);
-        if (!isNaN(val)) { targetYCount = Math.max(1, Math.min(metrics.maxTargetY, val)); target.value = targetYCount; }
-      }
-    };
+    return window.XStudy.chaptersUi.openChapterResplitModal(_getChaptersUiDeps());
   }
 
   async function executeChapterResplit(bookOrId, sortedSelIdxs, targetY) {
@@ -10466,91 +9415,7 @@
   const CHAPTER_ACTION_HANDLERS = {
     "open-chapter-resplit": function (btn, ds) { openChapterResplitModal(); },
     "open-ch-menu": function (btn, ds) {
-      const existing = document.getElementById("ch-popover-menu");
-      if (existing) {
-        closeChPopover();
-        return;
-      }
-      closeChPopover();
-      const bookId = ds.bookId || (getCurrentBook() ? getCurrentBook().id : state.currentBookId);
-      const chIdx = parseInt(ds.ch, 10);
-      const book = state.books.find(function(b) { return String(b.id) === String(bookId); });
-      if (!book) return;
-      const ch = book.chapters.find(function(c, i) {
-        const idx = c.index !== undefined && c.index !== null ? c.index : (c.idx !== undefined && c.idx !== null ? c.idx : i);
-        return idx === chIdx;
-      });
-      if (!ch) return;
-      const statKey = chKey(bookId, chIdx);
-      const chStat = (state.chapterStats && state.chapterStats[statKey]) || {};
-      const chRounds = chStat.rounds || 0;
-      const hasRecord = chRounds > 0 || (chStat.answered || 0) > 0;
-
-      const pencilIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
-      const cycleIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>';
-      const trashIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
-
-      const _chCache = chapterCache[statKey];
-      const _chReady = (_chCache && Array.isArray(_chCache.posts) && _chCache.posts.length > 0) || (ch.postCount || 0) > 0;
-      const checkIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>';
-      let menuHtml = [
-        '  <button class="x-menu-item" data-action="menu-rename-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + pencilIcon + ' 重新命名章節（含 AI）</button>',
-        '  <button class="x-menu-item" data-action="menu-regen-density" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + cycleIcon + ' 換密度重寫（D1–D5）</button>',
-      ];
-      if (_chReady) {
-        menuHtml.push('  <button class="x-menu-item" data-action="menu-audit-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + checkIcon + ' 覆蓋率體檢（含頁圖）</button>');
-      }
-      if (hasRecord) {
-        menuHtml.push('  <button class="x-menu-item danger" data-action="menu-reset-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + trashIcon + ' 複習進度歸零</button>');
-      }
-
-      const popover = document.createElement("div");
-      popover.id = "ch-popover-menu";
-      popover.className = "x-popover-menu";
-      popover.innerHTML = menuHtml.join("");
-      document.body.appendChild(popover);
-
-      if (btn && typeof btn.getBoundingClientRect === "function") {
-        const rect = btn.getBoundingClientRect();
-        const cz = parseFloat(getComputedStyle(popover).zoom) || 1;
-        const vv = window.visualViewport;
-        const vvOk = !!(vv && Math.abs((vv.scale || 1) - 1) < 0.01);
-        const vw = (vvOk && vv.width) ? vv.width : window.innerWidth;
-        const vh = (vvOk && vv.height) ? vv.height : window.innerHeight;
-        const vvTop = vvOk ? (vv.offsetTop || 0) : 0;
-        const vvLeft = vvOk ? (vv.offsetLeft || 0) : 0;
-        const _saProbe = document.createElement("div");
-        _saProbe.style.cssText = "position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);";
-        document.body.appendChild(_saProbe);
-        const _sa = getComputedStyle(_saProbe);
-        const safeLeft = vvLeft + Math.max(12, parseFloat(_sa.paddingLeft) || 0);
-        const safeRight = vvLeft + vw - Math.max(12, parseFloat(_sa.paddingRight) || 0);
-        const safeTop = vvTop + Math.max(12, parseFloat(_sa.paddingTop) || 0);
-        const safeBottom = vvTop + vh - Math.max(12, parseFloat(_sa.paddingBottom) || 0);
-        if (_saProbe.parentNode) _saProbe.parentNode.removeChild(_saProbe);
-        const availW = Math.max(120, Math.floor((safeRight - safeLeft) / cz));
-        const capW = Math.min(240, availW);
-        popover.style.minWidth = Math.min(172, capW) + "px";
-        popover.style.maxWidth = capW + "px";
-        popover.style.maxHeight = Math.max(80, Math.floor((safeBottom - safeTop) / cz)) + "px";
-        const pRect = popover.getBoundingClientRect();
-        let left = rect.left;
-        let top = rect.bottom + 6;
-        if (left + pRect.width > safeRight) {
-          left = safeRight - pRect.width;
-        }
-        if (left < safeLeft) left = safeLeft;
-        if (top + pRect.height > safeBottom) {
-          top = rect.top - pRect.height - 6;
-        }
-        if (top < safeTop) top = safeTop;
-        if (top + pRect.height > safeBottom) {
-          top = Math.max(safeTop, safeBottom - pRect.height);
-        }
-        popover.style.left = (left / cz) + "px";
-        popover.style.top = (top / cz) + "px";
-      }
-    
+      return window.XStudy.chaptersUi.openChapterPopoverMenu(btn, ds, _getChaptersUiDeps());
     },
     "menu-rename-ch": function (btn, ds) {
       closeChPopover();
@@ -13544,37 +12409,7 @@
   let _driveCleanupBusy = false;
 
   function startDriveOpProgress(title, btnSelector, busyLabel, opts) {
-    opts = opts || {};
-    if (opts.silent || typeof document === "undefined") {
-      return { update: function () {}, stop: function () {} };
-    }
-    const reportEl = document.getElementById("drive-health-report");
-    const btn = (btnSelector && document.querySelector) ? document.querySelector(btnSelector) : null;
-    const origText = btn ? btn.textContent : "";
-    const startedAt = Date.now();
-    let phase = "準備執行中...";
-    let stopped = false;
-    if (btn) { btn.disabled = true; btn.style.opacity = "0.6"; if (busyLabel) btn.textContent = busyLabel; }
-    const paint = function (txt) {
-      if (txt) phase = txt;
-      if (stopped || !reportEl) return;
-      const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-      reportEl.innerHTML = "<div style=\"padding:10px 12px; border:1px solid var(--border); border-left:3px solid var(--xblue); border-radius:8px; background:var(--bg-soft); color:var(--text);\">" +
-        "<div style=\"font-weight:700; font-size:12.5px; color:var(--xblue);\">" + escapeHtml(title) + "（已耗時 " + sec + " 秒）</div>" +
-        "<div style=\"font-size:12px; color:var(--text-muted); margin-top:4px;\">" + escapeHtml(phase) + "</div>" +
-      "</div>";
-    };
-    paint(phase);
-    const timer = setInterval(function () { paint(); }, 1000);
-    return {
-      update: function (txt) { paint(txt); },
-      stop: function () {
-        if (stopped) return;
-        stopped = true;
-        clearInterval(timer);
-        if (btn) { btn.disabled = false; btn.style.opacity = ""; btn.textContent = origText; }
-      }
-    };
+    return window.XStudy.uiKit.startDriveOpProgress(title, btnSelector, busyLabel, opts, { escapeHtml: escapeHtml });
   }
 
   async function runDriveQuickCleanup(opts) {
