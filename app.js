@@ -389,7 +389,21 @@
         text: text,
         avatar: sanitizeAvatar(p.avatar, author + idx),
         chapter: p.chapter || p.chapterLabel || "考點",
-        sourcePage: p.sourcePage ? parseInt(p.sourcePage, 10) : null,
+        sourcePage: (function () {
+          var sp = p.sourcePage ? parseInt(p.sourcePage, 10) : null;
+          if (!sp && Array.isArray(p.sourcePages) && p.sourcePages.length) {
+            sp = parseInt(p.sourcePages[0], 10) || null;
+          }
+          return sp;
+        })(),
+        sourcePages: (function () {
+          var arr = Array.isArray(p.sourcePages)
+            ? p.sourcePages.map(function (n) { return parseInt(n, 10); }).filter(function (n, i, a) { return !isNaN(n) && n > 0 && a.indexOf(n) === i; }).slice(0, 4)
+            : [];
+          var sp = p.sourcePage ? parseInt(p.sourcePage, 10) : null;
+          if (!arr.length && sp && !isNaN(sp) && sp > 0) arr = [sp];
+          return arr;
+        })(),
         needsImage: !!p.needsImage,
         imageCaption: p.imageCaption || "",
         quote: quoteRaw
@@ -1914,6 +1928,12 @@
     autoPruneUnusedImages: true,
     pushMode: "inline", // "inline" | "gate" | "off"
     pushFreq: 3,
+    genDensity: (function () {
+      try {
+        var v = localStorage.getItem("xstudy_gen_density_v1");
+        return /^D[1-5]$/.test(v || "") ? v : "D3";
+      } catch (e) { return "D3"; }
+    })(),
     customApiKey: "",
     likes: {},
     retweets: {},
@@ -3600,12 +3620,138 @@
     return all;
   }
 
-  function getPostImage(post) {
-    if (!post || !post.needsImage || !post.sourcePage) return null;
+  const GEN_DENSITY_PRESETS = {
+    D1: {
+      code: "D1",
+      shortLabel: "D1 詳解",
+      label: "D1 詳解拆細",
+      desc: "充足白話鋪陳與生活類比，主動補齊前置背景；核心機制與步驟各自成篇，零遺漏。",
+      maxScale: 1.2,
+      countHint: "不硬湊下限；核心機制與關鍵步驟各自獨立成篇，僅收攏零碎小定義，本檔單章建議不超過 {MAX} 篇。",
+      toneRule: "保留自然幽默與充足生活類比，主動補齊前置背景與因果過渡，將跳步原文展開成好懂白話；【原文零遺漏】與【爛教材主動補洞】全面落實，補充內容標註「（補充背景）」。",
+      structureRule: "建議空行分三段（①大白話破題 → ②完整展開的因果邏輯與生活比喻 → ③附圖導讀）。",
+      threadRule: "長推導、深度對照或額外背景優先放進 threads（0～2 則，每則約 100～200 字），嚴禁跨篇重複。",
+      allowOmit: false
+    },
+    D2: {
+      code: "D2",
+      shortLabel: "D2 標準",
+      label: "D2 流暢標準",
+      desc: "自然流暢＋適量生活比喻（近舊版手感）；單一主題成篇，核心與重要範例全保留、零遺漏。",
+      maxScale: 1.0,
+      countHint: "不硬湊下限；單一核心主題成篇、僅合併過短單句，本檔單章建議不超過 {MAX} 篇。",
+      toneRule: "保留自然流暢且帶適度幽默的精準生活類比，輕度去講義死板句型、保留重要範例；落實【原文零遺漏】與【爛教材主動補洞】，補充處標註「（補充背景）」。",
+      structureRule: "建議空行分三段（①一句話大白話破題 → ②流暢好懂的因果邏輯與適度比喻 → ③附圖導讀）。",
+      threadRule: "延伸補充、前置推導與易混淆對照放進 threads（0～2 則，每則約 100～180 字），嚴禁跨篇重複。",
+      allowOmit: false
+    },
+    D3: {
+      code: "D3",
+      shortLabel: "D3 精煉",
+      label: "D3 精煉高效",
+      desc: "預設推薦｜保留俐落幽默、能合就合減少篇數；考點零遺漏，次要細節無損收進留言區。",
+      maxScale: 0.8,
+      countHint: "沒有最低篇數限制！能用 1 篇講清的同機制、連續步驟或同類對照務必合併成 1 篇，絕不為了湊篇數硬拆（本檔單章上限 {MAX} 篇）。",
+      toneRule: "保留俐落機智口吻與點到為止的短比喻，砍掉冗長寒暄、鋪墊與重複敘事舉例，用緊湊因果／對照句換句話說濃縮原意（嚴禁模糊化精確數值、程度限定詞與因果方向）。核心考點【原文零遺漏】且【爛教材主動補洞】（標註「（補充背景）」）。",
+      structureRule: "破題直入核心，主幹段可靈活採精簡對照句或短條列（不強制長散文），若有附圖仍單獨分段寫圖說。",
+      threadRule: "採無損分層：決定考點成立的核心數值與致命例外留主文；次要配比、完整推導步驟與延伸對照請精簡條列收進該篇 threads（0～2 則，不硬卡死 180 字），嚴禁跨篇重複。",
+      allowOmit: false
+    },
+    D4: {
+      code: "D4",
+      shortLabel: "D4 緊湊",
+      label: "D4 緊湊考點",
+      desc: "積極合併、大幅濃縮句型；專攻核心考點與關鍵例外，主動略過之次要項目將列進清單。",
+      maxScale: 0.65,
+      countHint: "按小節與大考點積極合併，顯著壓低總篇數（絕不硬湊篇數，本檔單章上限 {MAX} 篇）。",
+      toneRule: "保留俐落白話語氣但省去生活故事與長類比（僅留助記短句），將整段敘事改寫成高密度「前提→機制→結果」（嚴禁改錯數值、限定詞與因果方向）；遇晦澀核心考點仍須【爛教材主動補洞】並標註「（補充背景）」。可主動捨棄次要舉例與非核心背景，並將實際捨棄的項目條列進根層 omittedNotes（若全數涵蓋無捨棄請回傳空陣列 []，嚴禁硬湊）。",
+      structureRule: "精簡破題＋緊湊條列或對照主幹，若有附圖單獨分段寫圖說。",
+      threadRule: "threads 僅保留關鍵例外條件與高頻易錯防雷（0～1 則），無必要就給空陣列 []。",
+      allowOmit: true
+    },
+    D5: {
+      code: "D5",
+      shortLabel: "D5 極簡",
+      label: "D5 考前極簡",
+      desc: "最少篇數掃描骨架、公式與必背數據；略過推導與次要細節，並誠實列進略過清單。",
+      maxScale: 0.5,
+      countHint: "最大程度合併成最少篇數的考點骨架與總對照表（本檔單章上限 {MAX} 篇）。",
+      toneRule: "純高效率考前口吻，零鋪陳零寒暄，只留核心結論、公式、判別條件與必背數據（嚴禁把精確數值或限定詞改糊）；quote 僅在有極短助記口訣時才填否則為 null。可捨棄推導過程與低頻細節，並將實際主動捨棄項目誠實列進根層 omittedNotes（沒捨棄就回傳 []，嚴禁硬湊）。",
+      structureRule: "一句話結論＋高濃縮對照／條件條列，若有附圖單獨分段寫圖說。",
+      threadRule: "僅在存在致命例外時附 1 則極短防雷 threads，否則給空陣列 []。",
+      allowOmit: true
+    }
+  };
+
+  function normalizeGenDensity(val) {
+    var s = String(val || "").trim().toUpperCase();
+    return GEN_DENSITY_PRESETS[s] ? s : "D3";
+  }
+
+  function syncGenDensityUI() {
+    var code = normalizeGenDensity(state.genDensity);
+    var cfg = GEN_DENSITY_PRESETS[code];
+    var badge = document.getElementById("gen-density-badge");
+    if (badge) badge.textContent = cfg.label;
+    var desc = document.getElementById("gen-density-desc");
+    if (desc) desc.textContent = cfg.desc;
+    document.querySelectorAll('[data-action="set-gen-density"]').forEach(function (btn) {
+      btn.classList.toggle("active", btn.dataset && btn.dataset.density === code);
+    });
+  }
+
+  function setGenDensity(val, opts) {
+    opts = opts || {};
+    var code = normalizeGenDensity(val);
+    state.genDensity = code;
+    try { localStorage.setItem("xstudy_gen_density_v1", code); } catch (e) {}
+    syncGenDensityUI();
+    if (!opts.silent) {
+      if (typeof persistIndexOnly === "function") persistIndexOnly();
+      showToast("已切換預設密度為「" + GEN_DENSITY_PRESETS[code].label + "」（套用於後續新生成／重生成章節）");
+    }
+  }
+
+  function getPostImages(post) {
+    if (!post || !post.needsImage) return [];
     const bid = post._bookId !== undefined && post._bookId !== null ? post._bookId : state.currentBookId;
     const cidx = post._chIdx !== undefined && post._chIdx !== null ? post._chIdx : state.selectedChapterIdx;
     const ch = chapterCache[chKey(bid, cidx)];
-    return (ch && ch.pageImages && (ch.pageImages[post.sourcePage] || ch.pageImages[String(post.sourcePage)])) || null;
+    if (!ch || !ch.pageImages) return [];
+    const pages = [];
+    if (Array.isArray(post.sourcePages) && post.sourcePages.length) {
+      post.sourcePages.forEach(function (p) {
+        var n = parseInt(p, 10);
+        if (!isNaN(n) && n > 0 && pages.indexOf(n) === -1) pages.push(n);
+      });
+    }
+    if (!pages.length && post.sourcePage) {
+      var sp = parseInt(post.sourcePage, 10);
+      if (!isNaN(sp) && sp > 0) pages.push(sp);
+    }
+    const out = [];
+    for (let i = 0; i < pages.length && out.length < 4; i++) {
+      const pg = pages[i];
+      const url = ch.pageImages[pg] || ch.pageImages[String(pg)] || null;
+      if (url) out.push({ page: pg, url: url });
+    }
+    return out;
+  }
+
+  function getPostImage(post, specificPage) {
+    if (!post || !post.needsImage) return null;
+    if (specificPage !== undefined && specificPage !== null) {
+      const bid = post._bookId !== undefined && post._bookId !== null ? post._bookId : state.currentBookId;
+      const cidx = post._chIdx !== undefined && post._chIdx !== null ? post._chIdx : state.selectedChapterIdx;
+      const ch = chapterCache[chKey(bid, cidx)];
+      const pNum = parseInt(specificPage, 10);
+      if (ch && ch.pageImages && !isNaN(pNum)) {
+        const hit = ch.pageImages[pNum] || ch.pageImages[String(pNum)] || null;
+        if (hit) return hit;
+      }
+    }
+    const imgs = getPostImages(post);
+    return imgs.length ? imgs[0].url : null;
   }
 
   function getPostDeepItems(post) {
@@ -3683,6 +3829,7 @@
       autoPruneUnusedImages: state.autoPruneUnusedImages,
       pushMode: state.pushMode,
       pushFreq: state.pushFreq,
+      genDensity: normalizeGenDensity(state.genDensity),
       likes: state.likes,
       retweets: state.retweets,
       bookmarks: state.bookmarks,
@@ -3876,6 +4023,11 @@
         state.autoPruneUnusedImages = !!indexData.autoPruneUnusedImages;
       if (indexData.pushMode) state.pushMode = indexData.pushMode;
       if (indexData.pushFreq) state.pushFreq = indexData.pushFreq;
+      if (indexData.genDensity) {
+        state.genDensity = normalizeGenDensity(indexData.genDensity);
+        try { localStorage.setItem("xstudy_gen_density_v1", state.genDensity); } catch (e) {}
+        syncGenDensityUI();
+      }
       if (indexData.likes)
         state.likes = Object.assign(state.likes, indexData.likes);
       if (indexData.retweets)
@@ -5446,9 +5598,10 @@
     if (post.threads && Array.isArray(post.threads)) {
       post.threads = threads;
     }
-    const imgUrl = getPostImage(post);
+    const postImgs = getPostImages(post);
+    const imgUrl = postImgs.length ? postImgs[0].url : null;
     const { body, guide } = splitImgGuide(post.text);
-    const hasValidImage = !!imgUrl;
+    const hasValidImage = postImgs.length > 0;
 
     return [
       '<article class="tweet-card ' +
@@ -5476,7 +5629,9 @@
         escapeHtml(post.chapter || "考點") +
         "</span>",
       !hasValidImage && post.sourcePage
-        ? '      <span class="page-tag">P.' + post.sourcePage + "</span>"
+        ? '      <span class="page-tag">P.' +
+          escapeHtml(Array.isArray(post.sourcePages) && post.sourcePages.length > 1 ? post.sourcePages.join(", ") : String(post.sourcePage)) +
+          "</span>"
         : "",
       "    </div>",
       '    <div class="tweet-text">' +
@@ -5485,17 +5640,32 @@
       hasValidImage
         ? [
             '    <div class="media-card">',
-            '      <button class="media-img-wrap" data-action="open-lightbox" data-id="' +
-              escapeHtml(post.id) +
-              '" data-img-guide="' +
-              escapeHtml(guide) +
-              '" type="button">',
-            '        <img class="media-img" src="' +
-              imgUrl +
-              '" alt="原文圖表 P.' +
-              post.sourcePage +
-              '" loading="eager" decoding="sync" />',
-            "      </button>",
+            postImgs.length === 1
+              ? (
+                  '      <button class="media-img-wrap" data-action="open-lightbox" data-id="' +
+                  escapeHtml(post.id) +
+                  '" data-page="' + postImgs[0].page +
+                  '" data-img-guide="' + escapeHtml(guide) +
+                  '" type="button">' +
+                  '<img class="media-img" src="' + postImgs[0].url + '" alt="原文圖表 P.' + postImgs[0].page + '" loading="eager" decoding="sync" />' +
+                  "</button>"
+                )
+              : (
+                  '      <div class="media-grid media-grid-' + Math.min(4, postImgs.length) + '">' +
+                  postImgs.map(function (im) {
+                    return (
+                      '<button class="media-img-wrap media-grid-item" data-action="open-lightbox" data-id="' +
+                      escapeHtml(post.id) +
+                      '" data-page="' + im.page +
+                      '" data-img-guide="' + escapeHtml(guide) +
+                      '" type="button">' +
+                      '<img class="media-img" src="' + im.url + '" alt="原文圖表 P.' + im.page + '" loading="eager" decoding="sync" />' +
+                      '<span class="media-page-badge">P.' + im.page + '</span>' +
+                      '</button>'
+                    );
+                  }).join("") +
+                  "</div>"
+                ),
             post.imageCaption
               ? [
                   '      <div class="media-footer">',
@@ -8334,7 +8504,7 @@
 
   let _lastAutoPullTime = 0;
 
-  function openLightbox(postId, imgGuide, fallbackSrc, triggerBtn) {
+  function openLightbox(postId, imgGuide, fallbackSrc, triggerBtn, pageNum) {
     let p = null;
     const posts = getPostsForCurrentBook();
     if (posts && posts.length > 0) {
@@ -8357,7 +8527,7 @@
         }
       }
     }
-    const imgUrl = (p && getPostImage(p)) || fallbackSrc || "";
+    const imgUrl = (p && getPostImage(p, pageNum)) || fallbackSrc || "";
     if (!imgUrl) return;
 
     if (p) {
@@ -10315,8 +10485,14 @@
           return !isNaN(n);
         });
       function normalizePostItem(item, idx) {
-        const sp = parseInt(item.sourcePage, 10) || ch.startPage || 1;
-        const hasImg = !!(data.pageImages && data.pageImages[sp]);
+        const rawPages = Array.isArray(item.sourcePages)
+          ? item.sourcePages.map(function (n) { return parseInt(n, 10); }).filter(function (n, i, a) { return !isNaN(n) && n > 0 && a.indexOf(n) === i; }).slice(0, 4)
+          : [];
+        const sp = parseInt(item.sourcePage, 10) || rawPages[0] || ch.startPage || 1;
+        const validPages = rawPages.filter(function (p) { return !!(data.pageImages && (data.pageImages[p] || data.pageImages[String(p)])); });
+        if (!validPages.length && data.pageImages && (data.pageImages[sp] || data.pageImages[String(sp)])) validPages.push(sp);
+        const finalPages = validPages.length ? validPages : (rawPages.length ? rawPages : [sp]);
+        const hasImg = validPages.length > 0;
         return {
           id:
             "ai_" +
@@ -10334,7 +10510,8 @@
           author: String(item.author || "核心考點精析").slice(0, 24),
           handle: "@xstudy_ai",
           text: String(item.text || "").trim(),
-          sourcePage: sp,
+          sourcePage: validPages[0] || sp,
+          sourcePages: finalPages,
           needsImage: hasImg && item.needsImage !== false,
           imageCaption: String(
             item.imageCaption || title + " 第 " + sp + " 頁圖表",
@@ -10369,6 +10546,8 @@
         };
       }
       let posts = [];
+      let genDensityUsed = normalizeGenDensity((opts && opts.density) || state.genDensity);
+      let genOmittedNotes = [];
       let streamDividerInserted = false;
       const streamedIds = new Set();
       const cleanBodyLen = rawText.replace(/\[第\d+頁\]/g, "").replace(/\s+/g, "").length;
@@ -10386,6 +10565,7 @@
                   avatar: { type: "STRING" },
                   text: { type: "STRING" },
                   sourcePage: { type: "INTEGER" },
+                  sourcePages: { type: "ARRAY", items: { type: "INTEGER" } },
                   needsImage: { type: "BOOLEAN" },
                   imageCaption: { type: "STRING" },
                   quote: {
@@ -10425,6 +10605,10 @@
                 required: ["author", "avatar", "text", "sourcePage", "quizzes"],
               },
             },
+            omittedNotes: {
+              type: "ARRAY",
+              items: { type: "STRING" }
+            },
           },
           required: ["posts"],
         };
@@ -10438,22 +10622,20 @@
         const scannedSet = new Set(Array.isArray(ch.scannedPages) ? ch.scannedPages.map(Number) : []);
         const effectiveChars = Math.max(cleanBodyLen, imgPages.length * 480);
         const isExerciseCh = /(?:problems|exercises|quick quiz|discussion questions|習題)/i.test(title);
+        const activeDensity = normalizeGenDensity((opts && opts.density) || state.genDensity);
+        const densityCfg = GEN_DENSITY_PRESETS[activeDensity];
+        const baseMaxPosts = effectiveChars < 900 ? 5 : (effectiveChars < 2400 ? 8 : (effectiveChars < 5500 ? 10 : 12));
+        const softMaxPosts = Math.max(3, Math.min(14, Math.round(baseMaxPosts * densityCfg.maxScale)));
         let dynamicCountRule = "";
         if (targetCount) {
           dynamicCountRule = (ratio < 1 || targetCount < currentCount)
             ? "【強制精簡去重】本章原本有 " + currentCount + " 則貼文，請大幅濃縮並合併相近概念，嚴禁重複提及相同知識，將總貼文數精準控制在 **約 " + targetCount + " 則**。"
             : "【強制細拆微觀】本章原本有 " + currentCount + " 則貼文，請將知識點拆得更細，嚴格遵守『一則貼文只講 1 個單一核心概念或步驟』，將總貼文數擴展至 **約 " + targetCount + " 則**。";
-        } else if (effectiveChars < 900) {
-          dynamicCountRule = "【彈性產出篇數規定】：本章篇幅精簡，請依實際獨立知識點產出 **3 到 5 篇**貼文，嚴禁為了湊字數灌水或重複。";
-        } else if (effectiveChars < 2400) {
-          dynamicCountRule = "【產出篇數規定】：請完整覆蓋本章每個核心概念，產出 **6 到 8 篇**獨立貼文，每篇聚焦 1 個獨立主題。";
-        } else if (effectiveChars < 5500) {
-          dynamicCountRule = "【產出篇數規定】：本章內容豐富，請從頭到尾完整涵蓋所有小節、機制與關鍵範例，產出 **8 到 11 篇**獨立貼文（切勿只寫最低篇數或略過後半頁）。";
         } else {
-          dynamicCountRule = "【產出篇數規定】：本章資訊密度高，請務必完整涵蓋首頁至末頁的每一個小節、表格、反應機制與重要推導，產出 **10 到 14 篇**獨立貼文，嚴禁前密後疏或遺漏後半教材。";
+          dynamicCountRule = "【生成密度檔位：" + densityCfg.label + "】：" + densityCfg.countHint.replace("{MAX}", String(softMaxPosts)) + " 嚴禁前密後疏或遺漏後半頁核心重點。";
         }
         const imgHintLine = candidatePages.length
-          ? ("【已隨附頁面圖片供你直接檢視】：第 " + candidatePages.join(", ") + " 頁（僅當該頁圖表／結構式／公式圖對理解本則考點有實質幫助時，才設 sourcePage 為該頁並設 needsImage=true）" +
+          ? ("【已隨附頁面圖片供你直接檢視】：第 " + candidatePages.join(", ") + " 頁（僅當該頁圖表／結構式／公式圖對理解本則考點有實質幫助時，才設 needsImage=true 並填入 sourcePage；若合併跨頁概念需同時對照多張圖，可在 sourcePages 陣列填入最多 4 個頁碼，不需為保圖而硬拆貼文）" +
             (imgPick.skipped.length ? "；另第 " + imgPick.skipped.join(", ") + " 頁因單章圖頁超過 24 張未隨附視覺圖，若無法確認圖中細節請設 needsImage=false。" : ""))
           : "";
 
@@ -10466,20 +10648,20 @@
             ? "【純掃描／圖表頁模式】：本章 PDF 無完整文字層，請直接精細辨識隨附的頁面圖片中之文字、數學公式、化學結構式與圖表標籤來撰寫貼文。"
             : "",
           isExerciseCh
-            ? "【習題章節模式】：本章為課後習題／測驗題組，請歸納核心題型、破題思路、常見陷阱與解題步驟（勿硬套生活迷因）。"
+            ? "【習題章節模式】：本章為課後習題／測驗題組，請歸納核心題型、破題思路、常見陷阱與解題步驟（勿硬套生活迷因，濃縮檔位可合併同題型但不可無故刪除題目）。"
             : "",
           imgHintLine,
           "【教材章節原文】：\n" + rawText.slice(0, 32000),
           "",
           "輸出要求（繁體中文 JSON）：",
-          "1. 【流暢幽默、原文零遺漏與爛教材補洞鐵律】：用自然流暢、帶點幽默風趣與精準生活類比的口吻把觀念講透，嚴禁死板照抄講義或乾巴巴條列！**原文零遺漏**：原教材提到的每個核心名詞、機制、公式、數據、條件與例外皆須完整涵蓋，絕不省略或跳過。**爛教材主動補洞**：若原文寫法跳躍、只拋專有名詞或晦澀難懂，必須主動補齊前置背景與因果橋樑讓讀者真正看懂，並在延伸處簡短標註「（補充背景）」以區分原文與補充（較長的前置推導優先放進 threads，避免主文過胖）。遇嚴肅歷史悲劇、工傷或社會議題時自動收斂輕佻玩笑；遇數學定理與物化機制時，務必交代適用前提與例外邊界。",
+          "1. 【口吻、濃縮密度與補洞規則】：" + densityCfg.toneRule + " 遇嚴肅歷史悲劇、工傷或社會議題時自動收斂輕佻玩笑；遇數學定理與物化機制時，務必交代適用前提與例外邊界。",
           "2. 【英文教材雙語輸出鐵律】：即使原始教材為全英文或中英夾雜，所有輸出內容（貼文內文、quote 吐槽引文、🖼️ 這張原文怎麼看圖說、以及 quizzes 題幹／選項／解析）一律以流暢白話的繁體中文為主體撰寫，嚴禁整段輸出英文。原文中的核心專有名詞、學術術語、縮寫或化學／胺基酸／物理代號，首次出現時必須保留英文並緊接括號中文，統一採『English（中文）』格式（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）、Mesial（近心側）、Arg（精胺酸）），嚴禁只翻中文而遺漏原文關鍵詞，也嚴禁裸露未附中文說明的英文術語。",
-          "3. 【非必要不放圖、圖說誠實防胡說鐵律】：若原文頁面僅為純文字或該圖非理解核心考點所必需，請設 needsImage=false；若該頁含關鍵圖表、結構式、代謝路徑或解剖圖譜，照樣設 needsImage=true 方便讀者點開燈箱放大檢視，並在文末單獨分段附上「🖼️ 這張原文怎麼看：」（若為多格投影片如 6-up 排版，請標明「左上／右下」或小圖標題方便對位）。【圖說防胡說鐵律】：只准描述你能 100% 清晰辨識的區域、圖表主旨與明確文字標註；凡圖中細線箭頭、虛線指向、正負號、微小數值或密集解剖構造只要有任何模糊或不確定，**嚴禁硬猜方向或憑印象腦補**，必須老實寫明「圖中細部箭頭／微小標註請點開大圖核對」。",
-          "4. 可在 quote 欄位附上一則 20~50 字的同學或教授幽默吐槽／金句引文（author、avatar、text），自然呼應本則重點。",
+          "3. 【非必要不放圖、支援多圖合併與圖說防胡說鐵律】：若原文頁面僅為純文字或該圖非理解核心考點所必需，請設 needsImage=false；若該頁含關鍵圖表、結構式、代謝路徑或解剖圖譜，設 needsImage=true 並填 sourcePage（若本篇合併了跨頁概念且需同時附多張圖，請在 sourcePages 填最多 4 個頁碼，並將主圖填於 sourcePage），於文末單獨分段附上「🖼️ 這張原文怎麼看：」（多格投影片請標明「左上／右下」或小圖標題方便對位）。【圖說防胡說鐵律】：只准描述你能 100% 清晰辨識的區域、圖表主旨與明確文字標註；凡圖中細線箭頭、虛線指向、正負號、微小數值或密集解剖構造只要有任何模糊或不確定，**嚴禁硬猜方向或憑印象腦補**，必須老實寫明「圖中細部箭頭／微小標註請點開大圖核對」。",
+          "4. quote 欄位可視需要附上一則 20~50 字的同學或教授幽默吐槽／金句引文（author、avatar、text）呼應重點（無畫龍點睛效果或極簡模式可直接省略）。",
           "5. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），題幹帶情境感、選項具誘答力、exp 寫出清楚解析。",
-          "6. 強制空行分三段（①一句話大白話破題結論 → ②原文零遺漏且順暢好懂的因果邏輯與白話比喻，晦澀跳步處主動補齊背景 → ③若有附圖必單獨分段「🖼️ 這張原文怎麼看：」，只導讀清晰可辨的區塊與標註，細線箭頭若不確定必老實註明請點開大圖核對、絕不硬猜）。",
+          "6. 【段落與排版】：" + densityCfg.structureRule + " 若有附圖必單獨分段「🖼️ 這張原文怎麼看：」，只導讀清晰可辨的區塊與標註，細線箭頭若不確定必老實註明請點開大圖核對、絕不硬猜。",
           "7. 【公式排版與格式規範】：嚴禁內文輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤（斜體一律用 Markdown `*斜體*`，粗體用 `**粗體**`）。遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，須依學科語意與附圖核對並補齊 PDF 純文字抽取常遺漏的根號（`\\\\sqrt{...}`）、分式、次方與上下標，並使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中所有反斜線皆須正確雙重跳脫（例如 \\\\sqrt、\\\\frac、\\\\Delta、\\\\theta），一般純文字與單位維持普通字元即可。",
-          "8. 【詳細補充（threads）規則】：每則貼文依難度彈性附帶 0～2 則 threads（簡單概念給空陣列 []，一般概念 1 則，複雜機制最多 2 則）。【嚴禁跨貼文重複鐵律】：整章先切清各篇貼文互不重疊的知識點邊界；threads 只准「縱向深挖本則貼文主文跳過的細節」，嚴禁劇透、複述或佔用同章其他貼文（特別是下一則貼文）的內容！若沒有本則限定的額外細節可補，直接輸出空陣列 []，寧缺勿濫。【風格與角度】：保持白話流暢、列點清晰、以 **粗體** 標註關鍵詞，從「補齊原文跳步的前置背景（標註補充背景）／白話拆解因果步驟／補完本則前提與例外細節／易混淆對照與考點防雷」中彈性挑最適合本則的 1～2 個角度（每則約 100～180 字），同樣遵守『English（中文）』雙語鐵律與 LaTeX 雙重跳脫。",
+          "8. 【詳細補充（threads）規則】：" + densityCfg.threadRule + " 【嚴禁跨貼文重複鐵律】：整章先切清各篇貼文互不重疊的知識點邊界；threads 只准「縱向深挖本則貼文細節」，嚴禁劇透或複述同章其他貼文！同樣遵守『English（中文）』雙語鐵律與 LaTeX 雙重跳脫。",
           (function () {
             try {
               var fbList = typeof getPostFeedbacks === "function" ? getPostFeedbacks() : [];
@@ -10494,6 +10676,8 @@
               });
               var topTags = Object.keys(tagCountMap).sort(function (a, b) {
                 return tagCountMap[b] - tagCountMap[a];
+              }).filter(function (t) {
+                return !((activeDensity === "D1" || activeDensity === "D2") && t === "篇數太多");
               }).slice(0, 3);
               if (topTags.length > 0) {
                 var tagMap = {
@@ -10600,6 +10784,9 @@
             noInternalRetry: !!(opts && opts.noInternalRetry),
             onPost: onPost,
           });
+          if (res && Array.isArray(res.omittedNotes)) {
+            genOmittedNotes = res.omittedNotes.map(function (s) { return String(s || "").trim(); }).filter(Boolean).slice(0, 30);
+          }
           if (res && Array.isArray(res.posts) && res.posts.length) {
             posts = res.posts
               .map(function (item, idx) {
@@ -10714,8 +10901,14 @@
         return false;
       }
       data.posts = sanitizePosts(posts);
+      data.genDensity = genDensityUsed;
+      data.omittedNotes = genOmittedNotes;
+      delete data.coverageAudit;
       ch.status = data.posts.length > 0 ? "ready" : "pending";
       ch.postCount = data.posts.length;
+      ch.genDensity = genDensityUsed;
+      ch.omittedCount = genOmittedNotes.length;
+      delete ch.coveragePercent;
       await persistChapterAndBook(book, chIdx);
       renderChapterBar();
       if (streamDividerInserted) {
@@ -12119,6 +12312,7 @@
       retryFailedGenTasks();
       closeModal("gen-error-modal");
     } else if (action === "set-push-mode") setPushMode(ds.mode);
+    else if (action === "set-gen-density") setGenDensity(ds.density);
     else if (action === "set-push-freq") setPushFreq(parseInt(ds.freq, 10));
     else if (action === "switch-tab") {
       const _targetTab = ds.tab === "mastered" ? "recommend" : ds.tab;
@@ -12325,7 +12519,7 @@
     } else if (action === "open-lightbox") {
       const imgEl = btn && btn.querySelector("img");
       const fallbackSrc = imgEl ? (imgEl.currentSrc || imgEl.getAttribute("src") || "") : "";
-      openLightbox(ds.id, ds.imgGuide, fallbackSrc, btn);
+      openLightbox(ds.id, ds.imgGuide, fallbackSrc, btn, ds.page ? parseInt(ds.page, 10) : null);
     } else if (action === "toggle-lightbox-guide") {
       toggleLightboxGuide();
     } else if (action === "lb-go-quiz") {
@@ -13868,6 +14062,8 @@
         if (savedProfile.autoPruneUnusedImages !== undefined)
           state.autoPruneUnusedImages = !!savedProfile.autoPruneUnusedImages;
         if (savedProfile.pushMode) state.pushMode = savedProfile.pushMode;
+      if (savedProfile.genDensity) state.genDensity = normalizeGenDensity(savedProfile.genDensity);
+      syncGenDensityUI();
         if (savedProfile.pushFreq) state.pushFreq = savedProfile.pushFreq;
         if (savedProfile.likes)
           state.likes = Object.assign(state.likes, savedProfile.likes);

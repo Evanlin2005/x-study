@@ -454,6 +454,27 @@
             </div><div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);"><label for="setting-gemini-model" style="display:block; font-size:12.5px; font-weight:800; margin-bottom:6px;">AI 出題與深讀模型（省費控管）</label><select id="setting-gemini-model" style="width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--border-strong); background:var(--bg); color:var(--text); font-size:13.5px; font-weight:600;"><option value="gemini-3.8-flash">gemini-3.8-flash（推薦・醫科考點最穩）</option><option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（最省錢・適合批次生成）</option><option value="gemini-4-hydrogen">gemini-4-hydrogen（進階快速）</option><option value="gemini-3-flash-preview">gemini-3-flash-preview（舊版預覽）</option><option value="__custom__">手動輸入其他模型名稱...</option></select><input id="setting-gemini-model-custom" type="text" placeholder="輸入模型 ID（例如 gemini-3.8-flash）" style="display:none; width:100%; margin-top:8px; padding:10px 12px; border-radius:10px; border:1px solid var(--border-strong); background:var(--bg); color:var(--text); font-size:13.5px;" /><div id="setting-gemini-model-hint" style="margin-top:6px; font-size:11.5px; color:var(--text-muted);">目前套用模型：<b>gemini-3.8-flash</b>（切換後自動儲存）</div></div>
           </div>
 
+          <!-- 1.5 生成內容密度（D1–D5，預設 D3） -->
+          <div class="step-card" id="gen-density-card">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
+              <div style="font-weight:800; font-size:14px;">生成內容密度（D1–D5）</div>
+              <span id="gen-density-badge" class="pill pill-sync">D3 精煉高效</span>
+            </div>
+            <div style="font-size:12px; color:var(--text-muted); line-height:1.5; margin-bottom:8px;">
+              控制白話鋪陳、貼文合併、換句話說濃縮與細節分層；調整後套用於之後新生成或重生成的章節（不覆蓋已生章節）。
+            </div>
+            <div class="density-seg-group" role="radiogroup" aria-label="生成內容密度">
+              <button type="button" class="density-seg-btn" data-action="set-gen-density" data-density="D1">D1 詳解</button>
+              <button type="button" class="density-seg-btn" data-action="set-gen-density" data-density="D2">D2 標準</button>
+              <button type="button" class="density-seg-btn active" data-action="set-gen-density" data-density="D3">D3 精煉</button>
+              <button type="button" class="density-seg-btn" data-action="set-gen-density" data-density="D4">D4 緊湊</button>
+              <button type="button" class="density-seg-btn" data-action="set-gen-density" data-density="D5">D5 極簡</button>
+            </div>
+            <div id="gen-density-desc" class="info-callout" style="font-size:12px; line-height:1.5; margin-top:8px;">
+              預設推薦｜保留俐落幽默、能合就合減少篇數；考點零遺漏，次要細節無損收進留言區。
+            </div>
+          </div>
+
           <!-- 2. Reels 推題設定與白話防呆說明卡片 -->
           <div class="step-card">
             <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">

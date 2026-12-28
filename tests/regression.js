@@ -199,7 +199,7 @@ function createEnv() {
       deleteBookCompletely, deleteFolderById, confirmResetAll, renderGenQueuePanel, loadReadingState, saveReadingState,
       applyRestoredPayload, detectSyncRegression, saveTimeMachineSnapshot,
       loadTimeMachineSnapshots, restoreTimeMachineSnapshot, renderTimeMachineUI,
-      buildSettingsIndex, getSyncAppVerNum, updateHeader, renderFeed, renderLibraryView, checkForAppUpdate, showAppUpdateBanner, dismissAppUpdateBanner, applyAppUpdate, estimateChapterMs, estimateWaitForTarget, buildDriveReadmeText, syncDriveReadmeFile, runDriveFolderHealthCheck, runDriveQuickCleanup, switchActiveDriveFolder, trashDuplicateDriveFolder, mergeAndTrashDuplicateDriveFolder, pickBestDuplicateFile, get activeGenStartedAt() { return activeGenStartedAt; }, set activeGenStartedAt(v) { activeGenStartedAt = v; }, get activeGenFirstPostEmitted() { return activeGenFirstPostEmitted; }, set activeGenFirstPostEmitted(v) { activeGenFirstPostEmitted = v; },
+      buildSettingsIndex, getSyncAppVerNum, updateHeader, renderFeed, renderLibraryView, checkForAppUpdate, setGenDensity, normalizeGenDensity, getPostImages, getPostImage, createTweetHTML, sanitizePosts, generateChapterPosts, showAppUpdateBanner, dismissAppUpdateBanner, applyAppUpdate, estimateChapterMs, estimateWaitForTarget, buildDriveReadmeText, syncDriveReadmeFile, runDriveFolderHealthCheck, runDriveQuickCleanup, switchActiveDriveFolder, trashDuplicateDriveFolder, mergeAndTrashDuplicateDriveFolder, pickBestDuplicateFile, get activeGenStartedAt() { return activeGenStartedAt; }, set activeGenStartedAt(v) { activeGenStartedAt = v; }, get activeGenFirstPostEmitted() { return activeGenFirstPostEmitted; }, set activeGenFirstPostEmitted(v) { activeGenFirstPostEmitted = v; },
       setGDriveLoggedIn(ok) {
         gdriveAccessToken = ok ? "tok_test" : "";
         gdriveTokenExpiresAt = ok ? Date.now() + 3600000 : 0;
@@ -2596,6 +2596,96 @@ function createEnv() {
       } finally {
         env.cleanupTimers();
       }
+    }
+  });
+
+  await runTest("E27. 5 檔密度核心（D1-D5 預設 D3、跨裝置同步、SSE 動態 Prompt/omittedNotes）與多圖貼文（sourcePages）", async () => {
+    const env = createEnv();
+    const { api, sandbox } = env;
+    try {
+      // 1) 預設 D3、切換持久化、跨裝置同步與異常值防呆
+      assert.strictEqual(api.normalizeGenDensity(""), "D3", "空值須預設為 D3");
+      assert.strictEqual(api.normalizeGenDensity("D9"), "D3", "非法值須退回 D3");
+      api.handleAction("set-gen-density", { dataset: { density: "D4" } });
+      assert.strictEqual(api.state.genDensity, "D4", "set-gen-density 須更新 state.genDensity");
+      assert.strictEqual(sandbox.localStorage.getItem("xstudy_gen_density_v1"), "D4", "須寫入 localStorage");
+      assert.strictEqual(api.buildSettingsIndex().genDensity, "D4", "buildSettingsIndex 須帶出 genDensity 同步雲端");
+
+      await api.applyRestoredPayload(
+        { schemaVersion: 6, syncRev: 2, updatedAt: Date.now() + 1000, genDensity: "D2", books: api.state.books },
+        {}, null, { skipGuard: true, skipSnapshot: true }
+      );
+      assert.strictEqual(api.state.genDensity, "D2", "applyRestoredPayload 須還原雲端 genDensity");
+
+      // 2) 多圖貼文（sourcePages 最多 4 張、舊單圖相容、網格渲染與指定頁取圖）
+      const bid = "b_multi";
+      api.state.books = [{ id: bid, title: "多圖測試書", folderId: "", chapters: [{ index: 0, title: "Ch1", status: "ready", postCount: 1 }] }];
+      api.state.currentBookId = bid;
+      api.state.selectedChapterIdx = 0;
+      api.chapterCache[bid + "__0"] = {
+        rawText: "=== [PAGE 3] ===\n酵素動力學內容足夠長度測試\n=== [PAGE 4] ===\n抑制劑曲線對照內容足夠長度測試",
+        posts: [],
+        pageImages: { 3: "data:image/jpeg;base64,IMG3", 4: "data:image/jpeg;base64,IMG4" }
+      };
+      const multiPost = api.sanitizePosts([{
+        id: "p_m1", _bookId: bid, _chIdx: 0, chapter: "Ch1", author: "精析", text: "雙頁合併考點說明文字足夠長度",
+        sourcePage: 3, sourcePages: [3, 4, 4, 99, 5, 6], needsImage: true, quizzes: []
+      }])[0];
+      assert.deepStrictEqual(multiPost.sourcePages, [3, 4, 99, 5], "sourcePages 須去重並上限 4 頁");
+      const imgs = api.getPostImages(multiPost);
+      assert.strictEqual(imgs.length, 2, "僅應回傳實際存在圖片的 2 頁");
+      assert.strictEqual(api.getPostImage(multiPost, 4), "data:image/jpeg;base64,IMG4", "指定頁碼 4 須精準取回第 4 頁圖片");
+      const htmlMulti = api.createTweetHTML(multiPost, false);
+      assert(htmlMulti.includes("media-grid-2"), "2 張圖須渲染雙欄 media-grid-2");
+      assert(htmlMulti.includes('data-page="3"') && htmlMulti.includes('data-page="4"'), "每張圖按鈕須帶對應 data-page 供燈箱開啟");
+
+      // 3) 真實走過 SSE 串流：驗證 D3 與 D4 Prompt 差異、omittedNotes 落盤與 genDensity 記錄
+      sandbox.TextDecoder = TextDecoder;
+      const capturedPrompts = [];
+      api.state.customApiKey = "test_key_e27";
+      api.chapterCache[bid + "__0"].pageImages = {};
+      env.setMockFetch(async (_url, init) => {
+        const body = JSON.parse(init.body);
+        capturedPrompts.push(body.contents[0].parts[0].text);
+        const sseJson = JSON.stringify({
+          posts: [{
+            author: "酵素主幹", avatar: "🧬", text: "這是模擬生成的測試貼文內容，長度絕對超過十五個字元以通過過濾。",
+            sourcePage: 3, sourcePages: [3, 4], needsImage: false,
+            quizzes: [{ q: "測驗題?", opts: ["A", "B", "C", "D"], ans: 0, exp: "解析" }], threads: []
+          }],
+          omittedNotes: ["略過次要例題 3.2 推導"]
+        });
+        const sseLine = "data: " + JSON.stringify({ candidates: [{ content: { parts: [{ text: sseJson }] } }] }) + "\n\n";
+        let sent = false;
+        return {
+          ok: true, status: 200,
+          body: {
+            getReader() {
+              return {
+                async read() {
+                  if (sent) return { done: true, value: undefined };
+                  sent = true;
+                  return { done: false, value: Buffer.from(sseLine, "utf8") };
+                }
+              };
+            }
+          }
+        };
+      });
+
+      const okD3 = await api.generateChapterPosts(api.state.books[0], 0, { density: "D3", silent: true, noRender: true, noInternalRetry: true });
+      assert.strictEqual(okD3, true, "D3 SSE 生成應成功");
+      assert(capturedPrompts[0].includes("D3 精煉高效") && capturedPrompts[0].includes("沒有最低篇數限制"), "D3 Prompt 須套用精煉無下限規則");
+      assert.strictEqual(api.state.books[0].chapters[0].genDensity, "D3", "章節 metadata 須寫入 genDensity=D3");
+
+      const okD4 = await api.generateChapterPosts(api.state.books[0], 0, { density: "D4", silent: true, noRender: true, noInternalRetry: true });
+      assert.strictEqual(okD4, true, "D4 SSE 生成應成功");
+      assert(capturedPrompts[1].includes("D4 緊湊考點") && capturedPrompts[1].includes("omittedNotes"), "D4 Prompt 須啟用緊湊考點與 omittedNotes");
+      assert.strictEqual(api.state.books[0].chapters[0].genDensity, "D4", "章節 metadata 須更新為 D4");
+      assert.strictEqual(api.state.books[0].chapters[0].omittedCount, 1, "章節須記錄主動略過項目數");
+      assert.deepStrictEqual(api.chapterCache[bid + "__0"].omittedNotes, ["略過次要例題 3.2 推導"], "chapterCache 須持久化 omittedNotes");
+    } finally {
+      env.cleanupTimers();
     }
   });
 

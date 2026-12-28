@@ -5,7 +5,8 @@
     "test": "node tests/regression.js",
     "test:ui": "node tests/ui_stress.js",
     "test:sync": "node tests/cloud_sync_stress.js --all",
-    "test:quirks": "node tests/ui_quirks_stress.js --all"
+    "test:quirks": "node tests/ui_quirks_stress.js --all",
+    "test:all": "node --check app.js && node --check sw.js && npm test && (npm run test:ui & p1=$!; npm run test:sync & p2=$!; npm run test:quirks & p3=$!; wait $p1 && wait $p2 && wait $p3)"
   },
   "devDependencies": {
     "playwright": "^1.66.1"
