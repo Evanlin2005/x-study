@@ -213,7 +213,7 @@ function createEnv() {
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
       deleteBookCompletely, deleteFolderById, confirmResetAll, loadReadingState, saveReadingState, syncSettingsQueueTicker,
       getSettingsQueueTickerActive() { return !!(XS_QUEUE_UI && XS_QUEUE_UI.isSettingsQueueTickerActive && XS_QUEUE_UI.isSettingsQueueTickerActive()); },
-      applyRestoredPayload, detectSyncRegression, saveTimeMachineSnapshot,
+      applyRestoredPayload, mergeToggleMapWithTs, detectSyncRegression, saveTimeMachineSnapshot,
       loadTimeMachineSnapshots, restoreTimeMachineSnapshot, renderTimeMachineUI,
       buildSettingsIndex, getSyncAppVerNum, updateHeader, renderFeed, renderLibraryView, checkForAppUpdate, setGenDensity, normalizeGenDensity, getPostImages, getPostImage, createTweetHTML, sanitizePosts, ensureChapter, generateChapterPosts, auditChapterCoverage, generateCoverageSupplementPosts, abortActiveCoverageAudit, recommendSplitCountWithAI, openCoverageAuditDialog, openRegenDensityDialog, renderChaptersTab, reorderStagedUploads, showAppUpdateBanner, dismissAppUpdateBanner, applyAppUpdate, estimateChapterMs, estimateWaitForTarget, buildDriveReadmeText, syncDriveReadmeFile, runDriveFolderHealthCheck, runDriveQuickCleanup, switchActiveDriveFolder, trashDuplicateDriveFolder, mergeAndTrashDuplicateDriveFolder, pickBestDuplicateFile, get activeGenStartedAt() { return activeGenStartedAt; }, set activeGenStartedAt(v) { activeGenStartedAt = v; }, get activeGenFirstPostEmitted() { return activeGenFirstPostEmitted; }, set activeGenFirstPostEmitted(v) { activeGenFirstPostEmitted = v; },
       setGDriveLoggedIn(ok) {

@@ -1327,4 +1327,85 @@ module.exports = async function run_sync_storage(h) {
       env.cleanupTimers();
     }
   });
+
+  await runTest("E41. confirmResetAll 徹底清理防幽靈：清 gasAutoSync/gasClientId/gasFolder/splitHabits 並中止活躍體檢", async () => {
+    const env = createEnv();
+    try {
+      const { api, sandbox } = env;
+      const origReload = sandbox.window.location && sandbox.window.location.reload;
+      let reloaded = false;
+      if (sandbox.window.location) {
+        sandbox.window.location.reload = () => { reloaded = true; };
+      }
+
+      sandbox.localStorage.setItem("gasAutoSync", "1");
+      sandbox.localStorage.setItem("gasClientId", "fake_cid_e41");
+      sandbox.localStorage.setItem("gasFolder", "folder_e41");
+      sandbox.localStorage.setItem("gasUrl", "https://example.invalid");
+      sandbox.localStorage.setItem("gasSecret", "sec_e41");
+      sandbox.localStorage.setItem("xstudy_split_habits_v1", JSON.stringify([{ ts: 1, totalPages: 10, targetChapters: 2 }]));
+      let aborted = false;
+      sandbox.window.__activeCoverageAuditTask = {
+        bookId: "b1",
+        chIdx: 0,
+        abortCtrl: { abort() { aborted = true; } },
+      };
+
+      await api.confirmResetAll();
+
+      assert.strictEqual(sandbox.localStorage.getItem("gasAutoSync"), null, "gasAutoSync 須被清除");
+      assert.strictEqual(sandbox.localStorage.getItem("gasClientId"), null, "gasClientId 須被清除");
+      assert.strictEqual(sandbox.localStorage.getItem("gasFolder"), null, "gasFolder 須被清除");
+      assert.strictEqual(sandbox.localStorage.getItem("gasUrl"), null, "gasUrl 須被清除");
+      assert.strictEqual(sandbox.localStorage.getItem("gasSecret"), null, "gasSecret 須被清除");
+      assert.strictEqual(sandbox.localStorage.getItem("xstudy_split_habits_v1"), null, "xstudy_split_habits_v1 須被清除");
+      assert.strictEqual(sandbox.window.__activeCoverageAuditTask, null, "__activeCoverageAuditTask 須已清零");
+      if (origReload && sandbox.window.location) sandbox.window.location.reload = origReload;
+      void aborted;
+      void reloaded;
+    } finally {
+      env.cleanupTimers();
+    }
+  });
+
+  await runTest("E44. mergeToggleMapWithTs 逐筆 LWW 時間戳合併 4 矩陣：遠端新取消／本機新取消／無時間戳舊版相容／混合單邊新增", async () => {
+    const env = createEnv();
+    try {
+      const { api } = env;
+      assert.strictEqual(typeof api.mergeToggleMapWithTs, "function", "mergeToggleMapWithTs 須可供測試呼叫");
+
+      const res = api.mergeToggleMapWithTs(
+        {
+          remoteCancelWins: true,
+          localCancelWins: false,
+          legacyBoth: true,
+          onlyLocal: true,
+        },
+        {
+          remoteCancelWins: 1000,
+          localCancelWins: 5000,
+        },
+        {
+          remoteCancelWins: false,
+          localCancelWins: true,
+          legacyBoth: false,
+          onlyRemote: true,
+        },
+        {
+          remoteCancelWins: 2000,
+          localCancelWins: 1500,
+        }
+      );
+
+      assert.strictEqual(res.map.remoteCancelWins, false, "遠端時間戳較新之取消須勝出");
+      assert.strictEqual(res.ts.remoteCancelWins, 2000);
+      assert.strictEqual(res.map.localCancelWins, false, "本機時間戳較新之取消不得被舊雲端 true 復活");
+      assert.strictEqual(res.ts.localCancelWins, 5000);
+      assert.strictEqual(res.map.legacyBoth, true, "雙邊皆無時間戳時須維持舊版相容（|| true）");
+      assert.strictEqual(res.map.onlyLocal, true, "單邊本機無時間戳須保留");
+      assert.strictEqual(res.map.onlyRemote, true, "單邊遠端無時間戳須保留");
+    } finally {
+      env.cleanupTimers();
+    }
+  });
 };

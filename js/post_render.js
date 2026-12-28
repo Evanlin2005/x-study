@@ -285,6 +285,28 @@
       };
     }
 
+    // Backward-compatible fallback for older posts without leading picture emoji
+    const fallbackRe = /^\*{0,2}(?:這張原文怎麼看|原文圖表導讀|原文圖說|圖表導讀|圖說)\s*[:：]/;
+    const fbBody = [];
+    const fbGuide = [];
+    let fbFound = false;
+    parts.forEach(function (p) {
+      if (!fbFound && fallbackRe.test(p.trim())) {
+        fbFound = true;
+        fbGuide.push(p);
+      } else if (fbFound) {
+        fbGuide.push(p);
+      } else {
+        fbBody.push(p);
+      }
+    });
+    if (fbFound && fbGuide.length > 0) {
+      return {
+        body: fbBody.join("\n\n").trim(),
+        guide: fbGuide.join("\n\n").trim(),
+      };
+    }
+
     return { body: raw, guide: "" };
   }
 
@@ -306,7 +328,7 @@
         (isPinned ? "pinned-gold" : "") +
         '" data-post-id="' +
         escapeHtml(post.id) +
-        '">',
+        '"' + (post.isCoverageSupplement ? ' data-cov-supplement="1"' : "") + ">",
       '  <div class="avatar-col">',
       '    <div class="avatar">' +
         escapeHtml(sanitizeAvatar(post.avatar, post.author)) +
@@ -316,7 +338,9 @@
       '  <div class="tweet-body">',
       isPinned
         ? '    <div style="font-size:11px; font-weight:800; color:#d97706; margin-bottom:4px;">拉霸必考置頂突擊</div>'
-        : "",
+        : (post.isCoverageSupplement
+          ? '    <div style="font-size:11px; font-weight:700; color:var(--xblue); margin-bottom:4px;">覆蓋率補遺</div>'
+          : ""),
       '    <div class="tweet-meta">',
       '      <span class="author-name">' + escapeHtml(post.author) + "</span>",
       '      <span class="verified-badge">✔</span>',

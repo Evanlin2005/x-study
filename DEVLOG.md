@@ -1,5 +1,25 @@
 # X-Study 開發歷程（DEVLOG）
 
+## 2026-12-28｜批 A（4 個實機 Bug 根治）＋批 B（取消讚／書籤防復活＋高危實點 E2E＋4 條鐵律入庫；維持 `v160`）
+- **批 A（Red-First `Q23–Q26`＋`E43`）**：
+  - Bug 1：覆蓋率彈窗「前往閱讀本章」補 `closeCustomDialog()` 與 `data-scroll-supplement="1"` 平滑定位 `[data-cov-supplement="1"]`（`js/chapters_ui.js`、`js/post_render.js`、`app.js`）。
+  - Bug 2：`js/runtime.js` 註冊 `__bookSwitchSeq`（38 鍵）；抽出共用 `openBookById()` 立即關閉書櫃並只優先等首章；書卡 capture `click` 排除章節列並於 capture `pointerdown` 清零長按防誤觸鎖。
+  - Bug 3：`splitImgGuide` 向下相容無 Emoji 圖說前綴；`openLightbox` 每次重開重置 `guideEl.style.display`／`.collapsed` 並保持 `.lightbox-top` 顯示頁碼；更新 Prompt 必填 `imageCaption` 與圖說段標（`E43`）。
+  - Bug 4：`openLightbox` 補傳 `getPostImages` 並實作 `stage._lbGallery` 多圖相簿、1A 純文字 `1 / 3 · P.X` 與上下張按鈕、100% 左右平滑切圖＋阻尼防誤關、下滑關閉、鍵盤 `ArrowLeft`/`ArrowRight` 與放大僅平移。
+- **批 B（Red-First `S15`＋`E44`＋`Q27–Q29`）**：
+  - 新增 `mergeToggleMapWithTs` 與 `state.interactionTs`，微創接線 `DriveSync.autoCheckRemoteOnBoot`、`applyRestoredPayload`、`buildSettingsIndex`、`profile_v3`、時光機還原與讚／書籤／轉推切換處，達成雙機取消防復活並相容 `S6`。
+  - 補齊 `Q27`（深入解析防連點＋終點渲染可見＋冷重整保留）、`Q28`（有效 JSON 備份匯入＋連線包驗證）、`Q29`（雲端健檢防連點與報告渲染）。
+  - `app.js:8458` 自動接回原章節提示補標 `{ passive: true }`；將 4 條協作與驗收行為鐵律刻入 `GEMINI.md` 並更新斷層 B。
+
+## 2026-12-28｜v161 全站弱點加固（批 1–3；維持 `v160` 待確認後升版）
+- **批 1（靜音反轉＋重置防殘留＋基準更新）**：
+  - `js/ui_kit.js` 反轉 `showToast` 靜音策略：預設顯示所有操作回饋與警告，僅明確標記 `{ passive: true }` 之背景低噪提示（自動同步完成、背景自動補圖、自動同步閱讀位置）於靜音開啟時抑制（`E40` 守門）。
+  - `app.js` `confirmResetAll()` 補呼 `abortActiveCoverageAudit()` 並補清 `gasAutoSync`、`gasClientId`（`E41` 守門）；更新 `GEMINI.md` 第 8 節基準為 `v160`（119/119）。
+- **批 2（高危零覆蓋入口真實點擊 E2E）**：於 `tests/ui_quirks_stress.js` 補齊 `Q18`（本機時光機建立／刪書後還原＋輕量 JSON 匯出結構）、`Q19`（清空重置防幽靈與防復活）、`Q20`（佇列中止進行中生成／暫停／中止覆蓋率體檢）、`Q21`（略過清單彈窗、單章換密度 `D5` 不改全域 `D3`、Reels 推題彈窗與內嵌作答活路徑）。
+- **批 3（非阻塞重切分退路＋死碼清理）**：
+  - `js/runtime.js` 註冊 `__pendingResplitFallback`；`app.js` 抽出共用 `applyResplitBuiltChapters()` 並拔除 `executeChapterResplit` 背景 AI 失敗兩處阻塞式原生 `confirm()`，改為寫入待決退路＋可點擊 Toast＋佇列頁 `resplitFallback` 卡片（`apply-resplit-fallback`／`dismiss-resplit-fallback`），並納入 `#stab-queue-badge`、刪書與新重切清理；新增 `E42` 與 `Q22`。
+  - 精準移除 100% 零引用死碼 `generatePendingChaptersForBook`（嚴守 `DriveSync` 禁區，不動 `resetDriveFolderCache`）。
+
 ## 2026-12-28｜階段 1–3 穩定度根治、防空殼測試升級與兩項 AI 新功能（維持 `v159`，待確認後升 `v160`）
 - **階段 1A**：`showToast` 與 `runWithBusyButton` 支援 `{ force: true }`（靜音模式下仍強制顯示主動操作回饋）；抽出統一 `getEffectiveApiKey()` 並替換全站散落的 `state.customApiKey` 判空；根治舊書 `ensureChapter` 逐章重抓 `load_book` 風暴（批次補缺且不覆蓋本機既有章節）；強化 `executeChapterResplit` 讀取進度與 Toast；單篇「深入解析」接入 `runWithBusyButton` 防連點。
 - **階段 1B**：`js/runtime.js` 註冊 `__activeCoverageAuditTask`、`__coverageAuditTimerId`、`__splitRecCache`（36 鍵）；覆蓋率體檢升級為可入統一佇列（`#queue-bar` / `#stab-queue` 原地跳秒＋`abort-coverage-audit` 中止）且重繪後維持防連點鎖；移除 `openCoverageAuditDialog` 內嵌 `42vh`/`20vh` 巢狀捲軸，改外層自然捲動。

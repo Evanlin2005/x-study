@@ -701,4 +701,64 @@ module.exports = async function run_core_render(h) {
       }
     }
   });
+
+  await runTest("E40. showToast 靜音反轉契約：預設全顯，僅明確 passive:true 且靜音開啟時抑制", async () => {
+    const { sandbox, getEl, cleanupTimers } = createEnv();
+    try {
+      const uiKit = sandbox.XStudy && sandbox.XStudy.uiKit;
+      assert(uiKit && typeof uiKit.showToast === "function", "xs.uiKit.showToast 須已匯出");
+      const wrap = getEl("toast-wrap");
+      wrap.children = [];
+      sandbox.localStorage.setItem("xstudy_mute_toasts", "1");
+
+      // 無 Emoji 的普通警告與操作回饋，預設靜音下仍須顯示
+      uiKit.showToast("雲端為較新版本，已鎖定上傳");
+      uiKit.showToast("已刪除教材");
+      assert.strictEqual(wrap.children.length, 2, "無 Emoji 的警告與操作提示在靜音開啟時仍須顯示，實際=" + wrap.children.length);
+
+      // 明確標記 passive: true 者於靜音開啟時須被抑制
+      uiKit.showToast("已從雲端同步最新進度", { passive: true });
+      assert.strictEqual(wrap.children.length, 2, "靜音開啟時 passive:true 提示須被抑制");
+
+      // force: true 可強制覆蓋 passive
+      uiKit.showToast("強制通知", { passive: true, force: true });
+      assert.strictEqual(wrap.children.length, 3, "force:true 即使同時標記 passive 也須顯示");
+
+      // 關閉靜音後，passive: true 提示亦須正常顯示
+      sandbox.localStorage.setItem("xstudy_mute_toasts", "0");
+      uiKit.showToast("已同步至雲端最新閱讀位置", { passive: true });
+      assert.strictEqual(wrap.children.length, 4, "關閉靜音後 passive:true 提示須正常顯示");
+    } finally {
+      cleanupTimers();
+    }
+  });
+
+  await runTest("E43. splitImgGuide 向後相容：支援 🖼️ 與無 Emoji 前綴且不誤切一般含「圖表」正文", async () => {
+    const { sandbox, cleanupTimers } = createEnv();
+    try {
+      const pr = sandbox.XStudy && sandbox.XStudy.postRender;
+      assert(pr && typeof pr.splitImgGuide === "function", "xs.postRender.splitImgGuide 須已匯出");
+
+      const r1 = pr.splitImgGuide("重點說明\n\n🖼️ 這張原文怎麼看：上方箭頭表示催化。");
+      assert.strictEqual(r1.body, "重點說明");
+      assert(r1.guide.includes("上方箭頭表示催化"));
+
+      const r2 = pr.splitImgGuide("重點說明\n\n這張原文怎麼看：左上方箭頭代表正回饋。");
+      assert.strictEqual(r2.body, "重點說明");
+      assert(r2.guide.includes("正回饋"));
+
+      const r3 = pr.splitImgGuide("重點說明\n\n**這張原文怎麼看：**重點在 PFK-1。");
+      assert.strictEqual(r3.body, "重點說明");
+      assert(r3.guide.includes("PFK-1"));
+
+      const r4 = pr.splitImgGuide("重點說明\n\n圖表導讀：橫軸為時間，縱軸為濃度。");
+      assert.strictEqual(r4.body, "重點說明");
+      assert(r4.guide.includes("橫軸為時間"));
+
+      const rNoCut = pr.splitImgGuide("這段討論圖表的重要性。\n\n圖表在科學研究中非常常見。");
+      assert.strictEqual(rNoCut.guide, "", "一般含「圖表」二字的正文段落絕不可誤切為圖說");
+    } finally {
+      cleanupTimers();
+    }
+  });
 };

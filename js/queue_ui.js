@@ -324,6 +324,24 @@
       parts.push('<div style="border:1px solid var(--xblue);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">重切分進行中 · <span data-resplit-live-sec="1">' + sec + 's</span></div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(resplit.bookTitle) + '</div><div style="font-size:12px;color:var(--muted);">階段：' + escapeHtml(resplit.stage) + '</div></div><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;color:#e0245e;flex-shrink:0;" data-action="abort-resplit-task">中止</button></div>');
     }
 
+    const resplitFb = (typeof window !== "undefined" && window.__pendingResplitFallback) ? window.__pendingResplitFallback : null;
+    if (resplitFb) {
+      const fbLabel = resplitFb.mode === "subchunks" ? "AI 章節命名未完成" : "AI 語意切分未完成";
+      parts.push(
+        '<div data-resplit-fallback-card="1" style="border:1px solid var(--xblue);border-left:3px solid var(--xblue);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;">' +
+          '<div style="min-width:0;">' +
+            '<div style="font-size:12px;color:var(--xblue);font-weight:700;">' + escapeHtml(fbLabel) + '（已保留原章節）</div>' +
+            '<div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(resplitFb.bookTitle || resplitFb.bookId || "") + ' · 目標 ' + (Number(resplitFb.targetY) || 1) + ' 章</div>' +
+            '<div style="font-size:12px;color:var(--muted);line-height:1.45;">原因：' + escapeHtml(resplitFb.reason || "AI 服務暫時無法完成") + '</div>' +
+          '</div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+            '<button type="button" class="btn btn-primary" style="padding:5px 10px;font-size:12px;" data-action="apply-resplit-fallback">改用本地均分完成</button>' +
+            '<button type="button" class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" data-action="dismiss-resplit-fallback">保留原章節</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+
     if (covTask) {
       const cSec = Math.max(0, Math.floor((Date.now() - covTask.startedAt) / 1000));
       parts.push('<div style="border:1px solid var(--xblue);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">' + escapeHtml(covTask.label || "覆蓋率體檢中") + ' · <span data-cov-live-sec="1">' + cSec + 's</span></div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml((covTask.bookTitle || covTask.bookId || "") + (covTask.chTitle ? " - " + covTask.chTitle : "")) + '</div><div style="font-size:12px;color:var(--muted);">階段：' + escapeHtml(covTask.stage || "處理中") + '</div></div><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;color:#e0245e;flex-shrink:0;" data-action="abort-coverage-audit">中止</button></div>');

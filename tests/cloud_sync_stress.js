@@ -157,6 +157,9 @@ async function seedDevice(page, url, cfg) {
             currentBookId: c.currentBookId !== undefined ? c.currentBookId : (books[0] ? books[0].id : ""),
             selectedChapterIdx: c.selectedChapterIdx !== undefined ? c.selectedChapterIdx : (books[0] && books[0].chapters[0] ? books[0].chapters[0].index : 0),
             bookmarks: c.bookmarks || {},
+            likes: c.likes || {},
+            retweets: c.retweets || {},
+            interactionTs: c.interactionTs || { likes: {}, bookmarks: {}, retweets: {} },
             quizResults: c.quizResults || {},
             updatedAt: c.updatedAt || 0,
             profile: { updatedAt: c.profileUpdatedAt || 1000 },
@@ -994,13 +997,13 @@ const CASES = [
   },
   {
     id: "S13",
-    name: "新版寫入版本鎖 (cloudVersionBlocked)：lastWriterAppVerNum=161 與 schemaVersion=7 皆禁寫",
+    name: "新版寫入版本鎖 (cloudVersionBlocked)：lastWriterAppVerNum=162 與 schemaVersion=7 皆禁寫",
     async run(browser, url) {
       const t0 = Date.now() - 20000;
       const bA = makeBook("u9_a", "教材A", [0], { updatedAt: t0, bookRev: 1 });
       const bB = makeBook("u9_b", "教材B", [0], { updatedAt: t0, bookRev: 1 });
       const rounds = [
-        { label: "ver161", over: { syncRev: 5, lastWriterAppVerNum: 161, schemaVersion: 6 } },
+        { label: "ver162", over: { syncRev: 5, lastWriterAppVerNum: 162, schemaVersion: 6 } },
         { label: "schema7", over: { syncRev: 5, lastWriterAppVerNum: 156, schemaVersion: 7 } },
       ];
       for (const rd of rounds) {
@@ -1070,6 +1073,106 @@ const CASES = [
       } finally {
         await B.ctx.close();
       }
+    },
+  },
+  {
+    id: "S15",
+    name: "雙機取消讚／書籤防復活：遠端取消同步到另一機＋離線取消不被舊雲端 true 復活",
+    async run(browser, url) {
+      const t0 = Date.now() - 20000;
+      const bA = makeBook("u9_a", "教材A", [0], { updatedAt: t0, bookRev: 1 });
+      const errs = [];
+
+      // 情境 A：A 機取消書籤與取消讚並推上雲端（帶較新 interactionTs）；B 機冷重整開機同步
+      const fakeDriveA = createFakeGoogleDrive();
+      seedCloud(fakeDriveA, {
+        books: [bA],
+        indexOverrides: {
+          syncRev: 1,
+          updatedAt: t0,
+          bookmarks: { p_u9_a_0: false },
+          likes: { p_u9_a_0: false },
+          retweets: { p_u9_a_0: false },
+          interactionTs: {
+            bookmarks: { p_u9_a_0: t0 + 5000 },
+            likes: { p_u9_a_0: t0 + 5000 },
+            retweets: { p_u9_a_0: t0 + 5000 },
+          },
+        },
+      });
+      const devB = await createDevice(browser, fakeDriveA);
+      try {
+        await seedDevice(devB.page, url, {
+          books: [bA],
+          chapters: buildFlatChapters([bA], "A"),
+          baseRev: 1,
+          updatedAt: t0,
+          bookmarks: { p_u9_a_0: true },
+          likes: { p_u9_a_0: true },
+          retweets: { p_u9_a_0: true },
+          interactionTs: {
+            bookmarks: { p_u9_a_0: t0 },
+            likes: { p_u9_a_0: t0 },
+            retweets: { p_u9_a_0: t0 },
+          },
+        });
+        await devB.page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await waitIdle(devB, 400, 8000);
+        const snapB = await readIdb(devB.page);
+        if (snapB.profile && snapB.profile.bookmarks && snapB.profile.bookmarks.p_u9_a_0) {
+          errs.push("(A) 遠端已取消書籤，但 B 機冷啟動同步後仍保留舊 true");
+        }
+        if (snapB.profile && snapB.profile.likes && snapB.profile.likes.p_u9_a_0) {
+          errs.push("(A) 遠端已取消讚，但 B 機冷啟動同步後仍保留舊 true");
+        }
+      } finally {
+        await devB.ctx.close();
+      }
+
+      // 情境 B：B 機離線取消書籤（時間較新），期間雲端對該貼文仍留較舊 true；B 機上線拉取合併不可復活
+      const fakeDriveB = createFakeGoogleDrive();
+      seedCloud(fakeDriveB, {
+        books: [bA],
+        indexOverrides: {
+          syncRev: 2,
+          updatedAt: t0 + 8000,
+          bookmarks: { p_u9_a_0: true },
+          likes: { p_u9_a_0: true },
+          interactionTs: {
+            bookmarks: { p_u9_a_0: t0 },
+            likes: { p_u9_a_0: t0 },
+            retweets: {},
+          },
+        },
+      });
+      const devB2 = await createDevice(browser, fakeDriveB);
+      try {
+        await seedDevice(devB2.page, url, {
+          books: [bA],
+          chapters: buildFlatChapters([bA], "A"),
+          baseRev: 1,
+          updatedAt: t0 + 3000,
+          bookmarks: { p_u9_a_0: false },
+          likes: { p_u9_a_0: false },
+          interactionTs: {
+            bookmarks: { p_u9_a_0: t0 + 6000 },
+            likes: { p_u9_a_0: t0 + 6000 },
+            retweets: {},
+          },
+        });
+        await devB2.page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await waitIdle(devB2, 400, 8000);
+        const snapB2 = await readIdb(devB2.page);
+        if (snapB2.profile && snapB2.profile.bookmarks && snapB2.profile.bookmarks.p_u9_a_0) {
+          errs.push("(B) 本機離線取消書籤（時間較新），但被雲端舊 true 復活");
+        }
+        if (snapB2.profile && snapB2.profile.likes && snapB2.profile.likes.p_u9_a_0) {
+          errs.push("(B) 本機離線取消讚（時間較新），但被雲端舊 true 復活");
+        }
+      } finally {
+        await devB2.ctx.close();
+      }
+      assert.strictEqual(errs.length, 0, errs.join(" ; "));
     },
   },
 ];

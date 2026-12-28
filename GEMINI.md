@@ -94,15 +94,16 @@
 
 ## 系統性風險雷達（Top 5 斷層帶，持續滾動更新）
 - **斷層 A（無防呆高危批次與自動排隊｜v156 部分收斂）**：已封死「全部生成／清空佇列」確認防呆、`gen-ch` 延遲載入跨書防覆蓋與非連續章節共用索引（E11/E19/E21）；持續巡檢其餘章節與上傳批次動作。
-- **斷層 B（跨裝置分檔同步分裂｜v158 強化）**：已補齊 `PersistentDB.clearAll`＋`__xstudyResetting` 防復活、雲端空章節 `[]` 防倒退熔斷（E20/E21）、`autoSync` 全路徑尊重、`_dirtySeq`／`_delSeq` 雙佇列序號條件清除、`hasPending`（含健檢第 6 項與合併安全鎖）納入 `deletedBooks`、`load_all` 圖片失敗不升版不洗圖、被動停留 `localOnly`（`S0–S14` 15/15 鎖定）；持續關注真實 Google Drive 限流、多機 `rev` 衝突、實機 OAuth 續期與 `autoCheckRemoteOnBoot` 取消讚/書籤的逐筆判定。
+- **斷層 B（跨裝置分檔同步分裂｜v160 強化）**：已補齊 `PersistentDB.clearAll`＋`__xstudyResetting` 防復活、雲端空章節 `[]` 防倒退熔斷（E20/E21）、`autoSync` 全路徑尊重、`_dirtySeq`／`_delSeq` 雙佇列序號條件清除、`hasPending`（含健檢第 6 項與合併安全鎖）納入 `deletedBooks`、`load_all` 圖片失敗不升版不洗圖、被動停留 `localOnly`（`S0–S14` 鎖定），且 **`autoCheckRemoteOnBoot` 取消讚／書籤／轉推逐筆 LWW 防復活已完成並由 `E44`/`S15` 鎖定**；持續關注真實 Google Drive 限流、多機 `rev` 衝突與實機 OAuth 續期。
 - **斷層 C（單檔大程式碼耦合｜v159 5A–6D 大幅收斂）**：已完成三輪無打包拆檔（12 支 `js/*.js` 合計 4,921 行＋`ACTION_HANDLERS` 查表＋`js/runtime.js` 收斂 33 個全域變數＋`tests/reg/` 模組化＋`E31`/`E32`/`E33` 全模組靜態守門），`app.js` 由 `15,552 → 13,048` 行（累計淨減 2,504 行）；持續以 `code_index.js --audit` 與 E12/E19 零孤兒 action 通則測試守門。
 - **斷層 D（耗時按鈕缺乏統一生命週期｜v159 強化收斂）**：全站雲端／備份／時光機與 AI 互動耗時函式皆已納入共用引擎 `js/ui_kit.js`（`runWithBusyButton`／`startDriveOpProgress`），並由 `E17`（雲端與耗時函式）＋ `E34`（全站 `callGemini*` 呼叫點與 `getEffectiveApiKey()` 反向掃描）雙守門；未來新增任何雲端或 AI 耗時按鈕須持續接入共用引擎並補入清單。
 - **斷層 E（長佇列與大教材效能邊界｜v159 6B 強化）**：書櫃（`js/library_ui.js` `renderLibraryView`）與雙佇列面板已完成線性化與 50 筆上限渲染（E10/E19/E20），`js/upload_staged.js`（`renderStagedUploads`）已完成 `Map` 線性查重、資料夾 `<option>` 預建消除巢狀迴圈與單次拖曳監聽綁定；後續持續關注大檔上傳／重切分邊界。
 
-## 8. 現行版本基準與跨視窗接手速查（v159）
-- **目前版本與基準**：`v159`（前版 `v158`；`v157` 程式為 `973d38d`／文件 `fb4defd`；`schemaVersion: 6`，與 `app.js` 內的 `APP_VERSION = "v6.0"` 為不同用途，勿混淆）。
-- **版本號全同步點**：使用 `node scripts/bump_version.js <新整數版號>`（支援 `--dry-run`），自動同步更新 `index.html`（`styles.css?v=159`、全部 12 支 `js/*.js?v=159`、`app.js?v=159`）、`app.js`（`var APP_VER = "v159";`、`getSyncAppVerNum()` 回傳 `159`）、`sw.js`（`// sw-v159`、`caches.open("xstudy-v159")`），並將高版本鎖測試（`tests/cloud_sync_stress.js` `S13`、`tests/ui_quirks_stress.js` `Q11`）改測「新版 +1」（現行 `160`）；`tests/cloud_sync_stress.js` 預設假資料與 `tests/reg/` 刻意維持 `156`，用來驗證舊版相容讀取。全站資源 `?v=` 與 `sw-vXXX` 一致性由 `E31` 永久守門。
-- **v159 已鎖定測試基線（108/108 全綠燈）**：`npm test`（`regression.js`＋`tests/reg/`）**65/65**（含 `E31`/`E32`/`E33` 與 `6A`–`6C`）、`npm run test:ui`（`ui_stress.js` 手機＋平板雙視窗）**16/16**、`npm run test:sync`（`cloud_sync_stress.js --all`）**15/15**（`S0–S14`）、`npm run test:quirks`（`ui_quirks_stress.js --all`）**12/12**（`Q1–Q12`）。
+## 8. 現行版本基準與跨視窗接手速查（v160）
+- **目前版本與基準**：`v160`（前版 `v159`；`v157` 程式為 `973d38d`／文件 `fb4defd`；`schemaVersion: 6`，與 `app.js` 內的 `APP_VERSION = "v6.0"` 為不同用途，勿混淆）。
+- **版本號全同步點**：使用 `node scripts/bump_version.js <新整數版號>`（支援 `--dry-run`），自動同步更新 `index.html`（`styles.css?v=160`、全部 12 支 `js/*.js?v=160`、`app.js?v=160`）、`app.js`（`var APP_VER = "v160";`、`getSyncAppVerNum()` 回傳 `160`）、`sw.js`（`// sw-v160`、`caches.open("xstudy-v160")`），並將高版本鎖測試（`tests/cloud_sync_stress.js` `S13`、`tests/ui_quirks_stress.js` `Q11`）改測「新版 +1」；`tests/cloud_sync_stress.js` 預設假資料與 `tests/reg/` 刻意維持 `156`，用來驗證舊版相容讀取。全站資源 `?v=` 與 `sw-vXXX` 一致性由 `E31` 永久守門。
+- **v160 已鎖定測試基線（119/119 全綠燈）**：`npm test`（`regression.js`＋`tests/reg/`）**71/71**（含 `E31–E39` 與 `6A`–`6C`）、`npm run test:ui`（`ui_stress.js` 手機＋平板雙視窗）**16/16**、`npm run test:sync`（`cloud_sync_stress.js --all`）**15/15**（`S0–S14`）、`npm run test:quirks`（`ui_quirks_stress.js --all`）**17/17**（`Q1–Q17`）。
+- **`showToast` 靜音反轉鐵律**：預設強制顯示所有操作回饋與警告，僅背景被動低噪提示（自動同步完成、背景補圖、自動同步閱讀位置等）標記 `{ passive: true }`，嚴禁回退為依賴 Emoji 或關鍵字白名單過濾（由 `E40` 永久守門）。
 - **`autoSync` 全路徑護欄**：關閉 `autoSync` 時嚴禁任何背景路徑呼叫 `flush()`，且須保留待傳佇列並誠實顯示 `local`（不可亮已同步綠燈）。已收口：`initDriveSyncFromStorage`（還原 `gasAutoSync`／`cfg.autoSync`）、3 處 1500ms debounce timer、`autoCheckRemoteOnBoot`、`DriveSync.flush()` `finally` 續傳、`handleDrivePush()` `finally` 續傳與 `flushOnLeave`（`visibilitychange -> hidden`）。
 - **同步佇列與圖片檔不變量（`S0`/`S9`/`S12`）**：
   - `dirtyBooks`／`deletedBooks` 存布林值 `true`，並搭配平行序號表（`_dirtySeq`／`_delSeq`）；`DriveSync.flush()` 與 `handleDrivePush()` 須快照 `startDirtySeq`／`startDelSeq`，收尾皆只清除序號未變項目，防止上傳／刪除飛出期間新異動被誤清，也防止連續刪書遇 `503` 遺漏續刪。雲端健檢第 6 項與跨資料夾合併安全鎖的 `hasPending` 亦須納入 `deletedBooks`；`autoCheckRemoteOnBoot` 續傳 `flush()` 前改顯示 `"syncing"`。
@@ -129,6 +130,11 @@
 
 12. **防空殼測試五鐵律**：撰寫或升級任何自動化測試時，必須嚴守：(1) **Red-First**（能抓到未修復前的真實失敗）；(2) **髒夾具**（模擬預設靜音、冷快取、部分失敗、僅 localStorage 有 Key 等真實環境）；(3) **外在契約活路徑**（驗證按鈕狀態、Toast、佇列徽章、DB 落盤等真實可見結果，不測假內部指標）；(4) **全域反向掃描**（如 `E17`/`E34` 自動掃描全站新舊呼叫點防漏網）；(5) **盲區誠實劃界**（明列尚未連真實 API 或實機親測的項目）。
 13. **單一功能完整檢驗 4 件套（Feature DoD）**：凡新增或大改任何功能，必須依「每個 UI 入口」逐一通過 4 關才算完工：(1) 活路徑真實點擊 E2E（不得只測入口 A 而跳過入口 B）；(2) 抗連點／可中止／靜音下可見回饋；(3) 冷重整與跨機合併防空值覆蓋；(4) 髒夾具邊界（預設靜音、冷快取、僅 localStorage Key、長清單）。
+14. **4 條協作與驗收行為鐵律（所有新視窗與 CLI 開局必讀強制遵守）**：
+    - **Red-First 強制先紅後綠**：修實機 Bug 必先寫出重現測試親眼看到 `FAIL`，再修碼轉 `PASS`，結案必附 `FAIL → PASS` 紀錄。
+    - **禁止口頭打包票**：沒親眼讀過程式碼或沒跑過終點畫面實點驗證的功能，一律明標「未驗證」，嚴禁用「已鎖定／100% 沒問題」帶過。
+    - **單批專注制**：每次派給 CLI 只專攻 1 組高度相關問題，禁止混塞多組不相關大包稀釋驗收深度。
+    - **終點畫面與肉眼可見底線**：Playwright 測試嚴禁只查記憶體陣列，必驗最終畫面（彈窗確實關閉、顯示文字非空且可視高度達標、手勢先測髒狀態、單數升級複數必測複數切換）。
 
 ## 9. 高效開發工作流與提速工具箱（新視窗與 CLI 必用）
 

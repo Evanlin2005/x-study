@@ -884,4 +884,75 @@ module.exports = async function run_gen_queue(h) {
       env.cleanupTimers();
     }
   });
+
+  await runTest("E42. executeChapterResplit 背景 AI 失敗零呼叫 confirm()：建立退路卡、改用本地均分無損寫入與章節變動拒寫", async () => {
+    const env = createEnv();
+    try {
+      const { api, sandbox } = env;
+      let confirmCalls = 0;
+      sandbox.confirm = () => {
+        confirmCalls++;
+        // 僅允許啟動前第 1 次確認；背景失敗階段絕不得呼叫第 2 次 confirm()
+        return true;
+      };
+
+      const bid = "bk_e42_resplit";
+      const rawTwoPages =
+        "=== [PAGE 1] ===\n第一頁教學原文內容，包含完整的推導與範例說明，字數足夠觸發 AI 語意切分。\n\n" +
+        "=== [PAGE 2] ===\n第二頁教學原文內容，包含另一組獨立觀念與習題範例，字數足夠進行均分切章。";
+      api.state.books = [{
+        id: bid,
+        title: "重切退路測試書",
+        chapters: [{ index: 0, title: "原第一章", startPage: 1, endPage: 2, status: "ready", postCount: 1 }],
+      }];
+      api.state.currentBookId = bid;
+      api.state.selectedChapterIdx = 0;
+      api.chapterCache[bid + "__0"] = {
+        bookId: bid,
+        index: 0,
+        title: "原第一章",
+        rawText: rawTwoPages,
+        pageImages: {},
+        posts: [{ id: "p_orig", text: "原有貼文必須保留" }],
+      };
+      sandbox.localStorage.setItem("xstudy_gemini_api_key", "AIzaFakeE42Key");
+      api.setMockCallGemini(async () => {
+        const err = new Error("HTTP 500");
+        err.status = 500;
+        throw err;
+      });
+
+      await api.executeChapterResplit(bid, [0], 2);
+
+      assert.strictEqual(confirmCalls, 1, "僅啟動前應呼叫 1 次 confirm()，背景 AI 失敗絕不可再跳原生 confirm()，實際=" + confirmCalls);
+      assert(sandbox.window.__pendingResplitFallback, "AI 失敗後應建立 __pendingResplitFallback 待決退路");
+      assert.strictEqual(api.state.books[0].chapters.length, 1, "未確認退路前原章節數須保持不變");
+      assert.strictEqual(api.chapterCache[bid + "__0"].posts[0].id, "p_orig", "未確認退路前原貼文須完整保留");
+
+      // 執行 apply-resplit-fallback -> 完成本地無損均分 2 章
+      await api.handleAction("apply-resplit-fallback", null);
+      assert.strictEqual(sandbox.window.__pendingResplitFallback, null, "套用退路後應清空 __pendingResplitFallback");
+      assert.strictEqual(api.state.books[0].chapters.length, 2, "改用本地均分後應無損切分為 2 章");
+
+      // 驗證 Fail-Closed：若退路期間章節數已變動，須安全拒寫並清除 fallback
+      sandbox.window.__pendingResplitFallback = {
+        bookId: bid,
+        bookTitle: "重切退路測試書",
+        oldTotalLen: 99,
+        startPos: 0,
+        endPos: 0,
+        selCount: 1,
+        targetY: 2,
+        mode: "balanced",
+        pageEntries: [],
+        downstreamSnapshots: [],
+        combinedImages: {},
+      };
+      await api.handleAction("apply-resplit-fallback", null);
+      assert.strictEqual(sandbox.window.__pendingResplitFallback, null, "章節數不符時應清除過期退路");
+      assert.strictEqual(api.state.books[0].chapters.length, 2, "Fail-Closed 拒寫後現有 2 章須完好無損");
+    } finally {
+      env.cleanupTimers();
+    }
+  });
 };

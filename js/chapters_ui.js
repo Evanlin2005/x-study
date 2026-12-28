@@ -364,13 +364,13 @@
         (missingList.length === 0 && omitted.length > 0
           ? '<div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">目前無未提及明細；勾選上方選項後即可補生成略過項目。</div>'
           : "") +
-        '<button type="button" class="btn btn-primary" style="width:100%;" data-action="gen-cov-supplement" data-book-id="' + esc(book.id) + '" data-ch="' + numIdx + '"' + (isThisCovBusy ? ' disabled style="width:100%; opacity:0.6;"' : '') + '>' + supBtnText + '</button>' +
+        '<button type="button" class="btn btn-primary" style="width:100%;' + (isThisCovBusy ? ' opacity:0.6;' : '') + '" data-action="gen-cov-supplement" data-book-id="' + esc(book.id) + '" data-ch="' + numIdx + '"' + (isThisCovBusy ? ' disabled' : '') + '>' + supBtnText + '</button>' +
         '</div>';
     }
     const supplementedBannerHtml = (audit && audit.supplementedAt)
       ? '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:10px; padding:8px 10px; border-radius:10px; background:var(--xblue-soft); font-size:12px;">' +
         '<span style="color:var(--text); font-weight:700;">已補生成過 ' + (Number(audit.supplementedCount) || 0) + ' 則貼文</span>' +
-        '<button type="button" class="btn btn-ghost" style="padding:3px 10px; font-size:12px; color:var(--xblue);" data-action="open-ch" data-book-id="' + esc(book.id) + '" data-ch="' + numIdx + '">前往閱讀本章</button>' +
+        '<button type="button" class="btn btn-ghost" style="padding:3px 10px; font-size:12px; color:var(--xblue);" data-action="open-ch" data-book-id="' + esc(book.id) + '" data-ch="' + numIdx + '" data-scroll-supplement="1">前往閱讀本章</button>' +
         '</div>'
       : "";
 

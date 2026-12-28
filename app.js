@@ -1389,22 +1389,25 @@
                 }
               }
             }
-            if (!needSync && remoteIdx.bookmarks) {
-              const locBm = state.bookmarks || {};
-              for (let pid in remoteIdx.bookmarks) {
-                if (remoteIdx.bookmarks[pid] && !locBm[pid]) { needSync = true; break; }
-              }
-            }
-            if (!needSync && remoteIdx.likes) {
-              const locLk = state.likes || {};
-              for (let pid in remoteIdx.likes) {
-                if (remoteIdx.likes[pid] && !locLk[pid]) { needSync = true; break; }
-              }
-            }
-            if (!needSync && remoteIdx.retweets) {
-              const locRt = state.retweets || {};
-              for (let pid in remoteIdx.retweets) {
-                if (remoteIdx.retweets[pid] && !locRt[pid]) { needSync = true; break; }
+            if (!needSync && (remoteIdx.bookmarks || remoteIdx.likes || remoteIdx.retweets)) {
+              const locITs = (state.interactionTs && typeof state.interactionTs === "object") ? state.interactionTs : {};
+              const remITs = (remoteIdx.interactionTs && typeof remoteIdx.interactionTs === "object") ? remoteIdx.interactionTs : {};
+              const checkToggleField = function (field) {
+                const remMap = remoteIdx[field];
+                if (!remMap || typeof remMap !== "object") return false;
+                const locMap = state[field] || {};
+                const lTsMap = (locITs[field] && typeof locITs[field] === "object") ? locITs[field] : {};
+                const rTsMap = (remITs[field] && typeof remITs[field] === "object") ? remITs[field] : {};
+                for (let pid in remMap) {
+                  const rT = Number(rTsMap[pid]) || 0;
+                  const lT = Number(lTsMap[pid]) || 0;
+                  if (rT > lT && !!remMap[pid] !== !!locMap[pid]) return true;
+                  if (rT === 0 && lT === 0 && remMap[pid] && !locMap[pid]) return true;
+                }
+                return false;
+              };
+              if (checkToggleField("bookmarks") || checkToggleField("likes") || checkToggleField("retweets")) {
+                needSync = true;
               }
             }
             if (!needSync && remoteIdx.chapterStats) {
@@ -1438,7 +1441,7 @@
                 if (remoteRev > 0) this.setLocalBaseRev(remoteRev);
                 this.hydrated = true;
                 this.setStatus("synced");
-                showToast("已從雲端同步最新進度");
+                showToast("已從雲端同步最新進度", { passive: true });
               }
             } else {
               // 使用者取消覆寫時維持本機並暫鎖自動上傳，避免立刻反推蓋掉雲端
@@ -1543,6 +1546,7 @@
     likes: {},
     retweets: {},
     bookmarks: {},
+    interactionTs: { likes: {}, bookmarks: {}, retweets: {} },
     quizResults: {},
     combo: 0,
     maxCombo: 0,
@@ -2679,7 +2683,7 @@
             window.scrollTo(0, _sy);
           }
           if (!silent) {
-            showToast("已從雲端自動補回 " + recoveredCount + " 張教材圖表");
+            showToast("已從雲端自動補回 " + recoveredCount + " 張教材圖表", { passive: true });
           }
         }
       }
@@ -2979,6 +2983,7 @@
       likes: state.likes,
       retweets: state.retweets,
       bookmarks: state.bookmarks,
+      interactionTs: state.interactionTs || { likes: {}, bookmarks: {}, retweets: {} },
       quizResults: state.quizResults,
       chapterStats: state.chapterStats || {},
       combo: state.combo,
@@ -3092,6 +3097,57 @@
     DriveSync.enqueueBook(book.id);
   }
 
+  function mergeToggleMapWithTs(localMap, localTs, remoteMap, remoteTs) {
+    const lMap = (localMap && typeof localMap === "object") ? localMap : {};
+    const rMap = (remoteMap && typeof remoteMap === "object") ? remoteMap : {};
+    const lTs = (localTs && typeof localTs === "object") ? localTs : {};
+    const rTs = (remoteTs && typeof remoteTs === "object") ? remoteTs : {};
+    const outMap = {};
+    const outTs = {};
+    const keys = new Set(Object.keys(lMap).concat(Object.keys(rMap), Object.keys(lTs), Object.keys(rTs)));
+    keys.forEach(function (pid) {
+      const hasL = Object.prototype.hasOwnProperty.call(lMap, pid);
+      const hasR = Object.prototype.hasOwnProperty.call(rMap, pid);
+      const lT = Number(lTs[pid]) || 0;
+      const rT = Number(rTs[pid]) || 0;
+      if (lT > 0 || rT > 0) {
+        if (rT > lT) {
+          outMap[pid] = !!rMap[pid];
+          outTs[pid] = rT;
+        } else if (lT > rT) {
+          outMap[pid] = !!lMap[pid];
+          outTs[pid] = lT;
+        } else {
+          outMap[pid] = hasL ? !!lMap[pid] : !!rMap[pid];
+          outTs[pid] = lT;
+        }
+      } else {
+        // Legacy fallback when neither side carries a timestamp (keeps S6 compatible)
+        if (hasL && hasR) {
+          outMap[pid] = !!lMap[pid] || !!rMap[pid];
+        } else if (hasR) {
+          outMap[pid] = !!rMap[pid];
+        } else {
+          outMap[pid] = !!lMap[pid];
+        }
+      }
+    });
+    return { map: outMap, ts: outTs };
+  }
+
+  function recordInteractionTs(field, pid) {
+    if (!state.interactionTs || typeof state.interactionTs !== "object") {
+      state.interactionTs = { likes: {}, bookmarks: {}, retweets: {} };
+    }
+    if (!state.interactionTs[field] || typeof state.interactionTs[field] !== "object") {
+      state.interactionTs[field] = {};
+    }
+    const prev = Number(state.interactionTs[field][pid]) || 0;
+    const next = Math.max(Date.now(), prev + 1);
+    state.interactionTs[field][pid] = next;
+    return next;
+  }
+
   async function applyRestoredPayload(indexData, booksData, legacyChapters, opts) {
     if (!indexData && !booksData) return { ok: false };
     opts = opts || {};
@@ -3174,12 +3230,31 @@
         try { localStorage.setItem("xstudy_gen_density_v1", state.genDensity); } catch (e) {}
         syncGenDensityUI();
       }
-      if (indexData.likes)
-        state.likes = Object.assign(state.likes, indexData.likes);
-      if (indexData.retweets)
-        state.retweets = Object.assign(state.retweets, indexData.retweets);
-      if (indexData.bookmarks)
-        state.bookmarks = Object.assign(state.bookmarks, indexData.bookmarks);
+      if (indexData.likes || indexData.retweets || indexData.bookmarks || indexData.interactionTs) {
+        const lITs = (state.interactionTs && typeof state.interactionTs === "object") ? state.interactionTs : { likes: {}, bookmarks: {}, retweets: {} };
+        const rITs = (indexData.interactionTs && typeof indexData.interactionTs === "object") ? indexData.interactionTs : {};
+        const nextITs = {
+          likes: Object.assign({}, lITs.likes || {}),
+          bookmarks: Object.assign({}, lITs.bookmarks || {}),
+          retweets: Object.assign({}, lITs.retweets || {}),
+        };
+        if (indexData.likes || rITs.likes) {
+          const m = mergeToggleMapWithTs(state.likes, lITs.likes, indexData.likes, rITs.likes);
+          state.likes = m.map;
+          nextITs.likes = m.ts;
+        }
+        if (indexData.retweets || rITs.retweets) {
+          const m = mergeToggleMapWithTs(state.retweets, lITs.retweets, indexData.retweets, rITs.retweets);
+          state.retweets = m.map;
+          nextITs.retweets = m.ts;
+        }
+        if (indexData.bookmarks || rITs.bookmarks) {
+          const m = mergeToggleMapWithTs(state.bookmarks, lITs.bookmarks, indexData.bookmarks, rITs.bookmarks);
+          state.bookmarks = m.map;
+          nextITs.bookmarks = m.ts;
+        }
+        state.interactionTs = nextITs;
+      }
       if (indexData.quizResults) {
         state.quizResults = state.quizResults || {};
         Object.keys(indexData.quizResults).forEach(function (pid) {
@@ -3422,7 +3497,7 @@
           state.view = "home";
           state.activeTab = "recommend";
           didAutoJump = true;
-          showToast("已同步至雲端最新閱讀位置");
+          showToast("已同步至雲端最新閱讀位置", { passive: true });
         }
       }
     }
@@ -4693,6 +4768,9 @@
     }
     if (window.__activeResplitTask && String(window.__activeResplitTask.bookId) === String(book.id)) {
       if (typeof abortActiveResplit === "function") abortActiveResplit();
+    }
+    if (window.__pendingResplitFallback && String(window.__pendingResplitFallback.bookId) === String(book.id)) {
+      window.__pendingResplitFallback = null;
     }
     if (Array.isArray(genFailedTasks)) {
       genFailedTasks = genFailedTasks.filter(function (t) { return String(t.bookId) !== String(book.id); });
@@ -6285,11 +6363,38 @@
 
   let _lastAutoPullTime = 0;
 
+  async function openBookById(bookId) {
+    if (!bookId) return;
+    const mySeq = (window.__bookSwitchSeq = (Number(window.__bookSwitchSeq) || 0) + 1);
+    if (globalThis.XStudy && globalThis.XStudy.runtime) {
+      globalThis.XStudy.runtime.resetOnBookSwitch();
+    }
+    window.__bookSwitchSeq = mySeq;
+    state.currentBookId = bookId;
+    selectDefaultChapterForCurrentBook();
+    state.activeTab = "recommend";
+    syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
+    persistIndexOnly();
+    if (typeof syncTabActiveUI === "function") syncTabActiveUI();
+    if (typeof closeCustomDialog === "function") closeCustomDialog();
+    closeModal("library-modal");
+    renderChapterBar();
+    updateHeader();
+    if (typeof ensureChapter === "function" && state.selectedChapterIdx >= 0) {
+      await ensureChapter(bookId, state.selectedChapterIdx);
+    }
+    if (window.__bookSwitchSeq !== mySeq || String(state.currentBookId) !== String(bookId)) {
+      return;
+    }
+    renderFeed(true);
+  }
+
   function openLightbox(postId, imgGuide, fallbackSrc, triggerBtn, pageNum) {
     return globalThis.XStudy.lightbox.openLightbox(postId, imgGuide, fallbackSrc, triggerBtn, pageNum, {
       getPostsForCurrentBook: getPostsForCurrentBook,
       getChapterCache: function () { return chapterCache; },
       getPostImage: getPostImage,
+      getPostImages: getPostImages,
       setCurrentLightboxPostId: function (id) { currentLightboxPostId = id; },
       closeModal: closeModal,
       openModal: openModal,
@@ -6819,6 +6924,7 @@
       }
       if (typeof stopAllGeneration === "function") stopAllGeneration();
       if (typeof abortActiveResplit === "function") abortActiveResplit();
+      if (typeof abortActiveCoverageAudit === "function") abortActiveCoverageAudit();
       if (_readingAnchorScrollTimer) { clearTimeout(_readingAnchorScrollTimer); _readingAnchorScrollTimer = null; }
       if (_readingSyncTimer) { clearTimeout(_readingSyncTimer); _readingSyncTimer = null; }
       if (typeof DriveSync !== "undefined" && DriveSync.debounceTimer) {
@@ -6835,7 +6941,9 @@
           (k.startsWith("xstudy_") ||
             k === "gasUrl" ||
             k === "gasSecret" ||
-            k === "gasFolder")
+            k === "gasFolder" ||
+            k === "gasAutoSync" ||
+            k === "gasClientId")
         )
           keys.push(k);
       }
@@ -7146,8 +7254,9 @@
     const qBar = document.getElementById("queue-bar");
     const qStatus = document.getElementById("queue-status-text");
     const resplitActive = window.__activeResplitTask || null;
+    const resplitFallbackPending = window.__pendingResplitFallback || null;
     const covAuditActive = window.__activeCoverageAuditTask || null;
-    const totalInQueue = genQueue.length + (activeGenTask ? 1 : 0) + (resplitActive ? 1 : 0) + (covAuditActive ? 1 : 0) + aiSplittingBookIds.size;
+    const totalInQueue = genQueue.length + (activeGenTask ? 1 : 0) + (resplitActive ? 1 : 0) + (resplitFallbackPending ? 1 : 0) + (covAuditActive ? 1 : 0) + aiSplittingBookIds.size;
     const qTabBadge = document.getElementById("stab-queue-badge");
     if (qTabBadge) {
       qTabBadge.textContent = String(totalInQueue);
@@ -8421,7 +8530,7 @@
             window._waitingEtaTimer = null;
           }
           await jumpToBookChapter(tCopy.bookId, tCopy.chIdx);
-          showToast("原章節已就緒，已自動為你接回「" + tCopy.bookTitle + " - " + tCopy.chTitle + "」");
+          showToast("原章節已就緒，已自動為你接回「" + tCopy.bookTitle + " - " + tCopy.chTitle + "」", { passive: true });
           window._isAutoGeneratingNextChapter = false;
           return true;
         }
@@ -8707,24 +8816,158 @@
     });
     return targets;
   }
-  async function generatePendingChaptersForBook(bookId, btn, opts) {
-    opts = opts || {};
-    const b = state.books.find(function (x) {
-      return String(x.id) === String(bookId);
-    });
-    if (!b || !Array.isArray(b.chapters)) return { ok: false, count: 0 };
-    const targets = collectPendingChaptersForBook(b);
-    if (targets.length === 0) {
-      if (!opts.silent) showToast("沒有可生成的新章節（請確認教材含有文字或已填入 Gemini API Key）");
-      return { ok: true, count: 0 };
+  async function applyResplitBuiltChapters(params) {
+    const bookId = params.bookId;
+    const bookKey = String(bookId);
+    const oldTotalLen = params.oldTotalLen;
+    const startPos = params.startPos;
+    const endPos = params.endPos;
+    const selCount = params.selCount;
+    const builtChapters = params.builtChapters;
+    const combinedImages = params.combinedImages || {};
+    const downstreamSnapshots = params.downstreamSnapshots || [];
+    const pageEntries = params.pageEntries || [];
+    const totalCharsAll = params.totalCharsAll || 0;
+
+    const liveBook = state.books.find(function (b) { return String(b.id) === bookKey; });
+    if (!liveBook || !Array.isArray(liveBook.chapters) || liveBook.chapters.length !== oldTotalLen) {
+      showToast("切分期間教材清單已變動，已安全取消寫入", { force: true });
+      return { ok: false, reason: "book_changed" };
     }
-    if (!opts.skipConfirm && targets.length > 5) {
-      if (!confirm("確定要將《" + (b.title || "此教材") + "》共 " + targets.length + " 個未生成章節加入背景生成佇列嗎？")) {
-        return { ok: false, cancelled: true, count: 0 };
+
+    const newChaptersMeta = builtChapters.map(function (bc, k) {
+      return {
+        index: startPos + k, title: bc.title, startPage: bc.startPage, endPage: bc.endPage,
+        charCount: bc.rawText.length, visualPages: bc.visualPages, scannedPages: bc.scannedPages,
+        status: "pending", postCount: 0, imageCount: 0,
+      };
+    });
+
+    const delta = newChaptersMeta.length - selCount;
+    const newTotalLen = oldTotalLen + delta;
+    const rsLive = loadReadingState() || { updatedAt: Date.now(), activeBookId: state.currentBookId || "", activeChapterIdx: state.selectedChapterIdx, chapters: {} };
+    if (!rsLive.chapters) rsLive.chapters = {};
+
+    for (let idx = startPos; idx < oldTotalLen; idx++) {
+      const oldK = chKey(bookId, idx);
+      delete chapterCache[oldK];
+      if (state.chapterStats) delete state.chapterStats[oldK];
+      delete rsLive.chapters[bookKey + "::" + idx];
+    }
+
+    liveBook.chapters.splice(startPos, selCount, ...newChaptersMeta);
+    liveBook.chapters.forEach(function (c, i) { c.index = i; });
+    liveBook.chapterCount = liveBook.chapters.length;
+
+    for (let k = 0; k < builtChapters.length; k++) {
+      const newIdx = startPos + k;
+      const newKey = chKey(bookId, newIdx);
+      const bc = builtChapters[k];
+      const assignedImages = {};
+      Object.keys(combinedImages).forEach(function (pgStr) {
+        const pgNum = parseInt(pgStr, 10);
+        if (!isNaN(pgNum) && pgNum >= bc.startPage && pgNum <= bc.endPage) assignedImages[pgStr] = combinedImages[pgStr];
+      });
+      chapterCache[newKey] = {
+        bookId: bookId, index: newIdx, title: bc.title, rawText: bc.rawText,
+        imageMode: liveBook.imageMode || "smart", pageImages: assignedImages, posts: [],
+      };
+      liveBook.chapters[newIdx].imageCount = Object.keys(assignedImages).length;
+      await PersistentDB.setChapter(newKey, chapterCache[newKey]);
+    }
+
+    for (let d = 0; d < downstreamSnapshots.length; d++) {
+      const snap = downstreamSnapshots[d];
+      const newIdx = snap.oldPos + delta;
+      const newKey = chKey(bookId, newIdx);
+      const migratedCache = Object.assign({}, snap.cache, {
+        bookId: bookId, index: newIdx,
+        posts: Array.isArray(snap.cache && snap.cache.posts)
+          ? snap.cache.posts.map(function (p) { return Object.assign({}, p, { _chIdx: newIdx }); })
+          : [],
+      });
+      chapterCache[newKey] = migratedCache;
+      await PersistentDB.setChapter(newKey, migratedCache);
+      if (snap.stats) {
+        if (!state.chapterStats) state.chapterStats = {};
+        state.chapterStats[newKey] = snap.stats;
+      }
+      if (snap.rs) rsLive.chapters[bookKey + "::" + newIdx] = Object.assign({}, snap.rs, { chIdx: newIdx });
+    }
+
+    if (newTotalLen < oldTotalLen) {
+      for (let tailIdx = newTotalLen; tailIdx < oldTotalLen; tailIdx++) {
+        await PersistentDB.deleteChapter(chKey(bookId, tailIdx));
       }
     }
-    enqueueChapters(b.id, targets, { silent: !!opts.silent });
-    return { ok: true, count: targets.length };
+
+    const wasReadingThisBook = String(state.currentBookId) === bookKey;
+    const curSelIdx = Number(state.selectedChapterIdx);
+    let readingAffected = false;
+    if (wasReadingThisBook && curSelIdx >= 0) {
+      if (curSelIdx > endPos) {
+        state.selectedChapterIdx = curSelIdx + delta;
+        if (typeof feedTailChapterIdx === "number" && feedTailChapterIdx > endPos) feedTailChapterIdx = feedTailChapterIdx + delta;
+      } else if (curSelIdx >= startPos && curSelIdx <= endPos) {
+        state.selectedChapterIdx = startPos;
+        feedTailChapterIdx = startPos;
+        readingAffected = true;
+      }
+    }
+    if (String(rsLive.activeBookId) === bookKey) rsLive.activeChapterIdx = state.selectedChapterIdx;
+    rsLive.updatedAt = Date.now();
+    saveReadingState(rsLive);
+
+    if (waitingAutoAppendTarget && String(waitingAutoAppendTarget.bookId) === bookKey) {
+      const wIdx = Number(waitingAutoAppendTarget.chIdx);
+      if (wIdx >= startPos && wIdx <= endPos) waitingAutoAppendTarget = null;
+      else if (wIdx > endPos) waitingAutoAppendTarget.chIdx = wIdx + delta;
+    }
+    if (pendingReturnTarget && String(pendingReturnTarget.bookId) === bookKey) {
+      const pIdx = Number(pendingReturnTarget.chIdx);
+      if (pIdx >= startPos && pIdx <= endPos) pendingReturnTarget = null;
+      else if (pIdx > endPos) pendingReturnTarget.chIdx = pIdx + delta;
+    }
+
+    liveBook.updatedAt = Date.now();
+    liveBook._imgsSynced = false;
+    liveBook._imgsSyncedRev = 0;
+    state.updatedAt = Date.now();
+    DriveSync.enqueueBook(liveBook.id);
+    persistIndexOnly();
+
+    if (Object.keys(combinedImages).length > 0) {
+      if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected && isGDriveLoggedIn() && DriveSync.hydrated && !DriveSync.cloudVersionBlocked && !DriveSync.inFlight && !drivePushInFlight && !drivePullInFlight && typeof buildImageBookBundle === "function") {
+        try {
+          const imgBundle = await buildImageBookBundle(liveBook);
+          if (imgBundle) {
+            await DriveSync.call("save_book_imgs", { bookId: liveBook.id, data: imgBundle });
+            liveBook._imgsSynced = true;
+            liveBook._imgsSyncedRev = Number(liveBook.bookRev) || 0;
+          }
+        } catch (e) { console.warn("[executeChapterResplit] 儲存圖片雲端 bundle 失敗:", e); }
+      }
+    }
+
+    const modalBody = document.getElementById("chapter-adjust-modal-body");
+    if (modalBody && modalBody.dataset.resplitBookId === bookKey) closeModal("chapter-adjust-modal");
+    if (wasReadingThisBook) {
+      if (state.activeTab === "chapters") renderChaptersTab();
+      else if (readingAffected) renderFeed(true);
+      renderChapterBar();
+      updateHeader();
+    }
+    if (globalThis.XStudy && globalThis.XStudy.pdfSplit && typeof globalThis.XStudy.pdfSplit.recordSplitHabit === "function") {
+      globalThis.XStudy.pdfSplit.recordSplitHabit({
+        source: "resplit",
+        totalPages: pageEntries.length,
+        totalChars: totalCharsAll,
+        targetChapters: builtChapters.length,
+        bookTitle: liveBook.title || bookKey,
+      });
+    }
+    showToast("已重新切分為 " + builtChapters.length + " 個章節（完整保留原文）", { force: true });
+    return { ok: true, count: builtChapters.length };
   }
   async function generateAllPendingChapters(btn, opts) {
     opts = opts || {};
@@ -8812,6 +9055,9 @@
       : "確定要重新切分所選的連續章節嗎？原章節舊貼文將被清除，新章節保留 100% 完整原文並維持待生成狀態。";
     if (!confirm(confirmMsg)) return;
 
+    if (window.__pendingResplitFallback && String(window.__pendingResplitFallback.bookId) === bookKey) {
+      window.__pendingResplitFallback = null;
+    }
     resplittingBookIds.add(bookKey);
     if (typeof closeModal === "function") closeModal("chapter-adjust-modal");
     showToast("已轉入背景重新切章，可繼續閱讀其他內容", { force: true });
@@ -8974,21 +9220,29 @@
         }
         if (isResplitAborted()) return;
         if (!builtChapters) {
-          const fallbackOk = confirm(
-            "AI 語意切分未完成（" + aiFailReason + "），目前仍完整保留原有章節與貼文。\n\n要改用「本地按字數／頁數無損均分」執行重新切分嗎？\n（按「取消」即中止，不更動任何資料）"
+          window.__pendingResplitFallback = {
+            bookId: bookKey,
+            bookTitle: initBook.title || bookKey,
+            oldTotalLen: oldTotalLen,
+            startPos: startPos,
+            endPos: endPos,
+            selCount: selCount,
+            targetY: safeTargetY,
+            mode: "balanced",
+            reason: aiFailReason || "AI 語意切分未完成",
+            downstreamSnapshots: downstreamSnapshots,
+            combinedImages: combinedImages,
+            pageEntries: pageEntries,
+            totalCharsAll: totalCharsAll,
+            createdAt: Date.now(),
+          };
+          refreshGenerationUI();
+          showToast(
+            "AI 重切分未完成（" + (aiFailReason || "請稍後重試") + "），已保留原章節；可點此或至佇列改用本地均分完成",
+            function () { openModal("settings-modal"); switchStab("queue"); },
+            { force: true }
           );
-          if (!fallbackOk) { showToast("已中止重新切分，原有章節與貼文完整保留", { force: true }); return; }
-          builtChapters = partitionPagesBalanced(pageEntries, safeTargetY).map(function (slice, k) {
-            const rawText = slice.map(function (pg) { return "=== [PAGE " + pg.pageNum + "] ===\n" + pg.text; }).join("\n\n").trim();
-            return {
-              title: deriveFallbackTitle(rawText, k),
-              startPage: slice[0].pageNum,
-              endPage: slice[slice.length - 1].pageNum,
-              rawText: rawText,
-              visualPages: slice.filter(function (pg) { return pg.hasVisual && !pg.isScanned; }).map(function (pg) { return pg.pageNum; }),
-              scannedPages: slice.filter(function (pg) { return pg.isScanned; }).map(function (pg) { return pg.pageNum; }),
-            };
-          });
+          return;
         }
       } else {
         const subChunks = splitPagesIntoSubChunks(pageEntries, safeTargetY);
@@ -9015,8 +9269,30 @@
           aiFailReason = !hasKey ? "尚未設定 Gemini API Key" : "所選區段文字過少";
         }
         if (!aiTitles) {
-          const fallbackOk = confirm("AI 章節命名未完成（" + aiFailReason + "），目前仍完整保留原有章節與貼文。\n\n要改用本地段落標題完成無損細拆嗎？");
-          if (!fallbackOk) { showToast("已中止重新切分，原有章節與貼文完整保留", { force: true }); return; }
+          window.__pendingResplitFallback = {
+            bookId: bookKey,
+            bookTitle: initBook.title || bookKey,
+            oldTotalLen: oldTotalLen,
+            startPos: startPos,
+            endPos: endPos,
+            selCount: selCount,
+            targetY: safeTargetY,
+            mode: "subchunks",
+            reason: aiFailReason || "AI 章節命名未完成",
+            subChunks: subChunks,
+            downstreamSnapshots: downstreamSnapshots,
+            combinedImages: combinedImages,
+            pageEntries: pageEntries,
+            totalCharsAll: totalCharsAll,
+            createdAt: Date.now(),
+          };
+          refreshGenerationUI();
+          showToast(
+            "AI 重切分未完成（" + (aiFailReason || "請稍後重試") + "），已保留原章節；可點此或至佇列改用本地均分完成",
+            function () { openModal("settings-modal"); switchStab("queue"); },
+            { force: true }
+          );
+          return;
         }
         builtChapters = subChunks.map(function (ck, k) {
           const rawT = aiTitles && aiTitles[k] ? String(aiTitles[k]).trim() : "";
@@ -9032,144 +9308,18 @@
 
       if (isResplitAborted()) return;
       setResplitStage("寫入新章節資料");
-      const liveBook = state.books.find(function (b) { return String(b.id) === bookKey; });
-      if (!liveBook || !Array.isArray(liveBook.chapters) || liveBook.chapters.length !== oldTotalLen) {
-        showToast("切分期間教材清單已變動，已安全取消寫入", { force: true });
-        return;
-      }
-
-      const newChaptersMeta = builtChapters.map(function (bc, k) {
-        return {
-          index: startPos + k, title: bc.title, startPage: bc.startPage, endPage: bc.endPage,
-          charCount: bc.rawText.length, visualPages: bc.visualPages, scannedPages: bc.scannedPages,
-          status: "pending", postCount: 0, imageCount: 0,
-        };
+      await applyResplitBuiltChapters({
+        bookId: bookId,
+        oldTotalLen: oldTotalLen,
+        startPos: startPos,
+        endPos: endPos,
+        selCount: selCount,
+        builtChapters: builtChapters,
+        combinedImages: combinedImages,
+        downstreamSnapshots: downstreamSnapshots,
+        pageEntries: pageEntries,
+        totalCharsAll: totalCharsAll,
       });
-
-      const delta = newChaptersMeta.length - selCount;
-      const newTotalLen = oldTotalLen + delta;
-      const rsLive = loadReadingState() || { updatedAt: Date.now(), activeBookId: state.currentBookId || "", activeChapterIdx: state.selectedChapterIdx, chapters: {} };
-      if (!rsLive.chapters) rsLive.chapters = {};
-
-      for (let idx = startPos; idx < oldTotalLen; idx++) {
-        const oldK = chKey(bookId, idx);
-        delete chapterCache[oldK];
-        if (state.chapterStats) delete state.chapterStats[oldK];
-        delete rsLive.chapters[bookKey + "::" + idx];
-      }
-
-      liveBook.chapters.splice(startPos, selCount, ...newChaptersMeta);
-      liveBook.chapters.forEach(function (c, i) { c.index = i; });
-      liveBook.chapterCount = liveBook.chapters.length;
-
-      for (let k = 0; k < builtChapters.length; k++) {
-        const newIdx = startPos + k;
-        const newKey = chKey(bookId, newIdx);
-        const bc = builtChapters[k];
-        const assignedImages = {};
-        Object.keys(combinedImages).forEach(function (pgStr) {
-          const pgNum = parseInt(pgStr, 10);
-          if (!isNaN(pgNum) && pgNum >= bc.startPage && pgNum <= bc.endPage) assignedImages[pgStr] = combinedImages[pgStr];
-        });
-        chapterCache[newKey] = {
-          bookId: bookId, index: newIdx, title: bc.title, rawText: bc.rawText,
-          imageMode: liveBook.imageMode || "smart", pageImages: assignedImages, posts: [],
-        };
-        liveBook.chapters[newIdx].imageCount = Object.keys(assignedImages).length;
-        await PersistentDB.setChapter(newKey, chapterCache[newKey]);
-      }
-
-      for (let d = 0; d < downstreamSnapshots.length; d++) {
-        const snap = downstreamSnapshots[d];
-        const newIdx = snap.oldPos + delta;
-        const newKey = chKey(bookId, newIdx);
-        const migratedCache = Object.assign({}, snap.cache, {
-          bookId: bookId, index: newIdx,
-          posts: Array.isArray(snap.cache && snap.cache.posts)
-            ? snap.cache.posts.map(function (p) { return Object.assign({}, p, { _chIdx: newIdx }); })
-            : [],
-        });
-        chapterCache[newKey] = migratedCache;
-        await PersistentDB.setChapter(newKey, migratedCache);
-        if (snap.stats) {
-          if (!state.chapterStats) state.chapterStats = {};
-          state.chapterStats[newKey] = snap.stats;
-        }
-        if (snap.rs) rsLive.chapters[bookKey + "::" + newIdx] = Object.assign({}, snap.rs, { chIdx: newIdx });
-      }
-
-      if (newTotalLen < oldTotalLen) {
-        for (let tailIdx = newTotalLen; tailIdx < oldTotalLen; tailIdx++) {
-          await PersistentDB.deleteChapter(chKey(bookId, tailIdx));
-        }
-      }
-
-      const wasReadingThisBook = String(state.currentBookId) === bookKey;
-      const curSelIdx = Number(state.selectedChapterIdx);
-      let readingAffected = false;
-      if (wasReadingThisBook && curSelIdx >= 0) {
-        if (curSelIdx > endPos) {
-          state.selectedChapterIdx = curSelIdx + delta;
-          if (typeof feedTailChapterIdx === "number" && feedTailChapterIdx > endPos) feedTailChapterIdx = feedTailChapterIdx + delta;
-        } else if (curSelIdx >= startPos && curSelIdx <= endPos) {
-          state.selectedChapterIdx = startPos;
-          feedTailChapterIdx = startPos;
-          readingAffected = true;
-        }
-      }
-      if (String(rsLive.activeBookId) === bookKey) rsLive.activeChapterIdx = state.selectedChapterIdx;
-      rsLive.updatedAt = Date.now();
-      saveReadingState(rsLive);
-
-      if (waitingAutoAppendTarget && String(waitingAutoAppendTarget.bookId) === bookKey) {
-        const wIdx = Number(waitingAutoAppendTarget.chIdx);
-        if (wIdx >= startPos && wIdx <= endPos) waitingAutoAppendTarget = null;
-        else if (wIdx > endPos) waitingAutoAppendTarget.chIdx = wIdx + delta;
-      }
-      if (pendingReturnTarget && String(pendingReturnTarget.bookId) === bookKey) {
-        const pIdx = Number(pendingReturnTarget.chIdx);
-        if (pIdx >= startPos && pIdx <= endPos) pendingReturnTarget = null;
-        else if (pIdx > endPos) pendingReturnTarget.chIdx = pIdx + delta;
-      }
-
-      liveBook.updatedAt = Date.now();
-      liveBook._imgsSynced = false;
-      liveBook._imgsSyncedRev = 0;
-      state.updatedAt = Date.now();
-      DriveSync.enqueueBook(liveBook.id);
-      persistIndexOnly();
-
-      if (Object.keys(combinedImages).length > 0) {
-        if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected && isGDriveLoggedIn() && DriveSync.hydrated && !DriveSync.cloudVersionBlocked && !DriveSync.inFlight && !drivePushInFlight && !drivePullInFlight && typeof buildImageBookBundle === "function") {
-          try {
-            const imgBundle = await buildImageBookBundle(liveBook);
-            if (imgBundle) {
-              await DriveSync.call("save_book_imgs", { bookId: liveBook.id, data: imgBundle });
-              liveBook._imgsSynced = true;
-              liveBook._imgsSyncedRev = Number(liveBook.bookRev) || 0;
-            }
-          } catch (e) { console.warn("[executeChapterResplit] 儲存圖片雲端 bundle 失敗:", e); }
-        }
-      }
-
-      const modalBody = document.getElementById("chapter-adjust-modal-body");
-      if (modalBody && modalBody.dataset.resplitBookId === bookKey) closeModal("chapter-adjust-modal");
-      if (wasReadingThisBook) {
-        if (state.activeTab === "chapters") renderChaptersTab();
-        else if (readingAffected) renderFeed(true);
-        renderChapterBar();
-        updateHeader();
-      }
-      if (globalThis.XStudy && globalThis.XStudy.pdfSplit && typeof globalThis.XStudy.pdfSplit.recordSplitHabit === "function") {
-        globalThis.XStudy.pdfSplit.recordSplitHabit({
-          source: "resplit",
-          totalPages: pageEntries.length,
-          totalChars: totalCharsAll,
-          targetChapters: builtChapters.length,
-          bookTitle: liveBook.title || bookKey,
-        });
-      }
-      showToast("已重新切分為 " + builtChapters.length + " 個章節（完整保留原文）", { force: true });
     } catch (fatalErr) {
       console.error("[executeChapterResplit] unexpected error:", fatalErr);
       showToast("重新切分發生錯誤，請稍後再試：" + (fatalErr && fatalErr.message ? fatalErr.message : String(fatalErr)), { force: true });
@@ -9384,6 +9534,7 @@
       if (!state.likes || typeof state.likes !== "object") state.likes = {};
       const newVal = !state.likes[pid];
       state.likes[pid] = newVal;
+      recordInteractionTs("likes", pid);
       persistIndexOnly();
 
       document.querySelectorAll('button[data-action="like"][data-id="' + CSS.escape(pid) + '"], [data-action="like"][data-id="' + pid + '"]').forEach(function(b) {
@@ -9403,6 +9554,7 @@
       if (!state.retweets || typeof state.retweets !== "object") state.retweets = {};
       const newVal = !state.retweets[pid];
       state.retweets[pid] = newVal;
+      recordInteractionTs("retweets", pid);
       persistIndexOnly();
 
       document.querySelectorAll('button[data-action="rt"][data-id="' + CSS.escape(pid) + '"], [data-action="rt"][data-id="' + pid + '"]').forEach(function(b) {
@@ -9427,6 +9579,9 @@
       state.bookmarks[pid] = newVal;
       state.retweets[pid] = newVal;
       state.likes[pid] = newVal;
+      recordInteractionTs("bookmarks", pid);
+      recordInteractionTs("retweets", pid);
+      recordInteractionTs("likes", pid);
 
       document.querySelectorAll('button[data-action="bookmark"][data-id="' + CSS.escape(pid) + '"], button[data-action="bm"][data-id="' + CSS.escape(pid) + '"], [data-action="bookmark"][data-id="' + pid + '"], [data-action="bm"][data-id="' + pid + '"]').forEach(function(b) {
         b.innerHTML = newVal ? "<svg class=\"x-ico\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z\"/></svg>" : "<svg class=\"x-ico\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z\"/></svg>";
@@ -9905,9 +10060,18 @@
       syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
       persistIndexOnly();
       syncTabActiveUI();
+      if (typeof closeCustomDialog === "function") closeCustomDialog();
       closeModal("library-modal");
       renderChapterBar();
       renderFeed(true);
+      if (ds.scrollSupplement === "1") {
+        setTimeout(function () {
+          const supEl = document.querySelector('[data-cov-supplement="1"]');
+          if (supEl && typeof supEl.scrollIntoView === "function") {
+            supEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        }, 80);
+      }
       const curBook = getCurrentBook();
       if (curBook && state.selectedChapterIdx >= 0) {
         setTimeout(function () {
@@ -10105,19 +10269,7 @@
     
     },
     "lib-open": async function (btn, ds) {
-      if (globalThis.XStudy && globalThis.XStudy.runtime) {
-        globalThis.XStudy.runtime.resetOnBookSwitch();
-      }
-      state.currentBookId = ds.bookId;
-      selectDefaultChapterForCurrentBook();
-      syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
-      persistIndexOnly();
-      await loadBookChapters(getCurrentBook());
-      closeModal("library-modal");
-      renderChapterBar();
-      renderFeed(true);
-      updateHeader();
-    
+      await openBookById(ds.bookId);
     },
     "gen-first-and-swipe": async function (btn, ds) {
       if (window._genRunning) {
@@ -10721,6 +10873,64 @@
     "queue-collapse-list": function (btn, ds) { settingsQueueShowAll = false; renderSettingsQueueTab(); },
     "queue-resume-all": function (btn, ds) { resumeGenQueue(); },
     "abort-resplit-task": function (btn, ds) { abortActiveResplit(); },
+    "apply-resplit-fallback": async function (btn, ds) {
+      const fb = window.__pendingResplitFallback;
+      if (!fb) {
+        showToast("目前沒有待處理的重切分退路任務", { force: true });
+        return;
+      }
+      const liveBook = state.books.find(function (b) { return String(b.id) === String(fb.bookId); });
+      if (!liveBook || !Array.isArray(liveBook.chapters) || liveBook.chapters.length !== fb.oldTotalLen) {
+        window.__pendingResplitFallback = null;
+        refreshGenerationUI();
+        showToast("教材章節數已變動，已安全取消本地退路寫入並保留目前章節", { force: true });
+        return;
+      }
+      let builtChapters = [];
+      if (fb.mode === "subchunks" && Array.isArray(fb.subChunks)) {
+        builtChapters = fb.subChunks.map(function (ck, k) {
+          return {
+            title: deriveFallbackTitle(ck.rawText, k),
+            startPage: ck.startPage,
+            endPage: ck.endPage,
+            rawText: ck.rawText,
+            visualPages: (fb.pageEntries || []).filter(function (pg) { return pg.pageNum >= ck.startPage && pg.pageNum <= ck.endPage && pg.hasVisual && !pg.isScanned; }).map(function (pg) { return pg.pageNum; }),
+            scannedPages: (fb.pageEntries || []).filter(function (pg) { return pg.pageNum >= ck.startPage && pg.pageNum <= ck.endPage && pg.isScanned; }).map(function (pg) { return pg.pageNum; }),
+          };
+        });
+      } else {
+        builtChapters = partitionPagesBalanced(fb.pageEntries || [], fb.targetY).map(function (slice, k) {
+          const rawText = slice.map(function (pg) { return "=== [PAGE " + pg.pageNum + "] ===\n" + pg.text; }).join("\n\n").trim();
+          return {
+            title: deriveFallbackTitle(rawText, k),
+            startPage: slice[0].pageNum,
+            endPage: slice[slice.length - 1].pageNum,
+            rawText: rawText,
+            visualPages: slice.filter(function (pg) { return pg.hasVisual && !pg.isScanned; }).map(function (pg) { return pg.pageNum; }),
+            scannedPages: slice.filter(function (pg) { return pg.isScanned; }).map(function (pg) { return pg.pageNum; }),
+          };
+        });
+      }
+      window.__pendingResplitFallback = null;
+      await applyResplitBuiltChapters({
+        bookId: fb.bookId,
+        oldTotalLen: fb.oldTotalLen,
+        startPos: fb.startPos,
+        endPos: fb.endPos,
+        selCount: fb.selCount,
+        builtChapters: builtChapters,
+        combinedImages: fb.combinedImages || {},
+        downstreamSnapshots: fb.downstreamSnapshots || [],
+        pageEntries: fb.pageEntries || [],
+        totalCharsAll: fb.totalCharsAll || 0,
+      });
+      refreshGenerationUI();
+    },
+    "dismiss-resplit-fallback": function (btn, ds) {
+      window.__pendingResplitFallback = null;
+      refreshGenerationUI();
+      showToast("已保留原章節並捨棄待處理的重切分退路", { force: true });
+    },
     "abort-coverage-audit": function (btn, ds) { abortActiveCoverageAudit(); },
     "queue-clear-errors": function (btn, ds) {
       clearGenErrorLogs();
@@ -11241,6 +11451,11 @@
       closeChPopover();
     }, { passive: true });
 
+    document.addEventListener("pointerdown", function () {
+      isLongPressTriggered = false;
+      isTipTriggered = false;
+    }, true);
+
     document.addEventListener("click", async function(e) {
       if (isTipTriggered) {
         e.stopImmediatePropagation();
@@ -11260,24 +11475,12 @@
       }
       const card = e.target.closest(".book-card[data-book-id]");
       if (!card) return;
+      if (card.dataset && card.dataset.chapterRow === "true") return;
       if (e.target.closest("button")) return;
       const bookId = card.dataset.bookId;
       if (!bookId) return;
 
-      state.currentBookId = bookId;
-      selectDefaultChapterForCurrentBook();
-      state.activeTab = "recommend";
-      syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
-      persistIndexOnly();
-      if (typeof syncTabActiveUI === "function") syncTabActiveUI();
-      const b = getCurrentBook();
-      if (b) {
-        await loadBookChapters(b);
-      }
-      closeModal("library-modal");
-      renderChapterBar();
-      renderFeed(true);
-      updateHeader();
+      await openBookById(bookId);
     }, true);
 
     applyTheme();
@@ -11331,6 +11534,13 @@
             state.bookmarks,
             savedProfile.bookmarks,
           );
+        if (savedProfile.interactionTs && typeof savedProfile.interactionTs === "object") {
+          state.interactionTs = {
+            likes: Object.assign({}, savedProfile.interactionTs.likes || {}),
+            bookmarks: Object.assign({}, savedProfile.interactionTs.bookmarks || {}),
+            retweets: Object.assign({}, savedProfile.interactionTs.retweets || {}),
+          };
+        }
         if (savedProfile.quizResults)
           state.quizResults = Object.assign(
             state.quizResults,
@@ -11579,7 +11789,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v160";
+     var APP_VER = "v161";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
@@ -13337,7 +13547,7 @@
 
   function getSyncAppVerNum() {
     if (typeof window !== "undefined" && window.__XSTUDY_VER_NUM__) return Number(window.__XSTUDY_VER_NUM__) || 151;
-    return 160;
+    return 161;
   }
 
   function detectSyncRegression(remoteIdx) {
@@ -13466,6 +13676,9 @@
     if (idx.likes) state.likes = JSON.parse(JSON.stringify(idx.likes));
     if (idx.retweets) state.retweets = JSON.parse(JSON.stringify(idx.retweets));
     if (idx.bookmarks) state.bookmarks = JSON.parse(JSON.stringify(idx.bookmarks));
+    if (idx.interactionTs && typeof idx.interactionTs === "object") {
+      state.interactionTs = JSON.parse(JSON.stringify(idx.interactionTs));
+    }
     if (idx.readingState) saveReadingState(idx.readingState);
     state.updatedAt = Date.now();
     await PersistentDB.setKV("profile_v3", buildSettingsIndex());

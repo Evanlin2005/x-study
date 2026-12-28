@@ -25,10 +25,11 @@
       ? onClickOrOpts
       : ((extraOpts && typeof extraOpts === "object") ? extraOpts : {});
     const force = !!opts.force;
+    const passive = !!opts.passive;
     if (
       !force &&
-      localStorage.getItem("xstudy_mute_toasts") !== "0" &&
-      !/❌|失敗|錯誤|無法|異常|⚠️|過期|💡|✨|✅|限流|逾時|離線|無效|暫停|待續期|尚未生成|點此/.test(strMsg)
+      passive &&
+      localStorage.getItem("xstudy_mute_toasts") !== "0"
     )
       return;
     const wrap = document.getElementById("toast-wrap");

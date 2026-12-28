@@ -797,7 +797,7 @@ const CASES = [
   },
   {
     id: "Q11",
-    name: "異常狀態誠實顯示：離線編輯、Token 401、雲端高版本鎖 v161 不得亮已同步綠燈",
+    name: "異常狀態誠實顯示：離線編輯、Token 401、雲端高版本鎖 v162 不得亮已同步綠燈",
     async run(browser, url) {
       // (a) 離線編輯
       {
@@ -858,7 +858,7 @@ const CASES = [
           await ctx.close();
         }
       }
-      // (c) 高版本鎖 v161
+      // (c) 高版本鎖 v162
       {
         const fakeDrive = createFakeGoogleDrive();
         const { ctx, page } = await createPageCtx(browser);
@@ -872,7 +872,7 @@ const CASES = [
           let text = await resp.text();
           if (u.includes("alt=media") && text.includes('"syncRev"')) {
             const j = JSON.parse(text);
-            j.lastWriterAppVerNum = 161;
+            j.lastWriterAppVerNum = 162;
             j.syncRev = 5;
             text = JSON.stringify(j);
           }
@@ -892,13 +892,13 @@ const CASES = [
           await page.locator('#stab-cloud button[data-action="drive-push"]').click();
           await page.waitForTimeout(1000);
           blockedWrites = 0;
-          // 再次上載會讀到被改寫為 v161 的雲端 index.json -> 應阻擋
+          // 再次上載會讀到被改寫為 v162 的雲端 index.json -> 應阻擋
           await page.locator('#stab-cloud button[data-action="drive-push"]').click();
           await page.waitForTimeout(800);
-          assert.strictEqual(blockedWrites, 0, "(c) 遇雲端 v161 版本鎖仍發出寫入請求!");
+          assert.strictEqual(blockedWrites, 0, "(c) 遇雲端 v162 版本鎖仍發出寫入請求!");
           const badge = (await page.locator("#cloud-status-badge").innerText()).trim();
           const diag = (await page.locator("#drive-diag-box").innerText()).trim();
-          assert(!/全量上載完成/.test(diag) && !/已同步/.test(badge), "(c) 被 v161 鎖擋下後不應仍顯示已同步/完成: badge=" + badge + " diag=" + diag);
+          assert(!/全量上載完成/.test(diag) && !/已同步/.test(badge), "(c) 被 v162 鎖擋下後不應仍顯示已同步/完成: badge=" + badge + " diag=" + diag);
         } finally {
           await ctx.close();
         }
@@ -1411,6 +1411,889 @@ const CASES = [
         await page.waitForSelector('button[data-action="apply-staged-split-rec"][data-sidx="1"][data-count="5"]', { state: "visible", timeout: 3000 });
         assert.strictEqual(geminiCalls, 1, "再次觸發同內容推薦應命中快取，Gemini 總呼叫次數仍須為 1，實際=" + geminiCalls);
 
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q18",
+    name: "本機時光機建立／刪書後還原復原＋JSON 輕量匯出結構驗證",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser);
+      try {
+        await page.addInitScript(() => {
+          window.__q18Blobs = [];
+          const origCreate = URL.createObjectURL.bind(URL);
+          URL.createObjectURL = (blob) => {
+            if (blob && typeof blob.text === "function") {
+              blob.text().then((t) => window.__q18Blobs.push(t)).catch(() => {});
+            }
+            return origCreate(blob);
+          };
+        });
+        const b1 = makeBook("q18_b1", "時光機第一本書", [0]);
+        const b2 = makeBook("q18_b2", "時光機第二本書", [0]);
+        await seedDevice(page, url, {
+          books: [b1, b2],
+          chapters: makeChapters([b1, b2]),
+          localStorage: {
+            xstudy_mute_toasts: "1",
+            xstudy_split_habits_v1: JSON.stringify([{ ts: 123456, totalPages: 12, totalChars: 3000, targetChapters: 3, bookTitle: "時光機第一本書" }]),
+          },
+          profile: {
+            currentBookId: "q18_b1",
+            selectedChapterIdx: 0,
+            quizResults: { q18_p1: { answered: 2, correct: 1, passed: false, answers: {} } },
+          },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('[data-action="open-settings"]', { timeout: 5000 });
+        await page.locator('[data-action="open-settings"]').first().click();
+        await page.waitForSelector('[data-action="switch-stab"][data-stab="cloud"]', { timeout: 5000 });
+        await page.locator('[data-action="switch-stab"][data-stab="cloud"]').click();
+        await page.waitForSelector('[data-action="create-tm-snapshot"]', { state: "visible", timeout: 5000 });
+        await page.locator('[data-action="create-tm-snapshot"]').click();
+
+        // 等待時光機列表出現還原點與可見 Toast
+        await page.waitForSelector('#time-machine-list [data-action="restore-tm-snapshot"]', { state: "visible", timeout: 5000 });
+        const toastOk = await page.waitForFunction(() => {
+          const w = document.getElementById("toast-wrap");
+          return !!(w && w.textContent && w.textContent.trim().length > 0);
+        }, null, { timeout: 3000 }).then(() => true).catch(() => false);
+        assert.strictEqual(toastOk, true, "建立時光機還原點後靜音下仍須顯示 Toast");
+
+        // 驗證 JSON 輕量匯出結構包含 schemaVersion: 6、books 與 splitHabits
+        await page.evaluate(() => {
+          const btn = document.querySelector('[data-action="export-json-lite"]');
+          if (btn) btn.click();
+        });
+        await page.waitForFunction(() => window.__q18Blobs && window.__q18Blobs.length > 0, null, { timeout: 5000 });
+        const blobJson = JSON.parse(await page.evaluate(() => window.__q18Blobs[window.__q18Blobs.length - 1]));
+        assert.strictEqual(blobJson.schemaVersion, 6, "匯出 JSON schemaVersion 須為 6");
+        assert(blobJson.index && Array.isArray(blobJson.index.books) && blobJson.index.books.length === 2, "匯出 JSON 須包含 2 本書");
+        assert(Array.isArray(blobJson.index.splitHabits) && blobJson.index.splitHabits.length === 1, "匯出 JSON 須包含 splitHabits");
+
+        // 關設定 -> 進書櫃刪除第 2 本書
+        await closeModalIfOpen(page, "settings-modal");
+        await openLibrary(page);
+        const card2 = page.locator('.book-card[data-book-id="q18_b2"]');
+        await card2.locator('[data-action="open-book-menu"]').click();
+        await page.waitForSelector('[data-action="menu-delete-book"][data-book-id="q18_b2"]', { state: "visible", timeout: 4000 });
+        await page.locator('[data-action="menu-delete-book"][data-book-id="q18_b2"]').click();
+        await page.waitForSelector('[data-action="confirm-delete-book"]', { state: "visible", timeout: 4000 });
+        await page.locator('[data-action="confirm-delete-book"]').click();
+        await page.waitForFunction(() => !document.querySelector('.book-card[data-book-id="q18_b2"]'), null, { timeout: 5000 });
+        await closeModalIfOpen(page, "library-modal");
+
+        // 回到時光機真實點擊「還原」（createPageCtx 已掛載預設 accept confirm）
+        await page.locator('[data-action="open-settings"]').first().click();
+        await page.locator('[data-action="switch-stab"][data-stab="cloud"]').click();
+        await page.waitForSelector('#time-machine-list [data-action="restore-tm-snapshot"]', { state: "visible", timeout: 5000 });
+        await page.locator('#time-machine-list [data-action="restore-tm-snapshot"]').first().click();
+        await page.waitForTimeout(500);
+        await closeModalIfOpen(page, "settings-modal");
+
+        await openLibrary(page);
+        assert.strictEqual(await page.locator('.book-card[data-book-id="q18_b2"]').count(), 1, "時光機還原後第 2 本書須完整復原");
+        assert.strictEqual(await page.locator('.book-card[data-book-id="q18_b1"]').count(), 1, "時光機還原後第 1 本書須保留");
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q19",
+    name: "清空重置 confirm-reset-all：清光 gasAutoSync/gasClientId/xstudy_* 與教材且重整不復活",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser);
+      try {
+        const b = makeBook("q19_b", "待清空教材", [0]);
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: makeChapters([b]),
+          localStorage: {
+            xstudy_mute_toasts: "1",
+            gasAutoSync: "1",
+            gasClientId: "fake_cid_q19",
+            gasFolder: "folder_q19",
+            xstudy_split_habits_v1: JSON.stringify([{ ts: 1, totalPages: 10, targetChapters: 2 }]),
+          },
+          profile: { currentBookId: "q19_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('[data-action="open-settings"]', { timeout: 5000 });
+        await page.locator('[data-action="open-settings"]').first().click();
+        await page.waitForSelector('[data-action="open-reset-dialog"]', { state: "visible", timeout: 5000 });
+        await page.locator('[data-action="open-reset-dialog"]').first().click();
+        await page.waitForSelector('[data-action="confirm-reset-all"]', { state: "visible", timeout: 5000 });
+
+        // 確認點擊清空後會觸發 reload，並等待頁面重新載入穩定
+        const [navRes] = await Promise.all([
+          page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 10000 }).catch(() => null),
+          page.locator('[data-action="confirm-reset-all"]').click(),
+        ]);
+        await page.waitForTimeout(800);
+        void navRes;
+
+        const lsKeys = await page.evaluate(() => {
+          const out = {};
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k) out[k] = localStorage.getItem(k);
+          }
+          return out;
+        });
+        assert.strictEqual(lsKeys.gasAutoSync, undefined, "gasAutoSync 須已清除");
+        assert.strictEqual(lsKeys.gasClientId, undefined, "gasClientId 須已清除");
+        assert.strictEqual(lsKeys.gasFolder, undefined, "gasFolder 須已清除");
+        assert.strictEqual(lsKeys.xstudy_split_habits_v1, undefined, "xstudy_split_habits_v1 須已清除");
+
+        // 重整確認舊書不會復活
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('[data-action="open-library"]', { timeout: 5000 });
+        await openLibrary(page);
+        assert.strictEqual(await page.locator('.book-card[data-book-id="q19_b"]').count(), 0, "清空重置重整後不可復活舊書 q19_b");
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q20",
+    name: "佇列控制全生命週期：中止進行中生成、暫停全部排隊、中止覆蓋率體檢",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser);
+      try {
+        await page.route("**/generativelanguage.googleapis.com/**", async (route) => {
+          await new Promise((res) => setTimeout(res, 2500));
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ candidates: [{ content: { parts: [{ text: "[]" }] } }] }),
+          }).catch(() => {});
+        });
+
+        const b = makeBook("q20_b", "佇列控制書", [0, 1]);
+        b.chapters[0].status = "ready";
+        b.chapters[0].postCount = 1;
+        b.chapters[1].status = "pending";
+        b.chapters[1].postCount = 0;
+        const chs = makeChapters([b]);
+        chs["q20_b__0"].rawText = "第一章測試原文內容，包含足夠長的教學說明與推導步驟，確保覆蓋率體檢與中止測試能進入真實非同步請求階段。".repeat(3);
+        chs["q20_b__0"].posts = [{ id: "q20_p0", text: "第一章已生成貼文內容，涵蓋核心概念與範例。", author: "AI 助教", handle: "@ai" }];
+        chs["q20_b__1"].rawText = "第二章待生成測試原文內容，包含足夠長的教學說明與推導步驟，確保生成流程進入真實非同步 Gemini 請求階段。".repeat(3);
+        chs["q20_b__1"].posts = [];
+
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: { xstudy_gemini_api_key: "AIzaFakeQ20Key", xstudy_mute_toasts: "1" },
+          profile: { currentBookId: "q20_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('.tab-btn[data-action="switch-tab"][data-tab="chapters"]', { timeout: 5000 });
+        await page.locator('.tab-btn[data-action="switch-tab"][data-tab="chapters"]').first().click();
+
+        // (a) 觸發第 2 章生成 -> 進設定佇列頁真實點擊「中止本章」
+        await page.waitForSelector('[data-action="gen-ch"][data-ch="1"]', { timeout: 5000 });
+        await page.locator('[data-action="gen-ch"][data-ch="1"]').click();
+        await page.locator('[data-action="open-settings"]').first().click();
+        await page.locator('[data-action="switch-stab"][data-stab="queue"]').click();
+        await page.waitForSelector('[data-action="queue-abort-active"]', { state: "visible", timeout: 5000 });
+        await page.locator('[data-action="queue-abort-active"]').click();
+        await page.waitForFunction(() => !document.querySelector('[data-action="queue-abort-active"]'), null, { timeout: 5000 });
+        // 若仍有佇列暫停按鈕則點一下驗證全部停止歸零
+        if (await page.locator('[data-action="queue-stop-all"]').count() > 0) {
+          await page.locator('[data-action="queue-stop-all"]').first().click();
+        }
+        await closeModalIfOpen(page, "settings-modal");
+
+        // (b) 觸發覆蓋率體檢 -> 立刻進佇列頁點擊「中止」
+        await page.waitForSelector('[data-action="audit-ch-coverage"][data-ch="0"]', { state: "visible", timeout: 5000 });
+        await page.locator('[data-action="audit-ch-coverage"][data-ch="0"]').click();
+        await page.locator('[data-action="open-settings"]').first().click();
+        await page.locator('[data-action="switch-stab"][data-stab="queue"]').click();
+        await page.waitForSelector('[data-action="abort-coverage-audit"]', { state: "visible", timeout: 5000 });
+        await page.locator('[data-action="abort-coverage-audit"]').click();
+        await page.waitForFunction(() => !document.querySelector('[data-action="abort-coverage-audit"]'), null, { timeout: 5000 });
+        await closeModalIfOpen(page, "settings-modal");
+
+        const covBtn = page.locator('[data-action="audit-ch-coverage"][data-ch="0"]');
+        assert.strictEqual(await covBtn.isDisabled(), false, "中止覆蓋率體檢後按鈕須恢復可點擊");
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q21",
+    name: "略過清單彈窗、換密度重寫不改全域預設密度、Reels 刷題作答活路徑",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser);
+      try {
+        await page.route("**/generativelanguage.googleapis.com/**", async (route) => {
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              candidates: [{ content: { parts: [{ text: JSON.stringify([{ text: "D5 重寫測試貼文", topic: "概念" }]) }] } }],
+            }),
+          });
+        });
+
+        const b = makeBook("q21_b", "密度與Reels測試書", [0]);
+        b.chapters[0].status = "ready";
+        b.chapters[0].postCount = 1;
+        b.chapters[0].omittedCount = 1;
+        b.chapters[0].omittedNotes = ["省略範例推導步驟 A"];
+        const chs = makeChapters([b]);
+        chs["q21_b__0"].rawText = "第一章原文測試內容。";
+        chs["q21_b__0"].omittedNotes = ["省略範例推導步驟 A"];
+        chs["q21_b__0"].posts = [
+          {
+            id: "q21_p1",
+            type: "quiz",
+            chapter: "第一章",
+            author: "AI 助教",
+            handle: "@ai_tutor",
+            text: "下列何者正確？",
+            quizzes: [{
+              q: "1 + 1 = ?",
+              opts: ["1", "2", "3", "4"],
+              ans: 1,
+              exp: "1 + 1 等於 2。",
+            }],
+          },
+        ];
+
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: {
+            xstudy_gemini_api_key: "AIzaFakeQ21Key",
+            xstudy_mute_toasts: "1",
+            xstudy_gen_density_v1: "D3",
+          },
+          profile: { currentBookId: "q21_b", selectedChapterIdx: 0, genDensity: "D3", pushMode: "inline", pushFreq: 1 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('.tab-btn[data-action="switch-tab"][data-tab="chapters"]', { timeout: 5000 });
+        await page.locator('.tab-btn[data-action="switch-tab"][data-tab="chapters"]').first().click();
+
+        // (a) 點擊「略過 X 項」彈窗
+        await page.waitForSelector('[data-action="view-ch-omitted"]', { state: "visible", timeout: 5000 });
+        await page.locator('[data-action="view-ch-omitted"]').first().click();
+        await page.waitForSelector("#custom-dialog:not(.hidden)", { state: "visible", timeout: 4000 });
+        const dialogTxt = (await page.locator("#custom-dialog").textContent()) || "";
+        assert(dialogTxt.includes("省略範例推導步驟 A"), "略過清單彈窗須顯示略過項目內容，實際=" + dialogTxt);
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 3000 });
+
+        // (b) 開啟 Reels 推題設定彈窗驗證正常，並回資訊流對內嵌 Reels 測驗卡真實作答 1 題
+        await page.evaluate(() => {
+          const btn = document.querySelector('[data-action="open-reels"]');
+          if (btn) btn.click();
+        });
+        await page.waitForSelector("#reels-modal:not(.hidden)", { state: "visible", timeout: 4000 });
+        await closeModalIfOpen(page, "reels-modal");
+        await page.locator('.tab-btn[data-action="switch-tab"][data-tab="recommend"]').first().click();
+        await page.waitForSelector('[data-action="reels-answer"]', { state: "visible", timeout: 5000 });
+        await page.locator('[data-action="reels-answer"]').nth(1).click();
+        await page.waitForTimeout(200);
+        const reelsAnswered = await page.locator('[data-action="reels-answer"].correct, [data-action="reels-answer"].wrong, [data-action="reels-answer"].is-correct, [data-action="reels-answer"].is-wrong').count();
+        assert(reelsAnswered >= 1, "Reels 作答後應顯示答題對錯狀態樣式");
+        await page.locator('.tab-btn[data-action="switch-tab"][data-tab="chapters"]').first().click();
+
+        // (c) 換密度重寫 D5 且不得修改全域預設密度 D3
+        await page.locator('[data-action="open-ch-menu"]').first().click();
+        await page.waitForSelector('[data-action="menu-regen-density"]', { state: "visible", timeout: 4000 });
+        await page.locator('[data-action="menu-regen-density"]').click();
+        await page.waitForSelector('[data-action="pick-regen-density"][data-density="D5"]', { state: "visible", timeout: 4000 });
+        await page.locator('[data-action="pick-regen-density"][data-density="D5"]').click();
+        await page.locator('[data-action="confirm-regen-density"]').click();
+        await page.waitForTimeout(300);
+        const globalDensity = await page.evaluate(() => localStorage.getItem("xstudy_gen_density_v1"));
+        assert.strictEqual(globalDensity, "D3", "單章換密度重寫 D5 不得改動全域預設密度 D3，實際=" + globalDensity);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q22",
+    name: "背景 AI 重切分失敗不彈第 2 次原生 confirm：改由佇列卡片一鍵完成本地均分",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser);
+      try {
+        let dialogCount = 0;
+        page.removeAllListeners("dialog");
+        page.on("dialog", async (d) => {
+          dialogCount++;
+          await d.accept();
+        });
+
+        await page.route("**/generativelanguage.googleapis.com/**", async (route) => {
+          await route.fulfill({
+            status: 500,
+            contentType: "application/json",
+            body: JSON.stringify({ error: { message: "Simulated AI 500 failure" } }),
+          });
+        });
+
+        const b = makeBook("q22_b", "非阻塞重切測試書", [0]);
+        b.chapters[0].startPage = 1;
+        b.chapters[0].endPage = 2;
+        const chs = makeChapters([b]);
+        chs["q22_b__0"].rawText =
+          "=== [PAGE 1] ===\n" + "第一頁教學原文內容，包含完整的推導步驟與說明。".repeat(8) + "\n\n" +
+          "=== [PAGE 2] ===\n" + "第二頁教學原文內容，包含另一組觀念與範例。".repeat(8);
+
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: { xstudy_gemini_api_key: "AIzaFakeQ22Key", xstudy_mute_toasts: "1" },
+          profile: { currentBookId: "q22_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('.tab-btn[data-action="switch-tab"][data-tab="chapters"]', { timeout: 5000 });
+        await page.locator('.tab-btn[data-action="switch-tab"][data-tab="chapters"]').first().click();
+        await page.waitForSelector('button[data-action="open-chapter-resplit"]', { state: "visible", timeout: 5000 });
+        await page.locator('button[data-action="open-chapter-resplit"]').click();
+        await page.waitForSelector('#ch-resplit-target-input', { state: "visible", timeout: 5000 });
+        await page.locator('#ch-resplit-target-input').fill("2");
+        await page.locator('button[data-action="confirm-chapter-resplit"]').click();
+
+        // 等待背景 AI 500 失敗後，確認僅彈過啟動前那 1 次 confirm
+        await page.waitForFunction(() => !!window.__pendingResplitFallback, null, { timeout: 6000 });
+        assert.strictEqual(dialogCount, 1, "背景 AI 重切分失敗期間絕不可再彈出第 2 次原生 confirm，實際=" + dialogCount);
+
+        // 打開佇列頁驗證顯示非阻塞退路卡片並點擊「改用本地均分完成」
+        await page.locator('[data-action="open-settings"]').first().click();
+        await page.locator('[data-action="switch-stab"][data-stab="queue"]').click();
+        await page.waitForSelector('[data-resplit-fallback-card="1"]', { state: "visible", timeout: 5000 });
+        await page.locator('button[data-action="apply-resplit-fallback"]').click();
+        await page.waitForFunction(() => !document.querySelector('[data-resplit-fallback-card="1"]'), null, { timeout: 5000 });
+        await closeModalIfOpen(page, "settings-modal");
+
+        // 回到章節頁驗證原教材已無損切分為 2 章
+        await page.waitForSelector('[data-chapter-row="true"]', { state: "visible", timeout: 5000 });
+        assert.strictEqual(await page.locator('[data-chapter-row="true"]').count(), 2, "點擊改用本地均分完成後應無損切分為 2 章");
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q23",
+    name: "覆蓋率彈窗「前往閱讀本章」真實點擊必關彈窗並看到新補貼文",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser);
+      try {
+        const b = makeBook("q23_b", "覆蓋率跳轉書", [0]);
+        b.chapters[0].status = "ready";
+        b.chapters[0].postCount = 2;
+        b.chapters[0].coveragePercent = 88;
+        const chs = makeChapters([b]);
+        chs["q23_b__0"].rawText = "第一章原文測試內容。";
+        chs["q23_b__0"].coverageAudit = {
+          percent: 88,
+          summary: "大致完整，已補齊 1 則遺漏細節。",
+          missingDetails: [],
+          supplementedAt: Date.now() - 5000,
+          supplementedCount: 1,
+        };
+        chs["q23_b__0"].posts = [
+          { id: "q23_orig", author: "AI 助教", handle: "@ai", text: "原有知識貼文內容。" },
+          { id: "q23_sup", author: "AI 助教", handle: "@ai", text: "這是覆蓋率補生成的全新細節貼文 XYZ987。", isCoverageSupplement: true },
+        ];
+
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: { xstudy_mute_toasts: "1" },
+          profile: { currentBookId: "q23_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('.tab-btn[data-action="switch-tab"][data-tab="chapters"]', { timeout: 5000 });
+        await page.locator('.tab-btn[data-action="switch-tab"][data-tab="chapters"]').first().click();
+        await page.waitForSelector('[data-action="view-ch-coverage"]', { state: "visible", timeout: 5000 });
+        await page.locator('[data-action="view-ch-coverage"]').first().click();
+        await page.waitForSelector('#custom-dialog:not(.hidden) [data-action="open-ch"]', { state: "visible", timeout: 4000 });
+        await page.locator('#custom-dialog [data-action="open-ch"]').click();
+
+        // 斷言：彈窗必須關閉（hidden），且主動態流顯示新補貼文
+        await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 2500 });
+        await page.waitForSelector('[data-cov-supplement="1"]', { state: "visible", timeout: 3000 });
+        const feedTxt = (await page.locator("#feed-container").textContent()) || "";
+        assert(feedTxt.includes("XYZ987"), "主動態流須顯示覆蓋率補生成貼文 XYZ987");
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q24",
+    name: "教材頁點入教材：防長按鎖殘留吃點擊、冷快取不卡死書櫃且不誤傷章節列",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser);
+      try {
+        const b1 = makeBook("q24_b1", "第一本教材", [0]);
+        const b2 = makeBook("q24_b2", "第二本多章教材", [0, 1, 2, 3, 4, 5]);
+        const chs = makeChapters([b1]);
+        chs["q24_b2__0"] = {
+          bookId: "q24_b2",
+          index: 0,
+          title: "第二本第0章",
+          rawText: "ch0 raw",
+          pageImages: {},
+          posts: [{ id: "q24_b2_p0", author: "AI 助教", handle: "@ai", text: "第二本第零章內容標記 Q24CH0" }],
+        };
+        chs["q24_b2__1"] = {
+          bookId: "q24_b2",
+          index: 1,
+          title: "第二本第1章",
+          rawText: "ch1 raw",
+          pageImages: {},
+          posts: [{ id: "q24_b2_p1", author: "AI 助教", handle: "@ai", text: "第二本第一章內容標記 Q24CH1" }],
+        };
+
+        await seedDevice(page, url, {
+          books: [b1, b2],
+          chapters: chs,
+          localStorage: { xstudy_mute_toasts: "1" },
+          profile: { currentBookId: "q24_b1", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('[data-action="open-library"]', { timeout: 5000 });
+        await openLibrary(page);
+
+        // 真實點擊第 2 本書卡非按鈕區，並要求 800ms 內立即關閉書櫃
+        const t0 = Date.now();
+        await page.locator('#library-list .book-card[data-book-id="q24_b2"] > div').first().click();
+        await page.waitForSelector("#library-modal", { state: "hidden", timeout: 800 });
+        assert(Date.now() - t0 <= 850, "書櫃須在 800ms 內立即關閉");
+        await page.waitForFunction(() => (document.getElementById("feed-container")?.textContent || "").includes("Q24CH0"), null, { timeout: 3000 });
+
+        // 切到章節分頁，點擊第 2 章（index=1）章節列非按鈕區（標題區塊），不得被 capture 監聽誤切回 index=0
+        await page.locator('.tab-btn[data-action="switch-tab"][data-tab="chapters"]').first().click();
+        await page.waitForSelector('[data-chapter-row="true"][data-ch="1"]', { state: "visible", timeout: 4000 });
+        await page.locator('[data-chapter-row="true"][data-ch="1"] [data-action="open-ch"]').click();
+        await page.waitForFunction(() => (document.getElementById("feed-container")?.textContent || "").includes("Q24CH1"), null, { timeout: 3000 });
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q25",
+    name: "燈箱圖說肉眼可見：無 Emoji 舊貼文自動救回、有 imageCaption 顯示與重開恢復可見",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser);
+      try {
+        const img1 = "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#1d9bf0"/></svg>');
+        const img2 = "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#10b981"/></svg>');
+        const b = makeBook("q25_b", "燈箱圖說測試書", [0]);
+        const chs = makeChapters([b]);
+        chs["q25_b__0"].pageImages = { "1": img1, "2": img2 };
+        chs["q25_b__0"].posts = [
+          {
+            id: "q25_pA",
+            author: "AI 助教",
+            handle: "@ai",
+            sourcePage: 1,
+            needsImage: true,
+            text: "核心重點說明\n\n這張原文怎麼看：左上方箭頭代表正回饋調控。",
+          },
+          {
+            id: "q25_pB",
+            author: "AI 助教",
+            handle: "@ai",
+            sourcePage: 2,
+            needsImage: true,
+            imageCaption: "圖 3-2 糖解作用限速步驟",
+            text: "能量代謝重點\n\n🖼️ 這張原文怎麼看：重點在 PFK-1。",
+          },
+        ];
+
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: { xstudy_mute_toasts: "1" },
+          profile: { currentBookId: "q25_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('[data-action="open-lightbox"][data-id="q25_pA"]', { state: "visible", timeout: 5000 });
+
+        // 貼文 A：無 Emoji 舊格式，無 imageCaption
+        await page.locator('[data-action="open-lightbox"][data-id="q25_pA"]').click();
+        await page.waitForSelector("#lightbox-modal:not(.hidden)", { state: "visible", timeout: 4000 });
+        const stateA = await page.evaluate(() => {
+          const panel = document.getElementById("lightbox-guide-panel");
+          const guide = document.getElementById("lightbox-img-guide");
+          const top = document.querySelector(".lightbox-top");
+          return {
+            panelDisplay: panel ? getComputedStyle(panel).display : "missing",
+            guideText: guide ? guide.textContent || "" : "",
+            guideH: guide ? guide.getBoundingClientRect().height : 0,
+            topDisplay: top ? getComputedStyle(top).display : "missing",
+            topText: top ? top.textContent || "" : "",
+          };
+        });
+        assert.notStrictEqual(stateA.panelDisplay, "none", "貼文 A #lightbox-guide-panel 須可見");
+        assert(stateA.guideText.includes("左上方箭頭代表正回饋調控"), "貼文 A 圖說須包含「左上方箭頭代表正回饋調控」，實際=" + stateA.guideText);
+        assert(stateA.guideH > 10, "貼文 A 圖說可視高度須 > 10px，實際=" + stateA.guideH);
+        assert.notStrictEqual(stateA.topDisplay, "none", "貼文 A .lightbox-top 須維持可見以顯示頁碼");
+        assert(stateA.topText.includes("P."), "貼文 A .lightbox-top 須顯示頁碼 P.，實際=" + stateA.topText);
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#lightbox-modal", { state: "hidden", timeout: 3000 });
+
+        // 貼文 B：有 imageCaption 與 🖼️ 圖說
+        await page.locator('[data-action="open-lightbox"][data-id="q25_pB"]').click();
+        await page.waitForSelector("#lightbox-modal:not(.hidden)", { state: "visible", timeout: 4000 });
+        const capB = (await page.locator("#lb-caption").textContent()) || "";
+        const guideB = (await page.locator("#lightbox-img-guide").textContent()) || "";
+        assert(capB.includes("糖解作用限速步驟"), "貼文 B #lb-caption 須顯示糖解作用限速步驟，實際=" + capB);
+        assert(guideB.includes("PFK-1"), "貼文 B #lightbox-img-guide 須顯示 PFK-1，實際=" + guideB);
+
+        // 模擬隱藏 guideEl 後關閉再重開，斷言重開仍恢復可見
+        await page.evaluate(() => {
+          const g = document.getElementById("lightbox-img-guide");
+          if (g) g.style.display = "none";
+        });
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#lightbox-modal", { state: "hidden", timeout: 3000 });
+        await page.locator('[data-action="open-lightbox"][data-id="q25_pB"]').click();
+        await page.waitForSelector("#lightbox-modal:not(.hidden)", { state: "visible", timeout: 4000 });
+        const guideDisplayAfterReopen = await page.evaluate(() => getComputedStyle(document.getElementById("lightbox-img-guide")).display);
+        assert.notStrictEqual(guideDisplayAfterReopen, "none", "重開燈箱後 #lightbox-img-guide 須恢復可見");
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q26",
+    name: "燈箱多圖 100% 縮放左右平滑切圖、鍵盤切換與放大拖曳不誤切",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser);
+      try {
+        const mkSvg = (color, label) =>
+          "data:image/svg+xml;utf8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="${color}"/><text x="50%" y="50%" fill="#fff" font-size="36" text-anchor="middle">${label}</text></svg>`);
+        const img1 = mkSvg("#1d9bf0", "IMG1");
+        const img2 = mkSvg("#10b981", "IMG2");
+        const img3 = mkSvg("#f59e0b", "IMG3");
+
+        const b = makeBook("q26_b", "多圖燈箱測試書", [0]);
+        const chs = makeChapters([b]);
+        chs["q26_b__0"].pageImages = { "1": img1, "2": img2, "3": img3 };
+        chs["q26_b__0"].posts = [
+          {
+            id: "q26_multi",
+            author: "AI 助教",
+            handle: "@ai",
+            sourcePage: 1,
+            sourcePages: [1, 2, 3],
+            needsImage: true,
+            text: "三張圖對照說明貼文。",
+          },
+        ];
+
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: { xstudy_mute_toasts: "1" },
+          profile: { currentBookId: "q26_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('[data-action="open-lightbox"][data-id="q26_multi"][data-page="1"]', { state: "visible", timeout: 5000 });
+        await page.locator('[data-action="open-lightbox"][data-id="q26_multi"][data-page="1"]').click();
+        await page.waitForSelector("#lightbox-modal:not(.hidden)", { state: "visible", timeout: 4000 });
+
+        const getLbInfo = () => page.evaluate(() => ({
+          open: !document.getElementById("lightbox-modal")?.classList.contains("hidden"),
+          top: (document.querySelector(".lightbox-top")?.textContent || "").trim(),
+          src: document.getElementById("lb-img")?.getAttribute("src") || "",
+        }));
+
+        const swipeStage = (dx, dy = 0) => page.evaluate(({ dx, dy }) => {
+          const st = document.querySelector(".lightbox-stage");
+          if (!st) return;
+          const makeTouch = (x, y) => new Touch({ identifier: 1, target: st, clientX: x, clientY: y, pageX: x, pageY: y });
+          st.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [makeTouch(200, 300)], changedTouches: [makeTouch(200, 300)] }));
+          st.dispatchEvent(new TouchEvent("touchmove", { bubbles: true, cancelable: true, touches: [makeTouch(200 + dx, 300 + dy)], changedTouches: [makeTouch(200 + dx, 300 + dy)] }));
+          st.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true, touches: [], changedTouches: [makeTouch(200 + dx, 300 + dy)] }));
+        }, { dx, dy });
+
+        const i0 = await getLbInfo();
+        assert(i0.top.includes("1 / 3"), "開啟多圖燈箱頂部須顯示 1 / 3，實際=" + i0.top);
+        assert(i0.src.includes("IMG1"), "初始應顯示 IMG1");
+
+        // 左滑切換第 2 張（不關閉燈箱）
+        await swipeStage(-120);
+        await page.waitForTimeout(260);
+        const i1 = await getLbInfo();
+        assert.strictEqual(i1.open, true, "多圖左滑不可關閉燈箱");
+        assert(i1.top.includes("2 / 3"), "左滑後頁碼應變為 2 / 3，實際=" + i1.top);
+        assert(i1.src.includes("IMG2"), "左滑後應顯示 IMG2");
+
+        // 右滑切回第 1 張
+        await swipeStage(120);
+        await page.waitForTimeout(260);
+        const i2 = await getLbInfo();
+        assert(i2.top.includes("1 / 3"), "右滑後應切回 1 / 3，實際=" + i2.top);
+
+        // 第 1 張繼續右滑不可誤關閉、停在 1 / 3
+        await swipeStage(120);
+        await page.waitForTimeout(260);
+        const i3 = await getLbInfo();
+        assert.strictEqual(i3.open, true, "首張繼續右滑不可誤關燈箱");
+        assert(i3.top.includes("1 / 3"), "首張繼續右滑應停在 1 / 3");
+
+        // 鍵盤 ArrowRight 切到 2 / 3
+        await page.keyboard.press("ArrowRight");
+        await page.waitForTimeout(150);
+        const i4 = await getLbInfo();
+        assert(i4.top.includes("2 / 3"), "ArrowRight 應切到 2 / 3，實際=" + i4.top);
+
+        // 滾輪放大後水平拖曳只平移、不誤切頁
+        await page.evaluate(() => {
+          const st = document.querySelector(".lightbox-stage");
+          for (let i = 0; i < 4; i++) {
+            st.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -120 }));
+          }
+        });
+        await swipeStage(-140);
+        await page.waitForTimeout(200);
+        const i5 = await getLbInfo();
+        assert(i5.top.includes("2 / 3"), "放大拖曳不可誤切頁，仍須為 2 / 3，實際=" + i5.top);
+
+        // Escape 正常關閉
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#lightbox-modal", { state: "hidden", timeout: 3000 });
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q27",
+    name: "單篇「深入解析」真實點擊防連點、靜音 Toast、終點渲染可見且冷重整保留",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser);
+      try {
+        let geminiCalls = 0;
+        await page.route("**/generativelanguage.googleapis.com/**", async (route) => {
+          geminiCalls++;
+          await new Promise((res) => setTimeout(res, 300));
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              candidates: [{
+                content: {
+                  parts: [{
+                    text: JSON.stringify({
+                      author: "AI 助教",
+                      avatar: "🦊",
+                      text: "深度解析核心推導結論 Q27DEEP：此反應為限速步驟並受異位調控。",
+                    }),
+                  }],
+                },
+              }],
+            }),
+          });
+        });
+
+        const b = makeBook("q27_b", "深入解析測試書", [0]);
+        const chs = makeChapters([b]);
+        chs["q27_b__0"].rawText = "第一章原文測試內容。";
+        chs["q27_b__0"].posts = [
+          {
+            id: "q27_p1",
+            author: "AI 助教",
+            handle: "@ai",
+            text: "這是測試深入解析的主貼文內容。",
+            threads: [],
+          },
+        ];
+
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: { xstudy_gemini_api_key: "AIzaFakeQ27Key", xstudy_mute_toasts: "1" },
+          profile: { currentBookId: "q27_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('[data-action="deep"][data-id="q27_p1"]', { state: "visible", timeout: 5000 });
+
+        const deepBtn = page.locator('[data-action="deep"][data-id="q27_p1"]');
+        await deepBtn.click();
+        await page.waitForTimeout(40);
+        assert.strictEqual(await deepBtn.isDisabled(), true, "點擊深入解析後按鈕應立即 disabled");
+        await deepBtn.click({ force: true }).catch(() => {});
+
+        // 靜音模式下仍須出現可見 Toast
+        const hasToast = await page.waitForFunction(() => {
+          const w = document.getElementById("toast-wrap");
+          return !!(w && w.textContent && w.textContent.trim().length > 0);
+        }, null, { timeout: 3000 }).then(() => true).catch(() => false);
+        assert.strictEqual(hasToast, true, "靜音模式下點擊深入解析仍須顯示可見 Toast");
+
+        // 等待深度解析結果實際渲染於該貼文留言區
+        await page.waitForFunction(() => (document.getElementById("feed-container")?.textContent || "").includes("Q27DEEP"), null, { timeout: 5000 });
+        assert.strictEqual(geminiCalls, 1, "快速連點 2 次僅能發出 1 次 Gemini 請求，實際=" + geminiCalls);
+
+        // 冷重整後仍保留深入解析
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await page.waitForFunction(() => (document.getElementById("feed-container")?.textContent || "").includes("Q27DEEP"), null, { timeout: 5000 });
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q28",
+    name: "有效 JSON 備份檔匯入還原＋複製／貼上連線包驗證",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser);
+      try {
+        const bInit = makeBook("q28_init", "既有教材", [0]);
+        await seedDevice(page, url, {
+          books: [bInit],
+          chapters: makeChapters([bInit]),
+          localStorage: { xstudy_mute_toasts: "1" },
+          profile: { currentBookId: "q28_init", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('[data-action="open-settings"]', { timeout: 5000 });
+        await page.locator('[data-action="open-settings"]').first().click();
+
+        // (a) 匯入合法 schemaVersion: 6 JSON 備份檔（含新教材與 splitHabits）
+        const backupObj = {
+          schemaVersion: 6,
+          exportedAt: Date.now(),
+          index: {
+            schemaVersion: 6,
+            books: [
+              { id: "q28_imp", title: "匯入成功新教材Q28", folderId: "", chapterCount: 1, chapters: [{ index: 0, title: "Ch0", status: "ready", postCount: 1 }] },
+            ],
+            folders: [],
+            splitHabits: [{ ts: 999999, totalPages: 16, totalChars: 4000, targetChapters: 4, bookTitle: "匯入習慣書" }],
+          },
+          books: {
+            q28_imp: {
+              meta: { id: "q28_imp", title: "匯入成功新教材Q28", folderId: "", chapterCount: 1, chapters: [{ index: 0, title: "Ch0", status: "ready", postCount: 1 }] },
+              chaptersData: {
+                "0": { bookId: "q28_imp", index: 0, title: "Ch0", rawText: "原文", pageImages: {}, posts: [{ id: "q28_p0", author: "AI", handle: "@ai", text: "匯入教材貼文內容 Q28POST" }] },
+              },
+            },
+          },
+        };
+        await page.setInputFiles("#lib-import-input", {
+          name: "q28_backup.json",
+          mimeType: "application/json",
+          buffer: Buffer.from(JSON.stringify(backupObj), "utf8"),
+        });
+        await page.waitForFunction(() => {
+          const w = document.getElementById("toast-wrap");
+          return !!(w && w.textContent && (w.textContent.includes("還原") || w.textContent.includes("匯入")));
+        }, null, { timeout: 5000 });
+
+        // (b) 連線包（按鈕位於歷史 display:none 區塊，透過 DOM click 驗證真實 handler）：未連線點複製給明確提示；貼上無效字串給清楚錯誤提示且不破壞資料
+        await page.locator('[data-action="switch-stab"][data-stab="cloud"]').click();
+        await page.evaluate(() => document.querySelector('[data-action="copy-sync-package"]')?.click());
+        await page.waitForFunction(() => {
+          const w = document.getElementById("toast-wrap");
+          return !!(w && w.textContent && w.textContent.includes("網址"));
+        }, null, { timeout: 3000 });
+
+        await page.evaluate(() => document.querySelector('[data-action="paste-sync-package"]')?.click());
+        await page.waitForSelector("#dlg-sync-pkg-input", { state: "visible", timeout: 4000 });
+        await page.locator("#dlg-sync-pkg-input").fill("INVALID_SYNC_STRING_123");
+        await page.locator('[data-action="confirm-restore-package"]').click();
+        await page.waitForFunction(() => {
+          const w = document.getElementById("toast-wrap");
+          return !!(w && w.textContent && /未識別|格式|無效|失敗|錯誤|網址/.test(w.textContent));
+        }, null, { timeout: 3000 });
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 3000 });
+        await closeModalIfOpen(page, "settings-modal");
+
+        // 確認匯入的新教材出現在書櫃且可點開閱讀
+        await openLibrary(page);
+        await page.waitForSelector('.book-card[data-book-id="q28_imp"]', { state: "visible", timeout: 5000 });
+        await page.locator('#library-list .book-card[data-book-id="q28_imp"] > div').first().click();
+        await page.waitForFunction(() => (document.getElementById("feed-container")?.textContent || "").includes("Q28POST"), null, { timeout: 5000 });
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q29",
+    name: "雲端健檢 drive-health-check 真實點擊防連點與 #drive-health-report 報告渲染",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser);
+      try {
+        await page.route("**/www.googleapis.com/**", async (route) => {
+          const reqUrl = route.request().url();
+          await new Promise((res) => setTimeout(res, 180));
+          if (reqUrl.includes("drive/v3/files") && route.request().method() === "GET") {
+            return route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({ files: [] }),
+            });
+          }
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ id: "fake_folder_q29", name: "X-Study_推學教材庫" }),
+          });
+        });
+
+        const b = makeBook("q29_b", "健檢測試書", [0]);
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: makeChapters([b]),
+          localStorage: {
+            xstudy_mute_toasts: "1",
+            xstudy_gdrive_token: JSON.stringify({ accessToken: "tok_q29", expiresAt: Date.now() + 3600000 }),
+          },
+          profile: { currentBookId: "q29_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('[data-action="open-settings"]', { timeout: 5000 });
+        await page.locator('[data-action="open-settings"]').first().click();
+        await page.locator('[data-action="switch-stab"][data-stab="cloud"]').click();
+        await page.waitForSelector('[data-action="drive-health-check"]', { state: "visible", timeout: 4000 });
+
+        const healthBtn = page.locator('[data-action="drive-health-check"]');
+        await healthBtn.click();
+        await page.waitForTimeout(30);
+        // 等待健檢真正完成（不再處於「正在執行雲端健檢」且按鈕還原可點）
+        await page.waitForFunction(() => {
+          const rep = document.getElementById("drive-health-report");
+          const btn = document.querySelector('[data-action="drive-health-check"]');
+          const txt = rep ? (rep.textContent || "").trim() : "";
+          return txt.length > 0 && !txt.includes("尚未執行健檢") && !txt.includes("正在執行雲端健檢") && btn && !btn.disabled;
+        }, null, { timeout: 8000 });
+        assert.strictEqual(await healthBtn.isDisabled(), false, "健檢完成後按鈕須還原可點");
+        const reportTxt = (await page.locator("#drive-health-report").textContent()) || "";
+        assert(reportTxt.length > 4, "#drive-health-report 須包含健檢結果文字，實際=" + reportTxt);
         assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
       } finally {
         await ctx.close();

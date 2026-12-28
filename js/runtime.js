@@ -42,6 +42,8 @@
     "_lastApiErr",
     "_lastGenError",
     "__activeResplitTask",
+    "__pendingResplitFallback",
+    "__bookSwitchSeq",
     "__activeCoverageAuditTask",
     "__coverageAuditTimerId",
     "__splitRecCache",
