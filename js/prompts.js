@@ -1,0 +1,311 @@
+(function (global) {
+  "use strict";
+  const XS = (global.XStudy = global.XStudy || {});
+
+  const GEN_DENSITY_PRESETS = {
+    D1: {
+      code: "D1",
+      shortLabel: "D1 詳解",
+      label: "D1 詳解拆細",
+      desc: "充足白話鋪陳與生活類比，主動補齊前置背景；核心機制與步驟各自成篇，零遺漏。",
+      maxScale: 1.2,
+      countHint: "不硬湊下限；核心機制與關鍵步驟各自獨立成篇，僅收攏零碎小定義，本檔單章建議不超過 {MAX} 篇。",
+      toneRule: "保留自然幽默與充足生活類比，主動補齊前置背景與因果過渡，將跳步原文展開成好懂白話；【原文零遺漏】與【爛教材主動補洞】全面落實，補充內容標註「（補充背景）」。",
+      structureRule: "建議空行分三段（①大白話破題 → ②完整展開的因果邏輯與生活比喻 → ③附圖導讀）。",
+      threadRule: "長推導、深度對照或額外背景優先放進 threads（0～2 則，每則約 100～200 字），嚴禁跨篇重複。",
+      allowOmit: false
+    },
+    D2: {
+      code: "D2",
+      shortLabel: "D2 標準",
+      label: "D2 流暢標準",
+      desc: "自然流暢＋適量生活比喻（近舊版手感）；單一主題成篇，核心與重要範例全保留、零遺漏。",
+      maxScale: 1.0,
+      countHint: "不硬湊下限；單一核心主題成篇、僅合併過短單句，本檔單章建議不超過 {MAX} 篇。",
+      toneRule: "保留自然流暢且帶適度幽默的精準生活類比，輕度去講義死板句型、保留重要範例；落實【原文零遺漏】與【爛教材主動補洞】，補充處標註「（補充背景）」。",
+      structureRule: "建議空行分三段（①一句話大白話破題 → ②流暢好懂的因果邏輯與適度比喻 → ③附圖導讀）。",
+      threadRule: "延伸補充、前置推導與易混淆對照放進 threads（0～2 則，每則約 100～180 字），嚴禁跨篇重複。",
+      allowOmit: false
+    },
+    D3: {
+      code: "D3",
+      shortLabel: "D3 精煉",
+      label: "D3 精煉高效",
+      desc: "預設推薦｜保留俐落幽默、能合就合減少篇數；考點零遺漏，次要細節無損收進留言區。",
+      maxScale: 0.8,
+      countHint: "沒有最低篇數限制！能用 1 篇講清的同機制、連續步驟或同類對照務必合併成 1 篇，絕不為了湊篇數硬拆（本檔單章上限 {MAX} 篇）。",
+      toneRule: "保留俐落機智口吻與點到為止的短比喻，砍掉冗長寒暄、鋪墊與重複敘事舉例，用緊湊因果／對照句換句話說濃縮原意（嚴禁模糊化精確數值、程度限定詞與因果方向）。核心考點【原文零遺漏】且【爛教材主動補洞】（標註「（補充背景）」）。",
+      structureRule: "破題直入核心，主幹段可靈活採精簡對照句或短條列（不強制長散文），若有附圖仍單獨分段寫圖說。",
+      threadRule: "採無損分層：決定考點成立的核心數值與致命例外留主文；次要配比、完整推導步驟與延伸對照請精簡條列收進該篇 threads（0～2 則，不硬卡死 180 字），嚴禁跨篇重複。",
+      allowOmit: false
+    },
+    D4: {
+      code: "D4",
+      shortLabel: "D4 緊湊",
+      label: "D4 緊湊考點",
+      desc: "積極合併、大幅濃縮句型；專攻核心考點與關鍵例外，主動略過之次要項目將列進清單。",
+      maxScale: 0.65,
+      countHint: "按小節與大考點積極合併，顯著壓低總篇數（絕不硬湊篇數，本檔單章上限 {MAX} 篇）。",
+      toneRule: "保留俐落白話語氣但省去生活故事與長類比（僅留助記短句），將整段敘事改寫成高密度「前提→機制→結果」（嚴禁改錯數值、限定詞與因果方向）；遇晦澀核心考點仍須【爛教材主動補洞】並標註「（補充背景）」。可主動捨棄次要舉例與非核心背景，並將實際捨棄的項目條列進根層 omittedNotes（若全數涵蓋無捨棄請回傳空陣列 []，嚴禁硬湊）。",
+      structureRule: "精簡破題＋緊湊條列或對照主幹，若有附圖單獨分段寫圖說。",
+      threadRule: "threads 僅保留關鍵例外條件與高頻易錯防雷（0～1 則），無必要就給空陣列 []。",
+      allowOmit: true
+    },
+    D5: {
+      code: "D5",
+      shortLabel: "D5 極簡",
+      label: "D5 考前極簡",
+      desc: "最少篇數掃描骨架、公式與必背數據；略過推導與次要細節，並誠實列進略過清單。",
+      maxScale: 0.5,
+      countHint: "最大程度合併成最少篇數的考點骨架與總對照表（本檔單章上限 {MAX} 篇）。",
+      toneRule: "純高效率考前口吻，零鋪陳零寒暄，只留核心結論、公式、判別條件與必背數據（嚴禁把精確數值或限定詞改糊）；quote 僅在有極短助記口訣時才填否則為 null。可捨棄推導過程與低頻細節，並將實際主動捨棄項目誠實列進根層 omittedNotes（沒捨棄就回傳 []，嚴禁硬湊）。",
+      structureRule: "一句話結論＋高濃縮對照／條件條列，若有附圖單獨分段寫圖說。",
+      threadRule: "僅在存在致命例外時附 1 則極短防雷 threads，否則給空陣列 []。",
+      allowOmit: true
+    }
+  };
+
+  function normalizeGenDensity(val) {
+    const s = String(val || "").trim().toUpperCase();
+    return GEN_DENSITY_PRESETS[s] ? s : "D3";
+  }
+
+  function isGenericChapterTitle(t) {
+    const s = String(t || "").trim();
+    if (s.length < 2) return true;
+    return /^(?:第\s*\d+\s*[章節回單元]|Ch\.?\s*\d+|Chapter\s*\d+|Part\s*\d+|段落\s*\d+|P\.?\s*\d+(?:\s*[-~～]\s*\d+)?|第\s*\d+\s*[-~～]\s*\d+\s*頁|未命名.*|.*掃描.*)$/i.test(s);
+  }
+
+  function cleanAiChapterTitle(rawTitle, rawText, idx, fallbackFn) {
+    const s = String(rawTitle || "")
+      .replace(/\.(?:pdf|txt|docx?|pptx?|md|epub)\b/gi, "")
+      .replace(/[（(]\s*P\.?\s*\d+(?:\s*[-~～]\s*\d+)?\s*[)）]/gi, "")
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (isGenericChapterTitle(s)) {
+      return typeof fallbackFn === "function"
+        ? fallbackFn(rawText, idx)
+        : ("第 " + (idx + 1) + " 章");
+    }
+    return s.length > 20 ? s.slice(0, 20).trim() : s;
+  }
+
+  function buildGenPostsSchema() {
+    return {
+      type: "OBJECT",
+      properties: {
+        posts: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              author: { type: "STRING" },
+              avatar: { type: "STRING" },
+              text: { type: "STRING" },
+              sourcePage: { type: "INTEGER" },
+              sourcePages: { type: "ARRAY", items: { type: "INTEGER" } },
+              needsImage: { type: "BOOLEAN" },
+              imageCaption: { type: "STRING" },
+              quote: {
+                type: "OBJECT",
+                properties: {
+                  author: { type: "STRING" },
+                  avatar: { type: "STRING" },
+                  text: { type: "STRING" },
+                },
+              },
+              quizzes: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    q: { type: "STRING" },
+                    opts: { type: "ARRAY", items: { type: "STRING" } },
+                    ans: { type: "INTEGER" },
+                    exp: { type: "STRING" },
+                  },
+                  required: ["q", "opts", "ans", "exp"],
+                },
+              },
+              threads: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    author: { type: "STRING" },
+                    avatar: { type: "STRING" },
+                    text: { type: "STRING" },
+                  },
+                  required: ["author", "avatar", "text"],
+                },
+              },
+            },
+            required: ["author", "avatar", "text", "sourcePage", "quizzes"],
+          },
+        },
+        omittedNotes: {
+          type: "ARRAY",
+          items: { type: "STRING" }
+        },
+        refinedTitle: { type: "STRING" },
+      },
+      required: ["posts"],
+    };
+  }
+
+  function buildGenPostsPrompt(params) {
+    const p = params || {};
+    const title = p.title || "";
+    const activeDensity = normalizeGenDensity(p.density);
+    const densityCfg = GEN_DENSITY_PRESETS[activeDensity];
+    const softMaxPosts = p.softMaxPosts || 8;
+    const targetCount = p.targetCount;
+    const ratio = p.ratio !== undefined ? p.ratio : 0.7;
+    const currentCount = p.currentCount || 10;
+    const candidatePages = Array.isArray(p.candidatePages) ? p.candidatePages : [];
+    const skippedPages = Array.isArray(p.skippedPages) ? p.skippedPages : [];
+    const topTags = Array.isArray(p.feedbackTags) ? p.feedbackTags : [];
+
+    let dynamicCountRule = "";
+    if (targetCount) {
+      dynamicCountRule = (ratio < 1 || targetCount < currentCount)
+        ? "【強制精簡去重】本章原本有 " + currentCount + " 則貼文，請大幅濃縮並合併相近概念，嚴禁重複提及相同知識，將總貼文數精準控制在 **約 " + targetCount + " 則**。"
+        : "【強制細拆微觀】本章原本有 " + currentCount + " 則貼文，請將知識點拆得更細，嚴格遵守『一則貼文只講 1 個單一核心概念或步驟』，將總貼文數擴展至 **約 " + targetCount + " 則**。";
+    } else {
+      dynamicCountRule = "【生成密度檔位：" + densityCfg.label + "】：" + densityCfg.countHint.replace("{MAX}", String(softMaxPosts)) + " 嚴禁前密後疏或遺漏後半頁核心重點。";
+    }
+
+    const imgHintLine = candidatePages.length
+      ? ("【已隨附頁面圖片供你直接檢視】：第 " + candidatePages.join(", ") + " 頁（僅當該頁圖表／結構式／公式圖對理解本則考點有實質幫助時，才設 needsImage=true 並填入 sourcePage；若合併跨頁概念需同時對照多張圖，可在 sourcePages 陣列填入最多 4 個頁碼，不需為保圖而硬拆貼文）" +
+        (skippedPages.length ? "；另第 " + skippedPages.join(", ") + " 頁因單章圖頁超過 24 張未隨附視覺圖，若無法確認圖中細節請設 needsImage=false。" : ""))
+      : "";
+
+    let feedbackLine = "";
+    if (topTags.length > 0) {
+      const tagMap = { "篇數太多": "合併次要細碎考點、精簡每章篇數" };
+      const mapped = topTags.map(function (t) { return tagMap[t] || t; });
+      feedbackLine = "回饋禁令（" + mapped.join("；") + "）";
+    }
+
+    return [
+      "你是一位很會說故事、口條流暢自然且帶有適度幽默感的頂大資深學長姐兼知識推主。",
+      dynamicCountRule,
+      "【章節名稱】：" + title,
+      "【頁碼範圍】：第 " + (p.startPage || 1) + " ~ " + (p.endPage || p.startPage || 1) + " 頁",
+      p.isScannedOnlyCh
+        ? "【純掃描／圖表頁模式】：本章 PDF 無完整文字層，請直接精細辨識隨附的頁面圖片中之文字、數學公式、化學結構式與圖表標籤來撰寫貼文。"
+        : "",
+      (p.isScannedOnlyCh || isGenericChapterTitle(title))
+        ? "【精準章節命名】：本章目前為掃描頁或通用佔位章名，請直接閱讀隨附頁面圖片或原文中的真實標題與核心主題，於 JSON 根層 `refinedTitle` 欄位回傳 20 字內的繁體中文乾淨章節名稱（嚴禁包含檔名副檔名、頁碼或亂碼）。"
+        : "",
+      p.isExerciseCh
+        ? "【習題章節模式】：本章為課後習題／測驗題組，請歸納核心題型、破題思路、常見陷阱與解題步驟（勿硬套生活迷因，濃縮檔位可合併同題型但不可無故刪除題目）。"
+        : "",
+      imgHintLine,
+      "【教材章節原文】：\n" + String(p.rawText || "").slice(0, 32000),
+      "",
+      "輸出要求（繁體中文 JSON）：",
+      "1. 【口吻、濃縮密度與補洞規則】：" + densityCfg.toneRule + " 遇嚴肅歷史悲劇、工傷或社會議題時自動收斂輕佻玩笑；遇數學定理與物化機制時，務必交代適用前提與例外邊界。",
+      "2. 【英文教材雙語輸出鐵律】：即使原始教材為全英文或中英夾雜，所有輸出內容（貼文內文、quote 吐槽引文、🖼️ 這張原文怎麼看圖說、以及 quizzes 題幹／選項／解析）一律以流暢白話的繁體中文為主體撰寫，嚴禁整段輸出英文。原文中的核心專有名詞、學術術語、縮寫或化學／胺基酸／物理代號，首次出現時必須保留英文並緊接括號中文，統一採『English（中文）』格式（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）、Mesial（近心側）、Arg（精胺酸）），嚴禁只翻中文而遺漏原文關鍵詞，也嚴禁裸露未附中文說明的英文術語。",
+      "3. 【非必要不放圖、支援多圖合併與圖說防胡說鐵律】：若原文頁面僅為純文字或該圖非理解核心考點所必需，請設 needsImage=false；若該頁含關鍵圖表、結構式、代謝路徑或解剖圖譜，設 needsImage=true 並填 sourcePage（若本篇合併了跨頁概念且需同時附多張圖，請在 sourcePages 填最多 4 個頁碼，並將主圖填於 sourcePage），於文末單獨分段附上「🖼️ 這張原文怎麼看：」（多格投影片請標明「左上／右下」或小圖標題方便對位）。【圖說防胡說鐵律】：只准描述你能 100% 清晰辨識的區域、圖表主旨與明確文字標註；凡圖中細線箭頭、虛線指向、正負號、微小數值或密集解剖構造只要有任何模糊或不確定，**嚴禁硬猜方向或憑印象腦補**，必須老實寫明「圖中細部箭頭／微小標註請點開大圖核對」。",
+      "4. quote 欄位可視需要附上一則 20~50 字的同學或教授幽默吐槽／金句引文（author、avatar、text）呼應重點（無畫龍點睛效果或極簡模式可直接省略）。",
+      "5. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），題幹帶情境感、選項具誘答力、exp 寫出清楚解析。",
+      "6. 【段落與排版】：" + densityCfg.structureRule + " 若有附圖必單獨分段「🖼️ 這張原文怎麼看：」，只導讀清晰可辨的區塊與標註，細線箭頭若不確定必老實註明請點開大圖核對、絕不硬猜。",
+      "7. 【公式排版與格式規範】：嚴禁內文輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤（斜體一律用 Markdown `*斜體*`，粗體用 `**粗體**`）。遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，須依學科語意與附圖核對並補齊 PDF 純文字抽取常遺漏的根號（`\\\\sqrt{...}`）、分式、次方與上下標，並使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中所有反斜線皆須正確雙重跳脫（例如 \\\\sqrt、\\\\frac、\\\\Delta、\\\\theta），一般純文字與單位維持普通字元即可。",
+      "8. 【詳細補充（threads）規則】：" + densityCfg.threadRule + " 【嚴禁跨貼文重複鐵律】：整章先切清各篇貼文互不重疊的知識點邊界；threads 只准「縱向深挖本則貼文細節」，嚴禁劇透或複述同章其他貼文！同樣遵守『English（中文）』雙語鐵律與 LaTeX 雙重跳脫。",
+      feedbackLine,
+    ].filter(Boolean).join("\n\n");
+  }
+
+  function buildAuditCoverageSchema() {
+    return {
+      type: "OBJECT",
+      properties: {
+        coveragePercent: { type: "INTEGER" },
+        summary: { type: "STRING" },
+        missingDetails: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              page: { type: "STRING" },
+              topic: { type: "STRING" },
+              detail: { type: "STRING" }
+            },
+            required: ["topic", "detail"]
+          }
+        }
+      },
+      required: ["coveragePercent", "summary", "missingDetails"]
+    };
+  }
+
+  function buildAuditCoveragePrompt(params) {
+    const p = params || {};
+    const candidatePages = Array.isArray(p.candidatePages) ? p.candidatePages : [];
+    return [
+      "你是一位嚴謹但務實的醫科／理工教材品管審查員。",
+      "請比對下方「教材章節原文（含隨附頁圖）」與「已生成貼文（含延伸留言 threads）」，重點找出有哪些**實質重要細節沒有講到**（例如漏掉的概念、機制步驟、關鍵數值／配比、例外條件、圖表關鍵標註或限定詞）。",
+      "注意：若細節已完整寫在主文或延伸留言 threads 中，皆視為「已涵蓋」，不可誤報為遺漏；單純略過的寒暄與重複故事鋪陳也不算遺漏。",
+      "【章節名稱】：" + (p.title || ""),
+      "【使用密度】：" + (p.genDensityLabel || "未記錄"),
+      candidatePages.length ? ("【已隨附頁面圖片】：第 " + candidatePages.join(", ") + " 頁") : "",
+      "【教材章節原文】：\n" + String(p.rawText || "").slice(0, 26000),
+      "",
+      "【已生成貼文與延伸留言】：\n" + String(p.postsDigest || "").slice(0, 26000),
+      "",
+      "請以繁體中文 JSON 回傳：",
+      "1. coveragePercent：0～100 的整數，代表整體實質考點覆蓋率（供讀者安心參考）。",
+      "2. summary：1～2 句白話總評，直講這章涵蓋得如何、主要漏在哪些類型。",
+      "3. missingDetails：條列所有確實未講到的實質細節（每項附 page 頁碼如 \"P.4\"、topic 主題短標題、detail 具體漏掉的內容）；若無明顯遺漏請回傳空陣列 []，嚴禁硬湊。"
+    ].filter(Boolean).join("\n\n");
+  }
+
+  function buildAiSplitSchema() {
+    return {
+      type: "OBJECT",
+      properties: {
+        chapters: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              title: { type: "STRING" },
+              startPage: { type: "INTEGER" },
+              endPage: { type: "INTEGER" },
+            },
+            required: ["title", "startPage", "endPage"],
+          },
+        },
+      },
+      required: ["chapters"],
+    };
+  }
+
+  function buildAiSplitPrompt(params) {
+    const p = params || {};
+    return [
+      "你是一位專業的學術教材主編。請閱讀以下從第 " + p.firstP + " 頁到第 " + p.lastP + " 頁的逐頁目錄摘要，依語意與主題邊界將全書不遺漏、不重疊地切分為合適的連續章節，並為每章取一個乾淨精煉的標題。",
+      "【硬性規則】：",
+      "1. 第 1 章 startPage 必須為 " + p.firstP + "，最後 1 章 endPage 必須為 " + p.lastP + "，相鄰章節須嚴格遞增連續且不可重疊或遺漏頁面。",
+      "2. 章節命名一律使用繁體中文（專有名詞可附英文），精煉乾淨且控制在 20 字以內（例如「Ch.1 酵素動力學與抑制機制」）。",
+      "3. 嚴禁包含檔案副檔名（如 .pdf）、頁碼垃圾字或 OCR 亂碼，不可敷衍使用「未命名」「Part 1」。",
+      "【教材名稱】：" + (p.title || ""),
+      "【逐頁目錄摘要（共 " + p.pageCount + " 頁）】：\n" + (p.digest || ""),
+    ].join("\n\n");
+  }
+
+  XS.prompts = {
+    GEN_DENSITY_PRESETS: GEN_DENSITY_PRESETS,
+    normalizeGenDensity: normalizeGenDensity,
+    isGenericChapterTitle: isGenericChapterTitle,
+    cleanAiChapterTitle: cleanAiChapterTitle,
+    buildGenPostsSchema: buildGenPostsSchema,
+    buildGenPostsPrompt: buildGenPostsPrompt,
+    buildAuditCoverageSchema: buildAuditCoverageSchema,
+    buildAuditCoveragePrompt: buildAuditCoveragePrompt,
+    buildAiSplitSchema: buildAiSplitSchema,
+    buildAiSplitPrompt: buildAiSplitPrompt,
+  };
+})(globalThis);

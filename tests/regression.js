@@ -5,9 +5,23 @@ const vm = require("vm");
 const assert = require("assert");
 
 const ROOT = path.resolve(__dirname, "..");
-const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
 const htmlSrc = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
 const swSrc = fs.readFileSync(path.join(ROOT, "sw.js"), "utf8");
+
+function getOrderedModuleScriptsFromHtml() {
+  const out = [];
+  for (const m of htmlSrc.matchAll(/<script\s+[^>]*src="([^"]+)"[^>]*><\/script>/gi)) {
+    const clean = m[1].split("?")[0].replace(/^\.\//, "");
+    if (/^js\/[^/]+\.js$/.test(clean)) out.push(clean);
+  }
+  return out;
+}
+
+function getAllFrontendSource() {
+  const mods = getOrderedModuleScriptsFromHtml();
+  return mods.map((f) => fs.readFileSync(path.join(ROOT, f), "utf8")).join("\n") + "\n" + appSrc;
+}
 const cssSrc = fs.readFileSync(path.join(ROOT, "styles.css"), "utf8");
 const geminiMdSrc = fs.readFileSync(path.join(ROOT, "GEMINI.md"), "utf8");
 
@@ -198,7 +212,7 @@ function createEnv() {
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
       deleteBookCompletely, deleteFolderById, confirmResetAll, loadReadingState, saveReadingState, syncSettingsQueueTicker,
-      getSettingsQueueTickerActive() { return !!_settingsQueueTickerId; },
+      getSettingsQueueTickerActive() { return !!(XS_QUEUE_UI && XS_QUEUE_UI.isSettingsQueueTickerActive && XS_QUEUE_UI.isSettingsQueueTickerActive()); },
       applyRestoredPayload, detectSyncRegression, saveTimeMachineSnapshot,
       loadTimeMachineSnapshots, restoreTimeMachineSnapshot, renderTimeMachineUI,
       buildSettingsIndex, getSyncAppVerNum, updateHeader, renderFeed, renderLibraryView, checkForAppUpdate, setGenDensity, normalizeGenDensity, getPostImages, getPostImage, createTweetHTML, sanitizePosts, generateChapterPosts, auditChapterCoverage, openCoverageAuditDialog, openRegenDensityDialog, renderChaptersTab, reorderStagedUploads, showAppUpdateBanner, dismissAppUpdateBanner, applyAppUpdate, estimateChapterMs, estimateWaitForTarget, buildDriveReadmeText, syncDriveReadmeFile, runDriveFolderHealthCheck, runDriveQuickCleanup, switchActiveDriveFolder, trashDuplicateDriveFolder, mergeAndTrashDuplicateDriveFolder, pickBestDuplicateFile, get activeGenStartedAt() { return activeGenStartedAt; }, set activeGenStartedAt(v) { activeGenStartedAt = v; }, get activeGenFirstPostEmitted() { return activeGenFirstPostEmitted; }, set activeGenFirstPostEmitted(v) { activeGenFirstPostEmitted = v; },
@@ -213,6 +227,11 @@ function createEnv() {
       setMockRenderSettingsQueue(fn) { renderSettingsQueueTab = fn; }
     };
   `;
+  const moduleScripts = getOrderedModuleScriptsFromHtml();
+  for (const modPath of moduleScripts) {
+    const modSrc = fs.readFileSync(path.join(ROOT, modPath), "utf8");
+    vm.runInNewContext(modSrc, sandbox);
+  }
   const lastClose = appSrc.lastIndexOf("})();");
   assert(lastClose !== -1, "無法定位 app.js IIFE 結尾");
   vm.runInNewContext(appSrc.slice(0, lastClose) + "\n" + hook + "\n" + appSrc.slice(lastClose), sandbox);
@@ -367,8 +386,8 @@ function createEnv() {
   // -------------------- Batch B: 佇列、重切分真中止、儲存與刪書 --------------------
   await runTest("B1. 無 genEpoch === genEpoch 假判斷與重複佇列按鈕分支", async () => {
     assert(!appSrc.includes("genEpoch === genEpoch"), "仍存在 genEpoch === genEpoch");
-    assert.strictEqual((appSrc.match(/action === "queue-stop-all"/g) || []).length, 1);
-    assert.strictEqual((appSrc.match(/action === "queue-remove-item"/g) || []).length, 1);
+    assert.strictEqual((appSrc.match(/"queue-stop-all"\s*:/g) || []).length, 1);
+    assert.strictEqual((appSrc.match(/"queue-remove-item"\s*:/g) || []).length, 1);
   });
 
   await runTest("B2. 佇列暫停保留剩餘任務、將進行中退回隊首，按繼續可續跑完成", async () => {
@@ -633,11 +652,12 @@ function createEnv() {
 
   // -------------------- v149 Batch 3: 貼文品質與圖說防胡說護欄 --------------------
   await runTest("D7. 貼文 Prompt 含原文零遺漏、爛教材補洞與圖說細線誠實不硬猜規則", async () => {
-    assert(appSrc.includes("原文零遺漏"), "Prompt 須含原文零遺漏規則");
-    assert(appSrc.includes("爛教材主動補洞"), "Prompt 須含爛教材主動補洞規則");
-    assert(appSrc.includes("（補充背景）"), "Prompt 須區分原文與補充背景");
-    assert(appSrc.includes("圖說防胡說鐵律"), "Prompt 須含圖說防胡說鐵律");
-    assert(appSrc.includes("圖中細部箭頭／微小標註請點開大圖核對"), "細線不確定時須引導點開大圖核對");
+    const frontendSrc = getAllFrontendSource();
+    assert(frontendSrc.includes("原文零遺漏"), "Prompt 須含原文零遺漏規則");
+    assert(frontendSrc.includes("爛教材主動補洞"), "Prompt 須含爛教材主動補洞規則");
+    assert(frontendSrc.includes("（補充背景）"), "Prompt 須區分原文與補充背景");
+    assert(frontendSrc.includes("圖說防胡說鐵律"), "Prompt 須含圖說防胡說鐵律");
+    assert(frontendSrc.includes("圖中細部箭頭／微小標註請點開大圖核對"), "細線不確定時須引導點開大圖核對");
   });
 
   await runTest("D8. GEMINI.md 含誠實與透明溝通底線 & CONCEPTS.md 達 14 條心法", async () => {
@@ -1251,8 +1271,8 @@ function createEnv() {
   });
 
   await runTest("E17. 見微知著通則：全站耗時與雲端操作函式皆必具備統一鎖定與 finally 還原防線", async () => {
-    const appSrc = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
-    const lines = appSrc.split("\n");
+    const combinedSrc = getAllFrontendSource();
+    const lines = combinedSrc.split("\n");
     const requiredProtected = [
       "async function handleDriveConnect",
       "async function handleDrivePush",
@@ -1413,9 +1433,10 @@ function createEnv() {
     assert(libBody.includes("folderCounts") && libBody.includes("queueCountByBook"), "renderLibraryView 須使用線性計數 Map");
     assert(!libBody.includes("genQueue.filter("), "renderLibraryView 不得在書卡迴圈內線性 filter genQueue");
 
+    const combinedSrc = getAllFrontendSource();
     const htmlActions = [...new Set([...htmlSrc.matchAll(/data-action="([^"]+)"/g)].map((m) => m[1]))];
-    const orphanActions = htmlActions.filter((a) => !appSrc.includes('"' + a + '"') && !appSrc.includes("'" + a + "'"));
-    assert.deepStrictEqual(orphanActions, [], "index.html 出現未在 app.js 處理的孤兒 data-action");
+    const orphanActions = htmlActions.filter((a) => !combinedSrc.includes('"' + a + '"') && !combinedSrc.includes("'" + a + "'"));
+    assert.deepStrictEqual(orphanActions, [], "index.html 出現未在前端模組或 app.js 處理的孤兒 data-action");
   });
 
   await runTest("E20. v156 批次3通則：confirmResetAll清IDB與重置鎖、deleteFolderById雙軌正規化、renderSettingsQueueTab線性與50筆上限及1秒跳秒器", async () => {
@@ -1826,11 +1847,11 @@ function createEnv() {
     assert(appSrc.includes('data-action="open-ch" data-book-id="'), "章節列 open-ch 按鈕須帶 data-book-id");
 
     const sliceAction = (name) => {
-      const marker = '} else if (action === "' + name + '") {';
+      const marker = '"' + name + '": ';
       const s = appSrc.indexOf(marker);
       assert(s >= 0, "找不到 action：" + name);
-      const next = appSrc.slice(s + marker.length).indexOf('} else if (action === "');
-      return appSrc.slice(s, next >= 0 ? s + marker.length + next : s + 1200);
+      const next = appSrc.slice(s + marker.length).match(/\n\s{4}"[a-z0-9-]+": /);
+      return appSrc.slice(s, next ? s + marker.length + next.index : s + 1200);
     };
     assert(sliceAction("jump-progress-chapter").includes("findChapterPosByIdx("), "jump-progress-chapter 須走 findChapterPosByIdx");
     assert(sliceAction("gen-ch").includes("findChapterByIdx("), "gen-ch 須走 findChapterByIdx");
@@ -3039,6 +3060,85 @@ function createEnv() {
     } finally {
       env.cleanupTimers();
     }
+  });
+
+  await runTest("E31. 無打包模組同步守門：index.html <script src=\"js/...\"> 須與磁碟檔案、sw.js 預快取及測試沙盒 100% 同步", async () => {
+    const htmlMods = getOrderedModuleScriptsFromHtml();
+    assert(htmlMods.includes("js/prompts.js"), "index.html 須載入 js/prompts.js");
+    const appScriptPos = htmlSrc.indexOf('<script src="app.js');
+    for (const mod of htmlMods) {
+      assert(fs.existsSync(path.join(ROOT, mod)), "index.html 載入的模組檔案不存在: " + mod);
+      const modPos = htmlSrc.indexOf(mod);
+      assert(modPos >= 0 && modPos < appScriptPos, mod + " 必須在 app.js 之前載入");
+    }
+
+    const swMatch = swSrc.match(/PRECACHE_ASSETS\s*=\s*\[([\s\S]*?)\]/);
+    assert(swMatch, "sw.js 須定義 PRECACHE_ASSETS 預快取清單");
+    const swAssets = [...swMatch[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1].split("?")[0].replace(/^\.\//, ""));
+    for (const mod of htmlMods) {
+      assert(swAssets.includes(mod), "sw.js PRECACHE_ASSETS 漏列模組: " + mod);
+    }
+
+    const diskMods = fs.existsSync(path.join(ROOT, "js"))
+      ? fs.readdirSync(path.join(ROOT, "js")).filter((f) => f.endsWith(".js")).map((f) => "js/" + f)
+      : [];
+    for (const dm of diskMods) {
+      assert(htmlMods.includes(dm), "js/ 目錄存在未於 index.html 載入的孤立模組: " + dm);
+    }
+
+    const env = createEnv();
+    assert(env.sandbox.XStudy && env.sandbox.XStudy.prompts, "createEnv 沙盒須成功載入 XStudy.prompts");
+    assert(env.sandbox.XStudy.pdfSplit, "createEnv 沙盒須成功載入 XStudy.pdfSplit");
+    const xp = env.sandbox.XStudy.prompts;
+    assert.strictEqual(xp.normalizeGenDensity("d4"), "D4", "XStudy.prompts.normalizeGenDensity 須正常正規化");
+    assert.strictEqual(xp.normalizeGenDensity("invalid"), "D3", "XStudy.prompts.normalizeGenDensity 無效值須退回 D3");
+    assert(xp.buildGenPostsSchema().required.includes("posts"), "buildGenPostsSchema 須回傳有效 Schema");
+    assert(xp.buildGenPostsPrompt({ title: "測試章", rawText: "內容", density: "D4" }).includes("D4"), "buildGenPostsPrompt 須包含密度設定");
+    assert(xp.buildAuditCoverageSchema().required.includes("missingDetails"), "buildAuditCoverageSchema 須含 missingDetails");
+    assert(xp.buildAiSplitSchema().required.includes("chapters"), "buildAiSplitSchema 須含 chapters");
+    assert(!appSrc.includes('shortLabel: "D1 詳解"'), "app.js 不得保留雙份 GEN_DENSITY_PRESETS 定義");
+
+    const xpdf = env.sandbox.XStudy.pdfSplit;
+    assert.strictEqual(xpdf.stripTocLines("第一章 .... 12\n正文內容"), "正文內容", "XStudy.pdfSplit.stripTocLines 須過濾目錄點線");
+    const mockPages4B = [
+      { pageNum: 1, text: "Ch.1 基礎\n第一頁內容足夠長度測試", lines: ["Ch.1 基礎", "第一頁內容足夠長度測試"] },
+      { pageNum: 2, text: "第二頁內容接續", lines: ["第二頁內容接續"] },
+      { pageNum: 3, text: "Ch.2 進階\n第三頁內容", lines: ["Ch.2 進階", "第三頁內容"] },
+    ];
+    const det4B = xpdf.detectChaptersFromPages(mockPages4B, [], 2);
+    assert(det4B.length >= 1 && det4B[0].rawText.includes("=== [PAGE 1] ==="), "XStudy.pdfSplit.detectChaptersFromPages 須正確切章並保留頁碼");
+    const ex4B = xpdf.splitPagesIntoExactChapters(mockPages4B, 2);
+    assert.strictEqual(ex4B.length, 2, "XStudy.pdfSplit.splitPagesIntoExactChapters 須精準切出 2 章");
+    assert.strictEqual(ex4B[0].startPage, 1, "首章起頁須為 1");
+    assert.strictEqual(ex4B[1].endPage, 3, "末章訖頁須為 3");
+
+    assert(env.sandbox.XStudy.postRender, "createEnv 沙盒須成功載入 XStudy.postRender");
+    const xpr = env.sandbox.XStudy.postRender;
+    assert.strictEqual(xpr.fixMathExpr("sqrt{x} + alpha"), "\\sqrt{x} + \\alpha", "fixMathExpr 須補齊根號與希臘字母反斜線");
+    const rendered4C = xpr.renderHighlightText("重點 $能量 E = mc^2$ <script>alert(1)</script> <strong>安全</strong>");
+    assert(rendered4C.includes("能量 E = mc^2"), "renderHighlightText 須保留含中文行內公式");
+    assert(!rendered4C.includes("<script>"), "renderHighlightText 須跳脫 XSS <script> 標籤");
+    assert(rendered4C.includes("<strong>安全</strong>"), "renderHighlightText 須保留白名單 <strong> 標籤");
+
+    const haStart = appSrc.indexOf("async function handleAction(action, btn)");
+    const haNext = appSrc.slice(haStart + 40).match(/\n  (?:async )?function /);
+    const haBody = appSrc.slice(haStart, haNext ? haStart + 40 + haNext.index : appSrc.length);
+    assert(appSrc.includes("ACTION_HANDLERS"), "app.js 須具備 ACTION_HANDLERS 分領域查表");
+    assert((haBody.match(/else if/g) || []).length === 0, "handleAction 主體不得再殘留 else if 條件鏈");
+
+    assert(env.sandbox.XStudy.queueUi, "createEnv 沙盒須成功載入 XStudy.queueUi");
+    const xq = env.sandbox.XStudy.queueUi;
+    assert.strictEqual(xq.formatDurationShort(65000), "約 1 分 5 秒", "formatDurationShort 須正確格式化分秒");
+    const est4E = xq.estimateWaitForTarget("b1", 1, {
+      books: [{ id: "b1", chapters: [{ index: 0 }, { index: 1 }] }],
+      activeGenTask: { bookId: "b1", chapterIdx: 0 },
+      genQueue: [{ bookId: "b1", chapterIdx: 1 }],
+      activeGenStartedAt: Date.now() - 2000,
+      estimateChapterMs: () => 20000,
+      getActiveModelId: () => "gemini-3.8-flash",
+      getModelDefaultStats: () => ({ firstPostMs: 6000, samples: 0 }),
+    });
+    assert(est4E.isQueuedTarget === true && est4E.aheadCount === 1 && est4E.fullRemainingMs > 0, "estimateWaitForTarget 須依 deps 正確計算排隊剩餘時間");
   });
 
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);

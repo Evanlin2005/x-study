@@ -1,5 +1,21 @@
 // sw-v158
+var PRECACHE_ASSETS = [
+  "./",
+  "./index.html",
+  "./styles.css",
+  "./js/prompts.js",
+  "./js/pdf_split.js",
+  "./js/post_render.js",
+  "./js/queue_ui.js",
+  "./app.js"
+];
+
 self.addEventListener("install", function (event) {
+  event.waitUntil(
+    caches.open("xstudy-v158").then(function (cache) {
+      return cache.addAll(PRECACHE_ASSETS);
+    }).catch(function () {})
+  );
   self.skipWaiting();
 });
 

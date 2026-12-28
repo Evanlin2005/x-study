@@ -1,0 +1,746 @@
+(function (global) {
+  "use strict";
+  const XS = (global.XStudy = global.XStudy || {});
+
+  function stripTocLines(text) {
+    return String(text || "")
+      .split(/\r?\n/)
+      .filter(function (line) {
+        const s = line.trim();
+        if (!s) return true;
+        if (/[\.·…•\-_]{4,}\s*\d+\s*$/.test(s)) return false;
+        if (
+          /^[§\d\.\-\s]*目錄\s*$/i.test(s) ||
+          /^table\s+of\s+contents$/i.test(s)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  function isTocChapter(title, rawText, hasVisualOrScanned) {
+    const t = String(title || "")
+      .replace(/[\s§\d\.\-_:：]/g, "")
+      .toLowerCase();
+    if (
+      t === "目錄" ||
+      t === "目次" ||
+      t === "contents" ||
+      t === "tableofcontents"
+    ) {
+      return true;
+    }
+    const lines = String(rawText || "")
+      .replace(/^===\s*\[PAGE\s*\d+\]\s*===\s*$/gm, "")
+      .split(/\r?\n/)
+      .map(function (l) { return l.trim(); })
+      .filter(Boolean);
+    if (!lines.length) return false;
+    const tocLike = lines.filter(function (l) {
+      return (
+        /[\.·…•\-_]{3,}\s*\d+\s*$/.test(l) ||
+        (/^§[^\n]{1,42}\s+\d{1,3}\s*$/.test(l) && !/[。！？，；,]$/.test(l))
+      );
+    }).length;
+    if (tocLike >= 2 && tocLike / lines.length >= 0.45) return true;
+    const cleaned = stripTocLines(rawText)
+      .replace(/^===\s*\[PAGE\s*\d+\]\s*===\s*$/gm, "")
+      .trim();
+    if (!hasVisualOrScanned && lines.length >= 3 && cleaned.length < 35) return true;
+    return false;
+  }
+
+  function cleanRepeatedPageArtifacts(pages) {
+    if (!Array.isArray(pages) || pages.length < 4) return pages;
+    const total = pages.length;
+    const normEdge = function (x) {
+      return String(x || "").replace(/\d+/g, "#").replace(/\s+/g, " ").trim();
+    };
+    const isEdgeIdx = function (i, len) {
+      return i === 0 || (i === 1 && len >= 5) || (len >= 4 && i >= len - Math.min(4, Math.floor(len / 2)));
+    };
+    const hfCounts = {}, wmCounts = {}, pageEdgeSets = [];
+    pages.forEach(function (pg) {
+      const ls = (pg.lines || String(pg.text || "").split(/\r?\n/)).map(function (l) { return String(l || "").trim(); }).filter(Boolean);
+      const seenHF = new Set(), seenEx = new Set();
+      ls.forEach(function (l, i) {
+        if (isEdgeIdx(i, ls.length)) {
+          const k = normEdge(l);
+          if (k.length >= 3 && !seenHF.has(k)) { seenHF.add(k); hfCounts[k] = (hfCounts[k] || 0) + 1; }
+        }
+        if (l.length >= 4 && l.length <= 40 && !seenEx.has(l)) {
+          seenEx.add(l);
+          wmCounts[l] = (wmCounts[l] || 0) + 1;
+        }
+      });
+      pageEdgeSets.push(seenHF);
+    });
+    const edgeThresh = Math.max(3, Math.ceil(total * 0.22));
+    const wmThresh = Math.max(5, Math.ceil(total * 0.45));
+    const safeKeep = /^(solution|example|strategy|problem|problems|exercises|key ideas?|learning objectives?|說明|證明|範例|例題|習題|問題|答案|註)$/i;
+    const isNoiseBody = function (raw) {
+      return /^copyright\s+\d{4}/i.test(raw) ||
+        /editorial review has deemed|all rights reserved\.\s*may not be copied/i.test(raw) ||
+        /\.indd\s+\d+/i.test(raw) ||
+        /^臺大出版中心$|^出版中心$/.test(raw) ||
+        (total >= 8 && raw.length <= 40 && wmCounts[raw] >= wmThresh && !safeKeep.test(raw));
+    };
+    return pages.map(function (pg, pIdx) {
+      const ls = (pg.lines || String(pg.text || "").split(/\r?\n/)).map(function (l) { return String(l || "").trim(); }).filter(Boolean);
+      const filtered = ls.filter(function (l, i) {
+        if (!l || isNoiseBody(l)) return false;
+        if (isEdgeIdx(i, ls.length) && l.length <= 120 && !safeKeep.test(l)) {
+          const k = normEdge(l);
+          if (total >= 6 && hfCounts[k] >= edgeThresh) return false;
+          if (l.length >= 4) {
+            let prev = 0, next = 0;
+            for (let j = Math.max(0, pIdx - 4); j < pIdx; j++) if (pageEdgeSets[j].has(k)) prev++;
+            for (let j = pIdx + 1; j <= Math.min(total - 1, pIdx + 4); j++) if (pageEdgeSets[j].has(k)) next++;
+            if (prev >= 1 && prev + next >= 2) return false;
+          }
+        }
+        return true;
+      });
+      const newText = filtered.join("\n").trim();
+      const origC = String(pg.text || "").replace(/\s+/g, "").length;
+      const newC = newText.replace(/\s+/g, "").length;
+      return Object.assign({}, pg, {
+        lines: filtered,
+        text: newText,
+        isScanned: !!pg.isScanned || (newC < 25 && origC >= 60),
+      });
+    });
+  }
+
+  function detectAlternatingBilingualPages(pages) {
+    if (!Array.isArray(pages) || pages.length < 6) {
+      return { detected: false, keepOdd: true, keepCount: pages ? pages.length : 0 };
+    }
+    const classify = function (text) {
+      const s = String(text || "");
+      const cjk = (s.match(/[\u4e00-\u9fff]/g) || []).length;
+      const latin = (s.match(/[A-Za-z]/g) || []).length;
+      const weighted = cjk * 3 + latin;
+      if (weighted < 40) return "unknown";
+      const cjkRatio = (cjk * 3) / weighted;
+      if (latin >= 40 && cjkRatio < 0.15) return "en";
+      if (cjk >= 12 && cjkRatio >= 0.45) return "zh";
+      return "mixed";
+    };
+    let validPairs = 0, enFirst = 0, zhFirst = 0;
+    for (let i = 0; i + 1 < pages.length; i += 2) {
+      const a = classify(pages[i].text);
+      const b = classify(pages[i + 1].text);
+      if (a === "unknown" || b === "unknown") continue;
+      validPairs++;
+      if (a === "en" && b === "zh") enFirst++;
+      else if (a === "zh" && b === "en") zhFirst++;
+    }
+    if (validPairs >= 3 && enFirst / validPairs >= 0.65) {
+      return { detected: true, keepOdd: true, keepCount: Math.ceil(pages.length / 2) };
+    }
+    if (validPairs >= 3 && zhFirst / validPairs >= 0.65) {
+      return { detected: true, keepOdd: false, keepCount: Math.floor(pages.length / 2) };
+    }
+    return { detected: false, keepOdd: true, keepCount: pages.length };
+  }
+
+  function isLikelyMeasurementOrRefLine(line) {
+    const s = String(line || "").trim();
+    if (!s) return true;
+    if (/^(?:(?:Figure|Fig\.?|Table|Equation|Eq\.?|Sample Problem|Interactive Example|Example|Problem|Checkpoint)\s+[0-9A-Za-z\.\-]*\d|(?:例|習題|性質|定義|定理)\s*[0-9])/i.test(s)) {
+      return true;
+    }
+    if (/^[0-9]{1,2}\.0[0-9]\s+[A-Za-z]/.test(s)) return true;
+    if (/^\d+(?:\.\d+)?\s*(?:mL|L|g|kg|mg|ug|µg|mol|mmol|M|mM|atm|torr|Pa|kPa|MPa|mmHg|mm\s*Hg|eV|keV|MeV|J|kJ|cal|kcal|N|kN|m|cm|mm|nm|pm|km|Å|s|ms|min|hr|h|K|°C|°F|V|mV|A|mA|Hz|kHz|MHz|W|kW|%|ppm|ppb|psi|bar|a[0-9₀]|D|C\s*m|g\/cm|kg\/m|m\/s|kJ\/mol|J\/mol|deg|rad)(?:\b|[\s\/\^\d\-]|$)/i.test(s)) {
+      return true;
+    }
+    if (/^\d+(?:\.\d+)?\s*[=<>±×÷+\-]/i.test(s)) return true;
+    return false;
+  }
+
+  const MAJOR_TIER1_PATTERNS = [
+    /^第[一二三四五六七八九十百零壹貳參肆伍陸柒捌玖拾0-9]+[章節回講單元課篇部](?:[\s:：．.\-—]+.{0,60})?$/,
+    /^(?:Chapter|Section|Lecture|Unit|Part|Topic|Module)\s*[0-9IVXivx]+(?:[\s:：.\-—]+.{0,70})?$/i,
+    /^§\s*.{1,80}$/,
+    /^[0-9]{1,2}\.[0-9]{1,2}(?:\.[0-9]{1,2})?\s+[^\d\s].{2,75}$/,
+    /^[0-9]{1,2}-[0-9]{1,2}\s+[A-Z][A-Za-z0-9\s,'’\-:()]{2,75}$/,
+    /^實驗\s*[一二三四五六七八九十0-9]+[\s:：．.\-—]*.{0,50}$/,
+    /^(?:Problems|Exercises|Additional Exercises|ChemWork Problems|Challenge Problems|Discussion Questions|Review\s*&\s*Summary|Summary of Key Questions|Quick Quiz|Key Terms|本節習題|章末習題|綜合習題)\s*$/i,
+    /^(目錄|Table of Contents|Contents)[\s:：．.\-—]*.{0,40}$/i,
+  ];
+
+  const MAJOR_TIER2_PATTERNS = [
+    /^[壹貳參肆伍陸柒捌玖拾][、.．]\s*[^\d\s].{1,55}$/,
+    /^[一二三四五六七八九十]+[、.．]\s*[^\d\s].{1,55}$/,
+    /^【[^】]{2,40}】$/,
+  ];
+
+  const SUB_SECTION_PATTERNS = [
+    /^(?:[（(][一二三四五六七八九十0-9]+[）)]|[A-F]\.)\s*[^\s].{1,36}$/,
+    /^(?:[（(]?[一二三四五六七八九十0-9]+[）)]?[、.．\s]+)(實驗目的|實驗原理|原理|反應原理|儀器(?:與|及)?藥品|材料與方法|實驗步驟|操作步驟|步驟|結果與討論|結果與分析|問題與討論|注意事項|學習目標|重點整理|小結|總結)(?:[\s:：．.\-—]+.{0,20})?$/,
+  ];
+
+  function detectHeadingOnLines(lines) {
+    if (!Array.isArray(lines)) return null;
+    const cleaned = lines.map(function (l) {
+      return String(l || "").replace(/\s+/g, " ").trim();
+    });
+    const isSubLine = function (line) {
+      if (line.length < 2 || line.length > 44 || /[。！？，,；;]$/.test(line)) return false;
+      return SUB_SECTION_PATTERNS.some(function (re) { return re.test(line); });
+    };
+    const mergedLines = cleaned.map(function (line, i) {
+      if (/^[0-9]{1,2}\.[0-9]{1,2}(?:\.[0-9]{1,2})?$/.test(line) && i + 1 < cleaned.length) {
+        const nextL = cleaned[i + 1];
+        if (nextL && nextL.length >= 3 && nextL.length <= 72 && /^[A-Za-z\u4e00-\u9fff]/.test(nextL) && !/[。；;]$/.test(nextL)) {
+          return line + " " + nextL;
+        }
+      }
+      return line;
+    });
+    for (let i = 0; i < mergedLines.length; i++) {
+      const line = mergedLines[i];
+      if (!line || line.length < 2 || line.length > 88 || isLikelyMeasurementOrRefLine(line)) continue;
+      for (let p = 0; p < MAJOR_TIER1_PATTERNS.length; p++) {
+        if (MAJOR_TIER1_PATTERNS[p].test(line)) return { type: "major", title: line.slice(0, 64) };
+      }
+    }
+    for (let i = 0; i < cleaned.length; i++) {
+      const line = cleaned[i];
+      if (!line || line.length < 2 || line.length > 64 || isLikelyMeasurementOrRefLine(line) || isSubLine(line)) continue;
+      for (let p = 0; p < MAJOR_TIER2_PATTERNS.length; p++) {
+        if (MAJOR_TIER2_PATTERNS[p].test(line)) return { type: "major", title: line.slice(0, 64) };
+      }
+    }
+    for (let i = 0; i < cleaned.length; i++) {
+      const line = cleaned[i];
+      if (!line || isLikelyMeasurementOrRefLine(line)) continue;
+      if (isSubLine(line)) return { type: "sub", title: line.slice(0, 44) };
+    }
+    return null;
+  }
+
+  function splitPageByEmptyLines(pg, targetChars, maxChars) {
+    if (!pg || !pg.text || pg.text.length <= maxChars) return [pg];
+    const lines = pg.lines || pg.text.split(/\r?\n/);
+    const chunks = [];
+    let curLines = [], curLen = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      curLines.push(ln);
+      curLen += ln.length + 1;
+      const trimmed = ln.trim();
+      const isEmpty = trimmed === "";
+      const isSentenceEnd = /[。！？\.?!]$/.test(trimmed);
+      if ((isEmpty || isSentenceEnd) && curLen >= targetChars) {
+        chunks.push(curLines.join("\n").trim());
+        curLines = [];
+        curLen = 0;
+      } else if (curLen >= maxChars && curLines.length > 1) {
+        chunks.push(curLines.join("\n").trim());
+        curLines = [];
+        curLen = 0;
+      }
+    }
+    if (curLines.length > 0) {
+      const remaining = curLines.join("\n").trim();
+      if (remaining) {
+        if (chunks.length > 0 && remaining.length < 280 && chunks[chunks.length - 1].length + remaining.length <= maxChars * 1.25) {
+          chunks[chunks.length - 1] += "\n\n" + remaining;
+        } else {
+          chunks.push(remaining);
+        }
+      }
+    }
+    if (chunks.length <= 1) return [pg];
+    return chunks.map(function (cText) {
+      return {
+        pageNum: pg.pageNum,
+        text: cText,
+        lines: cText.split(/\r?\n/),
+        hasVisual: !!pg.hasVisual,
+        isScanned: !!pg.isScanned,
+      };
+    });
+  }
+
+  function detectChaptersFromPages(pages, outlineItems, granularity) {
+    if (!Array.isArray(pages) || !pages.length) return [];
+    const cleanedPages = cleanRepeatedPageArtifacts(pages);
+    const gran = parseInt(granularity || 2, 10);
+    const targetMap = { 1: 600, 2: 1400, 3: 2400, 4: 3800, 5: Infinity };
+    const minSubMap = { 1: 0, 2: 450, 3: 900, 4: 1600, 5: Infinity };
+    const targetChars = targetMap[gran] !== undefined ? targetMap[gran] : 1400;
+    const minSubChars = minSubMap[gran] !== undefined ? minSubMap[gran] : 450;
+    const maxChars = gran < 5 ? Math.round(targetChars * 1.45) : Infinity;
+
+    const pageNumToIdx = {};
+    cleanedPages.forEach(function (pg, idx) {
+      if (pageNumToIdx[pg.pageNum] === undefined) pageNumToIdx[pg.pageNum] = idx;
+    });
+
+    const rawMajorStarts = {};
+    if (Array.isArray(outlineItems) && outlineItems.length > 0) {
+      outlineItems.forEach(function (item) {
+        const pn = parseInt(item.pageNum, 10);
+        let mappedIdx = pageNumToIdx[pn];
+        if (mappedIdx === undefined && !isNaN(pn)) {
+          mappedIdx = cleanedPages.findIndex(function (pg) { return pg.pageNum >= pn; });
+        }
+        if (mappedIdx !== undefined && mappedIdx >= 0 && mappedIdx < cleanedPages.length && !rawMajorStarts[mappedIdx]) {
+          rawMajorStarts[mappedIdx] = { title: String(item.title || "").trim().slice(0, 60), type: "major" };
+        }
+      });
+    }
+
+    let _lastMajorNorm = "";
+    cleanedPages.forEach(function (pg, idx) {
+      const lines = pg.lines || pg.text.split(/\r?\n/);
+      const heading = detectHeadingOnLines(lines);
+      if (heading && heading.type === "major" && !rawMajorStarts[idx]) {
+        const hNorm = String(heading.title || "").replace(/[\s\.．:：\-—]/g, "").toLowerCase();
+        if (hNorm && hNorm === _lastMajorNorm) return;
+        _lastMajorNorm = hNorm;
+        rawMajorStarts[idx] = { title: heading.title, type: "major" };
+      }
+    });
+
+    if (!rawMajorStarts[0]) {
+      const firstLine = ((cleanedPages[0] && cleanedPages[0].lines && cleanedPages[0].lines[0]) || "").trim().slice(0, 32);
+      rawMajorStarts[0] = { title: firstLine ? "Ch.1 " + firstLine : "Ch.1 導論與核心概念", type: "major" };
+    }
+
+    const sortedIdxs = Object.keys(rawMajorStarts).map(Number).sort(function (a, b) { return a - b; });
+    const majorSegments = [];
+    for (let i = 0; i < sortedIdxs.length; i++) {
+      const startI = sortedIdxs[i];
+      const endI = i + 1 < sortedIdxs.length ? sortedIdxs[i + 1] - 1 : cleanedPages.length - 1;
+      if (startI <= endI) {
+        majorSegments.push({ title: rawMajorStarts[startI].title, startIdx: startI, endIdx: endI, type: rawMajorStarts[startI].type });
+      }
+    }
+    if (!majorSegments.length) {
+      majorSegments.push({ title: "導論與教材內容", startIdx: 0, endIdx: cleanedPages.length - 1, type: "major" });
+    }
+
+    const refinedChapters = [];
+    majorSegments.forEach(function (seg) {
+      const slice = cleanedPages.slice(seg.startIdx, seg.endIdx + 1);
+      if (!slice.length) return;
+      let expandedPages = [];
+      slice.forEach(function (pg) {
+        if (gran < 5 && pg.text.length > maxChars) {
+          expandedPages = expandedPages.concat(splitPageByEmptyLines(pg, targetChars, maxChars));
+        } else {
+          expandedPages.push(pg);
+        }
+      });
+
+      const subSlices = [];
+      let curPages = [], curChars = 0, curTitle = seg.title;
+      expandedPages.forEach(function (pg) {
+        const lines = pg.lines || pg.text.split(/\r?\n/);
+        const heading = gran < 5 ? detectHeadingOnLines(lines) : null;
+        const isSub = heading !== null && heading.type === "sub";
+        const effLen = pg.isScanned ? Math.max(pg.text.length, 450) : pg.text.length;
+        const shouldSplitBySub = isSub && curChars >= minSubChars && curPages.length > 0;
+        const shouldSplitBySizeBefore = gran < 5 && curPages.length > 0 && curChars >= minSubChars && curChars + effLen > maxChars;
+
+        if (shouldSplitBySub) {
+          subSlices.push({ title: curTitle, pages: curPages });
+          curPages = []; curChars = 0;
+          curTitle = seg.title + " - " + heading.title;
+        } else if (shouldSplitBySizeBefore) {
+          subSlices.push({ title: curTitle, pages: curPages });
+          curPages = []; curChars = 0;
+        } else if (isSub && curPages.length === 0) {
+          curTitle = seg.title + " - " + heading.title;
+        }
+        curPages.push(pg);
+        curChars += effLen;
+        if (gran < 5 && curChars >= maxChars) {
+          subSlices.push({ title: curTitle, pages: curPages });
+          curPages = []; curChars = 0;
+        }
+      });
+      if (curPages.length > 0) subSlices.push({ title: curTitle, pages: curPages });
+
+      const titleCounts = {};
+      subSlices.forEach(function (sub) { titleCounts[sub.title] = (titleCounts[sub.title] || 0) + 1; });
+      const titleOccur = {};
+      subSlices.forEach(function (sub) {
+        let title = sub.title;
+        if (titleCounts[sub.title] > 1) {
+          const idx = (titleOccur[sub.title] || 0) + 1;
+          titleOccur[sub.title] = idx;
+          title = sub.title + " (" + idx + ")";
+        }
+        const startP = sub.pages[0].pageNum;
+        const endP = sub.pages[sub.pages.length - 1].pageNum;
+        const sliceText = sub.pages.map(function (p) { return "=== [PAGE " + p.pageNum + "] ===\n" + p.text; }).join("\n\n").trim();
+        const visualPages = sub.pages.filter(function (pg) { return pg.hasVisual && !pg.isScanned; }).map(function (pg) { return pg.pageNum; }).filter(function (v, i, a) { return a.indexOf(v) === i; });
+        const scannedPages = sub.pages.filter(function (pg) { return pg.isScanned; }).map(function (pg) { return pg.pageNum; }).filter(function (v, i, a) { return a.indexOf(v) === i; });
+        const hasVisualOrScanned = visualPages.length > 0 || scannedPages.length > 0;
+        if (!isTocChapter(title, sliceText, hasVisualOrScanned)) {
+          refinedChapters.push({ title: title, startPage: startP, endPage: endP, rawText: sliceText, charCount: sliceText.length, visualPages: visualPages, scannedPages: scannedPages });
+        }
+      });
+    });
+    return refinedChapters;
+  }
+
+  function splitPagesIntoExactChapters(pages, targetCount) {
+    if (!Array.isArray(pages) || !pages.length) return [];
+    const cleaned = cleanRepeatedPageArtifacts(pages);
+    const totalPages = cleaned.length;
+    const count = Math.max(1, Math.min(totalPages, parseInt(targetCount, 10) || 1));
+    const totalChars = cleaned.reduce(function (acc, pg) {
+      return acc + Math.max(1, (pg && pg.text ? pg.text.length : 0));
+    }, 0);
+    const targetPerCh = totalChars / count;
+    const result = [];
+    let cursor = 0;
+    for (let c = 0; c < count; c++) {
+      let endIdx = cursor;
+      const maxEnd = totalPages - (count - c);
+      if (c === count - 1) {
+        endIdx = totalPages - 1;
+      } else {
+        let accChars = Math.max(1, (cleaned[cursor] && cleaned[cursor].text ? cleaned[cursor].text.length : 0));
+        while (endIdx < maxEnd && accChars < targetPerCh) {
+          const nextChars = Math.max(1, (cleaned[endIdx + 1] && cleaned[endIdx + 1].text ? cleaned[endIdx + 1].text.length : 0));
+          if (Math.abs(accChars + nextChars - targetPerCh) <= Math.abs(accChars - targetPerCh)) {
+            endIdx++;
+            accChars += nextChars;
+          } else {
+            break;
+          }
+        }
+      }
+      const slice = cleaned.slice(cursor, endIdx + 1);
+      const startP = slice[0].pageNum || cursor + 1;
+      const endP = slice[slice.length - 1].pageNum || endIdx + 1;
+      const sliceText = slice
+        .map(function (p) {
+          return "=== [PAGE " + (p.pageNum || 1) + "] ===\n" + (p.text || "");
+        })
+        .join("\n\n")
+        .trim();
+      const visualPages = slice
+        .filter(function (pg) { return pg.hasVisual && !pg.isScanned; })
+        .map(function (pg) { return pg.pageNum; })
+        .filter(function (v, i, a) { return a.indexOf(v) === i; });
+      const scannedPages = slice
+        .filter(function (pg) { return pg.isScanned; })
+        .map(function (pg) { return pg.pageNum; })
+        .filter(function (v, i, a) { return a.indexOf(v) === i; });
+      let title = "第 " + (c + 1) + " 章（P." + startP + (endP > startP ? "-" + endP : "") + "）";
+      if (slice[0] && Array.isArray(slice[0].lines)) {
+        const firstLine = slice[0].lines.find(function (ln) {
+          const s = ln ? String(ln).trim() : "";
+          return s.length >= 2 && s.length <= 42 && !/^\d+$/.test(s);
+        });
+        if (firstLine) title = String(firstLine).trim().replace(/^#+\s*/, "");
+      }
+      result.push({
+        title: title,
+        startPage: startP,
+        endPage: endP,
+        rawText: sliceText,
+        charCount: sliceText.length,
+        visualPages: visualPages,
+        scannedPages: scannedPages,
+      });
+      cursor = endIdx + 1;
+    }
+    return result;
+  }
+
+  function buildPerPageDigestForAiSplit(pageEntries) {
+    const totalPages = pageEntries.length;
+    const perPageBudget = Math.max(100, Math.min(380, Math.floor(22000 / Math.max(1, totalPages))));
+    return pageEntries.map(function (pg) {
+      const raw = String(pg.text || "").trim();
+      const lines = raw.split(/\r?\n/).map(function (ln) { return ln.trim(); }).filter(Boolean);
+      const heading = (lines.find(function (ln) { return ln.length >= 2 && ln.length <= 48 && !/^\d+$/.test(ln); }) || "").slice(0, 48);
+      const snippet = raw.replace(/\s+/g, " ").trim().slice(0, perPageBudget);
+      return "[PAGE " + pg.pageNum + "] (" + raw.length + "字" + (pg.isScanned ? ",掃描頁" : "") + ")" +
+        (heading ? " 標題候選:「" + heading + "」" : "") +
+        " | 摘要: " + (snippet || "(純圖／掃描頁)");
+    }).join("\n");
+  }
+
+  function validateAndBuildAiSplitChapters(aiChapters, pageEntries, cleanTitleFn) {
+    if (!Array.isArray(aiChapters) || aiChapters.length === 0) {
+      throw new Error("AI 回傳空章節陣列");
+    }
+    const firstP = pageEntries[0].pageNum;
+    const lastP = pageEntries[pageEntries.length - 1].pageNum;
+    let prevEp = -Infinity;
+    let prevEndIdx = -1;
+    let totalGapPages = 0;
+    const ranges = [];
+
+    for (let k = 0; k < aiChapters.length; k++) {
+      const item = aiChapters[k] || {};
+      const sp = parseInt(item.startPage, 10);
+      const ep = parseInt(item.endPage, 10);
+      if (isNaN(sp) || isNaN(ep) || sp > ep) {
+        throw new Error("AI 回傳無效頁碼區間");
+      }
+      if (k > 0 && sp <= prevEp) {
+        throw new Error("AI 回傳頁碼重疊或反轉");
+      }
+      if (sp > lastP || ep < firstP) {
+        throw new Error("AI 回傳頁碼超出全書範圍");
+      }
+
+      let sIdx = pageEntries.findIndex(function (pg) { return pg.pageNum >= sp; });
+      if (sIdx === -1) throw new Error("AI 起始頁無法對應原文");
+      if (k === 0) {
+        totalGapPages += sIdx;
+        if (sIdx > 1) throw new Error("AI 遺漏開頭頁面");
+        sIdx = 0;
+      } else {
+        const gap = sIdx - prevEndIdx - 1;
+        if (gap > 1) throw new Error("AI 遺漏中間頁面");
+        totalGapPages += Math.max(0, gap);
+        sIdx = prevEndIdx + 1;
+      }
+
+      let eIdx = -1;
+      for (let i = pageEntries.length - 1; i >= sIdx; i--) {
+        if (pageEntries[i].pageNum <= ep) {
+          eIdx = i;
+          break;
+        }
+      }
+      if (eIdx === -1 || eIdx < sIdx) {
+        throw new Error("AI 結束頁無法對應原文");
+      }
+      if (k === aiChapters.length - 1) {
+        const tailGap = pageEntries.length - 1 - eIdx;
+        if (tailGap > 1) throw new Error("AI 遺漏結尾頁面");
+        totalGapPages += tailGap;
+        eIdx = pageEntries.length - 1;
+      }
+      if (totalGapPages > 2) {
+        throw new Error("AI 遺漏頁數過多");
+      }
+      prevEp = ep;
+      prevEndIdx = eIdx;
+      ranges.push({ sIdx: sIdx, eIdx: eIdx, rawTitle: String(item.title || "").trim() });
+    }
+
+    const titleCleaner = typeof cleanTitleFn === "function"
+      ? cleanTitleFn
+      : function (rt, raw, k) {
+          return XS.prompts && typeof XS.prompts.cleanAiChapterTitle === "function"
+            ? XS.prompts.cleanAiChapterTitle(rt, raw, k, deriveFallbackTitle)
+            : (rt || ("第 " + (k + 1) + " 章"));
+        };
+
+    return ranges.map(function (r, k) {
+      const slice = pageEntries.slice(r.sIdx, r.eIdx + 1);
+      const rawText = slice.map(function (pg) {
+        return "=== [PAGE " + pg.pageNum + "] ===\n" + pg.text;
+      }).join("\n\n").trim();
+      return {
+        title: titleCleaner(r.rawTitle, rawText, k),
+        startPage: slice[0].pageNum,
+        endPage: slice[slice.length - 1].pageNum,
+        rawText: rawText,
+        visualPages: slice.filter(function (pg) { return pg.hasVisual && !pg.isScanned; }).map(function (pg) { return pg.pageNum; }),
+        scannedPages: slice.filter(function (pg) { return pg.isScanned; }).map(function (pg) { return pg.pageNum; }),
+      };
+    });
+  }
+
+  function parseLosslessPagesFromChapters(selectedItems) {
+    const pageMap = {};
+    const orderedKeys = [];
+    const ensureEntry = function (pgNum) {
+      if (!pageMap[pgNum]) {
+        pageMap[pgNum] = { pageNum: pgNum, texts: [], isScanned: false, hasVisual: false };
+        orderedKeys.push(pgNum);
+      }
+      return pageMap[pgNum];
+    };
+    selectedItems.forEach(function (item) {
+      const chMeta = item.chMeta || {};
+      const cache = item.cache || {};
+      const raw = String(cache.rawText || "");
+      const scannedSet = new Set(Array.isArray(chMeta.scannedPages) ? chMeta.scannedPages.map(Number) : []);
+      const visualSet = new Set(Array.isArray(chMeta.visualPages) ? chMeta.visualPages.map(Number) : []);
+      const markerRe = /^===\s*\[PAGE\s+(\d+)\]\s*===\s*$/gm;
+      const matches = [];
+      let m;
+      while ((m = markerRe.exec(raw)) !== null) {
+        matches.push({ pageNum: parseInt(m[1], 10), start: m.index, end: markerRe.lastIndex });
+      }
+      if (matches.length > 0) {
+        for (let i = 0; i < matches.length; i++) {
+          const cur = matches[i];
+          const nextStart = i + 1 < matches.length ? matches[i + 1].start : raw.length;
+          const body = raw.slice(cur.end, nextStart).trim();
+          const entry = ensureEntry(cur.pageNum);
+          if (body && entry.texts.indexOf(body) === -1) entry.texts.push(body);
+          if (scannedSet.has(cur.pageNum)) entry.isScanned = true;
+          if (visualSet.has(cur.pageNum)) entry.hasVisual = true;
+        }
+      } else if (raw.trim()) {
+        const sp = parseInt(chMeta.startPage, 10) || 1;
+        const entry = ensureEntry(sp);
+        if (entry.texts.indexOf(raw.trim()) === -1) entry.texts.push(raw.trim());
+      }
+      if (cache.pageImages) {
+        Object.keys(cache.pageImages).forEach(function (pgStr) {
+          const pn = parseInt(pgStr, 10);
+          if (!isNaN(pn)) {
+            const entry = ensureEntry(pn);
+            entry.hasVisual = true;
+            if (scannedSet.has(pn)) entry.isScanned = true;
+          }
+        });
+      }
+    });
+    orderedKeys.sort(function (a, b) { return a - b; });
+    return orderedKeys.map(function (pn) {
+      const e = pageMap[pn];
+      const text = e.texts.join("\n\n").trim();
+      const isScanned = e.isScanned || (text.replace(/\s+/g, "").length < 60 && e.hasVisual);
+      return { pageNum: pn, text: text, isScanned: isScanned, hasVisual: e.hasVisual };
+    });
+  }
+
+  function partitionPagesBalanced(pageEntries, targetY) {
+    const n = pageEntries.length;
+    if (n === 0 || targetY <= 0) return [];
+    const k = Math.min(targetY, n);
+    const weights = pageEntries.map(function (pg) { return Math.max(200, pg.text.length || 450); });
+    const totalW = weights.reduce(function (a, b) { return a + b; }, 0);
+    const groups = [];
+    let curStart = 0, cumBefore = 0;
+    for (let g = 0; g < k; g++) {
+      if (g === k - 1) { groups.push(pageEntries.slice(curStart)); break; }
+      const targetCum = (totalW * (g + 1)) / k;
+      const maxEnd = n - (k - g);
+      let bestEnd = curStart, acc = cumBefore;
+      for (let i = curStart; i <= maxEnd; i++) {
+        acc += weights[i];
+        bestEnd = i;
+        if (acc >= targetCum) break;
+      }
+      groups.push(pageEntries.slice(curStart, bestEnd + 1));
+      cumBefore = acc;
+      curStart = bestEnd + 1;
+    }
+    return groups;
+  }
+
+  function splitPagesIntoSubChunks(pageEntries, targetY) {
+    const segments = [];
+    pageEntries.forEach(function (pg) {
+      const lines = pg.text.split(/\r?\n/);
+      let buf = [];
+      lines.forEach(function (ln) {
+        buf.push(ln);
+        const t = ln.trim();
+        if (t === "" || /[。！？\.?!]$/.test(t)) {
+          const joined = buf.join("\n").trim();
+          if (joined) segments.push({ pageNum: pg.pageNum, text: joined });
+          buf = [];
+        }
+      });
+      if (buf.length) {
+        const joined = buf.join("\n").trim();
+        if (joined) segments.push({ pageNum: pg.pageNum, text: joined });
+      }
+      if (!pg.text.trim()) segments.push({ pageNum: pg.pageNum, text: "" });
+    });
+    if (segments.length < targetY) {
+      const fullText = pageEntries.map(function (pg) { return pg.text; }).join("\n\n").trim();
+      const firstP = pageEntries[0] ? pageEntries[0].pageNum : 1;
+      const lastP = pageEntries[pageEntries.length - 1] ? pageEntries[pageEntries.length - 1].pageNum : firstP;
+      const chunks = [];
+      const step = Math.max(1, Math.ceil(fullText.length / targetY));
+      for (let i = 0; i < targetY; i++) {
+        const part = fullText.slice(i * step, i === targetY - 1 ? fullText.length : (i + 1) * step).trim();
+        chunks.push({ startPage: firstP, endPage: lastP, rawText: "=== [PAGE " + firstP + "] ===\n" + part });
+      }
+      return chunks;
+    }
+    const weights = segments.map(function (s) { return Math.max(30, s.text.length); });
+    const totalW = weights.reduce(function (a, b) { return a + b; }, 0);
+    const out = [];
+    let cur = 0, cum = 0;
+    for (let g = 0; g < targetY; g++) {
+      const endLimit = segments.length - (targetY - g);
+      let endIdx = g === targetY - 1 ? segments.length - 1 : cur;
+      if (g < targetY - 1) {
+        const goal = (totalW * (g + 1)) / targetY;
+        let acc = cum;
+        for (let i = cur; i <= endLimit; i++) {
+          acc += weights[i];
+          endIdx = i;
+          if (acc >= goal) break;
+        }
+        cum = acc;
+      }
+      const slice = segments.slice(cur, endIdx + 1);
+      const startP = slice[0].pageNum;
+      const endP = slice[slice.length - 1].pageNum;
+      const byPage = [];
+      slice.forEach(function (s) {
+        if (!byPage.length || byPage[byPage.length - 1].pageNum !== s.pageNum) {
+          byPage.push({ pageNum: s.pageNum, parts: [s.text] });
+        } else {
+          byPage[byPage.length - 1].parts.push(s.text);
+        }
+      });
+      const rawText = byPage.map(function (bp) {
+        return "=== [PAGE " + bp.pageNum + "] ===\n" + bp.parts.join("\n").trim();
+      }).join("\n\n").trim();
+      out.push({ startPage: startP, endPage: Math.max(startP, endP), rawText: rawText });
+      cur = endIdx + 1;
+    }
+    return out;
+  }
+
+  function deriveFallbackTitle(rawText, fallbackIdx) {
+    const lines = String(rawText || "")
+      .replace(/^===\s*\[PAGE\s*\d+\]\s*===\s*$/gm, "")
+      .split(/\r?\n/)
+      .map(function (l) { return l.trim(); })
+      .filter(function (l) { return l.length >= 4; });
+    if (lines.length > 0) {
+      const h = detectHeadingOnLines(lines.slice(0, 12));
+      if (h && h.title) return h.title.slice(0, 48);
+      return lines[0].slice(0, 36);
+    }
+    return "重切分章節 " + (fallbackIdx + 1);
+  }
+
+  XS.pdfSplit = {
+    stripTocLines: stripTocLines,
+    isTocChapter: isTocChapter,
+    cleanRepeatedPageArtifacts: cleanRepeatedPageArtifacts,
+    detectAlternatingBilingualPages: detectAlternatingBilingualPages,
+    isLikelyMeasurementOrRefLine: isLikelyMeasurementOrRefLine,
+    detectHeadingOnLines: detectHeadingOnLines,
+    splitPageByEmptyLines: splitPageByEmptyLines,
+    detectChaptersFromPages: detectChaptersFromPages,
+    splitPagesIntoExactChapters: splitPagesIntoExactChapters,
+    buildPerPageDigestForAiSplit: buildPerPageDigestForAiSplit,
+    validateAndBuildAiSplitChapters: validateAndBuildAiSplitChapters,
+    parseLosslessPagesFromChapters: parseLosslessPagesFromChapters,
+    partitionPagesBalanced: partitionPagesBalanced,
+    splitPagesIntoSubChunks: splitPagesIntoSubChunks,
+    deriveFallbackTitle: deriveFallbackTitle,
+  };
+})(globalThis);

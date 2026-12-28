@@ -1,52 +1,14 @@
 (function () {
   "use strict";
+  const XS_PROMPTS = (globalThis.XStudy && globalThis.XStudy.prompts) || {};
+  const XS_PDF_SPLIT = (globalThis.XStudy && globalThis.XStudy.pdfSplit) || {};
+  const XS_POST_RENDER = (globalThis.XStudy && globalThis.XStudy.postRender) || {};
+  const XS_QUEUE_UI = (globalThis.XStudy && globalThis.XStudy.queueUi) || {};
   function stripTocLines(text) {
-    return String(text || "")
-      .split(/\r?\n/)
-      .filter(function (line) {
-        var s = line.trim();
-        if (!s) return true;
-        if (/[\.·…•\-_]{4,}\s*\d+\s*$/.test(s)) return false;
-        if (
-          /^[§\d\.\-\s]*目錄\s*$/i.test(s) ||
-          /^table\s+of\s+contents$/i.test(s)
-        )
-          return false;
-        return true;
-      })
-      .join("\n")
-      .replace(/\n{3,}/g, "\n\n")
-      .trim();
+    return XS_PDF_SPLIT.stripTocLines(text);
   }
   function isTocChapter(title, rawText, hasVisualOrScanned) {
-    var t = String(title || "")
-      .replace(/[\s§\d\.\-_:：]/g, "")
-      .toLowerCase();
-    if (
-      t === "目錄" ||
-      t === "目次" ||
-      t === "contents" ||
-      t === "tableofcontents"
-    )
-      return true;
-    var lines = String(rawText || "")
-      .replace(/^===\s*\[PAGE\s*\d+\]\s*===\s*$/gm, "")
-      .split(/\r?\n/)
-      .map(function (l) { return l.trim(); })
-      .filter(Boolean);
-    if (!lines.length) return false;
-    var tocLike = lines.filter(function (l) {
-      return (
-        /[\.·…•\-_]{3,}\s*\d+\s*$/.test(l) ||
-        (/^§[^\n]{1,42}\s+\d{1,3}\s*$/.test(l) && !/[。！？，；,]$/.test(l))
-      );
-    }).length;
-    if (tocLike >= 2 && tocLike / lines.length >= 0.45) return true;
-    var cleaned = stripTocLines(rawText)
-      .replace(/^===\s*\[PAGE\s*\d+\]\s*===\s*$/gm, "")
-      .trim();
-    if (!hasVisualOrScanned && lines.length >= 3 && cleaned.length < 35) return true;
-    return false;
+    return XS_PDF_SPLIT.isTocChapter(title, rawText, hasVisualOrScanned);
   }
 
   // =========================================================================
@@ -351,279 +313,15 @@
   // =========================================================================
   // 2. 工具函式、嚴格頭像清洗器、內容指紋雜湊
   // =========================================================================
-  const FALLBACK_EMOJIS = ["🎓", "🦷", "🧬", "🦊", "🦉", "⚡", "📘"];
-
-  function sanitizeAvatar(raw, seed) {
-    const s = String(raw || "").trim();
-    if (
-      !s ||
-      /https?:\/\/|www\.|dicebear|\/svg|\.png|\.jpg|data:/i.test(s) ||
-      Array.from(s).length > 2
-    ) {
-      let hash = 0;
-      const src = String(seed || "x");
-      for (let i = 0; i < src.length; i++)
-        hash = (hash * 31 + src.charCodeAt(i)) | 0;
-      return FALLBACK_EMOJIS[Math.abs(hash) % FALLBACK_EMOJIS.length];
-    }
-    return s;
-  }
-
-  function stablePostFallbackId(p, idx) {
-    const seed = String(p.chapter || p.chapterLabel || "") + "::" + String(p.sourcePage || "") + "::" + String(p.text || p.content || "").slice(0, 80) + "::" + idx;
-    let hash = 0;
-    for (let i = 0; i < seed.length; i++) {
-      hash = (hash * 31 + seed.charCodeAt(i)) | 0;
-    }
-    return "post_s_" + Math.abs(hash).toString(36) + "_" + idx;
-  }
-
-  function sanitizePosts(posts) {
-    return (Array.isArray(posts) ? posts : []).map(function (p, idx) {
-      const author = p.author || p.authorName || "推學助教";
-      const text = p.text || p.content || "";
-      const quoteRaw = p.quote || p.quoteReply || null;
-      return Object.assign({}, p, {
-        id: p.id || stablePostFallbackId(p, idx),
-        author: author,
-        text: text,
-        avatar: sanitizeAvatar(p.avatar, author + idx),
-        chapter: p.chapter || p.chapterLabel || "考點",
-        sourcePage: (function () {
-          var sp = p.sourcePage ? parseInt(p.sourcePage, 10) : null;
-          if (!sp && Array.isArray(p.sourcePages) && p.sourcePages.length) {
-            sp = parseInt(p.sourcePages[0], 10) || null;
-          }
-          return sp;
-        })(),
-        sourcePages: (function () {
-          var arr = Array.isArray(p.sourcePages)
-            ? p.sourcePages.map(function (n) { return parseInt(n, 10); }).filter(function (n, i, a) { return !isNaN(n) && n > 0 && a.indexOf(n) === i; }).slice(0, 4)
-            : [];
-          var sp = p.sourcePage ? parseInt(p.sourcePage, 10) : null;
-          if (!arr.length && sp && !isNaN(sp) && sp > 0) arr = [sp];
-          return arr;
-        })(),
-        needsImage: !!p.needsImage,
-        imageCaption: p.imageCaption || "",
-        quote: quoteRaw
-          ? {
-              avatar: sanitizeAvatar(
-                quoteRaw.avatar,
-                quoteRaw.author || quoteRaw.authorName || "q",
-              ),
-              author: quoteRaw.author || quoteRaw.authorName || "同學補充",
-              handle: quoteRaw.handle || "@classmate",
-              text: quoteRaw.text || quoteRaw.content || "",
-            }
-          : null,
-        threads: Array.isArray(p.threads)
-          ? p.threads.map(function (t, ti) {
-              return Object.assign({}, t, {
-                avatar: sanitizeAvatar(t.avatar, t.author || "t" + ti),
-              });
-            })
-          : [],
-        quizzes: (Array.isArray(p.quizzes) ? p.quizzes : []).map(function (q) {
-          return {
-            q: q.q || q.question || "",
-            opts: Array.isArray(q.opts)
-              ? q.opts
-              : Array.isArray(q.options)
-                ? q.options
-                : [],
-            ans:
-              typeof q.ans === "number"
-                ? q.ans
-                : typeof q.correctIndex === "number"
-                  ? q.correctIndex
-                  : 0,
-            exp: q.exp || q.explanation || "",
-          };
-        }),
-      });
-    });
-  }
-
-  function computeContentHash(text) {
-    const norm = String(text || "")
-      .replace(/\s+/g, " ")
-      .trim();
-    let h1 = 0x811c9dc5;
-    let h2 = 0x1b873593;
-    for (let i = 0; i < norm.length; i++) {
-      const ch = norm.charCodeAt(i);
-      h1 ^= ch;
-      h1 = Math.imul(h1, 0x01000193);
-      h2 ^= ch + i;
-      h2 = Math.imul(h2, 0x85ebca6b);
-    }
-    return (
-      (h1 >>> 0).toString(16).padStart(8, "0") +
-      (h2 >>> 0).toString(16).padStart(8, "0")
-    );
-  }
-
-  function escapeHtml(str) {
-    return String(str || "").replace(/[&<>"']/g, function (m) {
-      return {
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#39;",
-      }[m];
-    });
-  }
-
-  function fixMathExpr(expr) {
-    let e = String(expr || "").trim();
-    const textStore = [];
-    let textCounter = 0;
-    e = e.replace(/\\(?:text|mathrm)\s*\{[^}]*\}/g, function(match) {
-      const ph = "@@KTEXT_" + (textCounter++) + "@@";
-      textStore.push(match);
-      return ph;
-    });
-
-    e = e.replace(/\x0crac/g, () => "\\frac")
-         .replace(/\\rac(?=\s*[\{\da-zA-Z])/g, () => "\\frac")
-         .replace(/\x09(imes|heta|ext|au|o\b)/g, (_, w) => "\\t" + w)
-         .replace(/\x08(eta|ar|egin|inom)/g, (_, w) => "\\b" + w)
-         .replace(/\x0d(ight|ho)/g, (_, w) => "\\r" + w);
-    e = e.replace(/(?<!\\)\bfrac(\d)(\d)/g, (_, d1, d2) => "\\frac{" + d1 + "}{" + d2 + "}");
-    e = e.replace(/(?<!\\)\bfrac(?=[\s0123456789{])/g, () => "\\frac");
-    e = e.replace(/(?<!\\)\bsqrt(?=\s*[\{\[\(0-9a-zA-Z])/g, () => "\\sqrt");
-    e = e.replace(/(?<!\\)\b(lambda|mu|sigma|gamma|phi|psi|pi|tau|epsilon|nabla|partial|infty|pm|approx|neq|leq|geq|vec|hat|bar|omega|theta|alpha|beta|Delta|cdot|times)\b/g, (_, w) => "\\" + w);
-
-    textStore.forEach(function (item, idx) {
-      e = e.split("@@KTEXT_" + idx + "@@").join(item);
-    });
-    return e;
-  }
-
-  function renderHighlightText(text) {
-    const raw0 = String(text || "");
-    const fixedOtin = raw0.replace(
-      /(?:\\n|\r?\n|<br\s*\/?>)+\s*(eq|otin|abla|u|eg|i|mid|parallel|sim|simeq|subset|subseteq|supset|supseteq|approx|cong|exists)\b/gi,
-      (_, cmd) => " \\" + (cmd.toLowerCase() === "eq" ? "ne" + cmd : cmd)
-    );
-    const raw = fixedOtin
-      .replace(/<br\s*\/?>/gi, "\n")
-      .replace(/&lt;br\s*\/?&gt;/gi, "\n")
-      .replace(/\\\\n/g, "\n")
-      .replace(/\\n/g, "\n");
-    const mathStore = [];
-    let counter = 0;
-
-    let processed = raw.replace(/\$\$([\s\S]+?)\$\$/g, function (match, expr) {
-      const placeholder = "@@KMATH_" + (counter++) + "@@";
-      mathStore.push({ expr: fixMathExpr(expr), displayMode: true });
-      return placeholder;
-    });
-
-    processed = processed.replace(/\\\[([\s\S]+?)\\\]/g, function (match, expr) {
-      const placeholder = "@@KMATH_" + (counter++) + "@@";
-      mathStore.push({ expr: fixMathExpr(expr), displayMode: true });
-      return placeholder;
-    });
-
-    processed = processed.replace(/\\\(([^\)\r\n]+?)\\\)/g, function (match, expr) {
-      const placeholder = "@@KMATH_" + (counter++) + "@@";
-      mathStore.push({ expr: fixMathExpr(expr), displayMode: false });
-      return placeholder;
-    });
-
-    const inlineMathRegex = /(?<!\\)\$(?!\s|\$)([^\$\r\n]{0,179}[^\s\$\r\n])\$(?!\d)/g;
-    processed = processed.replace(inlineMathRegex, function (match, expr) {
-      const placeholder = "@@KMATH_" + (counter++) + "@@";
-      mathStore.push({ expr: fixMathExpr(expr), displayMode: false });
-      return placeholder;
-    });
-
-    processed = processed.replace(/(?<!\n)([：。！？])\s*([1-5]\.)/g, "$1\n$2");
-
-    const escaped = escapeHtml(processed);
-    let highlighted = escaped
-      .replace(/&lt;strong&gt;/gi, '<strong>')
-      .replace(/&lt;\/strong&gt;/gi, '</strong>')
-      .replace(/&lt;em&gt;/gi, '<em>')
-      .replace(/&lt;\/em&gt;/gi, '</em>')
-      .replace(/&lt;i&gt;/gi, '<i>')
-      .replace(/&lt;\/i&gt;/gi, '</i>')
-      .replace(/&lt;sub&gt;/gi, '<sub>')
-      .replace(/&lt;\/sub&gt;/gi, '</sub>')
-      .replace(/&lt;sup&gt;/gi, '<sup>')
-      .replace(/&lt;\/sup&gt;/gi, '</sup>')
-      .replace(/\*\*([\s\S]+?)\*\*/g, '<strong>$1</strong>')
-      .replace(/(?<!\*)\*([^\s*][^*]*?[^\s*]|[^\s*])\*(?!\*)/g, '<em>$1</em>')
-      .replace(/【([^】]+)】/g, '<strong>$1</strong>');
-
-    highlighted = highlighted.replace(/(<[^>]+>)|(@@KMATH_\d+@@)|(\b([A-Za-zωαβθτμλΔ])_([A-Za-z0-9]{1,3})\b)/g, function(match, tag, kmath, subMatch, l, sub) {
-      if (tag || kmath) return match;
-      return l + "<sub>" + sub + "</sub>";
-    });
-
-    mathStore.forEach(function (item, idx) {
-      const placeholder = "@@KMATH_" + idx + "@@";
-      let rendered = "";
-      if (typeof window.katex !== "undefined") {
-        try {
-          rendered = window.katex.renderToString(item.expr, {
-            displayMode: item.displayMode,
-            throwOnError: false,
-            strict: false,
-          });
-        } catch (e) {
-          rendered = escapeHtml((item.displayMode ? "$$" : "$") + item.expr + (item.displayMode ? "$$" : "$"));
-        }
-      } else {
-        rendered = escapeHtml((item.displayMode ? "$$" : "$") + item.expr + (item.displayMode ? "$$" : "$"));
-      }
-      highlighted = highlighted.split(placeholder).join(rendered);
-    });
-
-    highlighted = highlighted.replace(/\r?\n/g, '<br>');
-
-    return highlighted;
-  }
-
-  function splitImgGuide(text) {
-    if (!text) return { body: "", guide: "" };
-    const raw = String(text);
-    const parts = raw.split(/\r?\n\s*\r?\n/);
-    let bodyParts = [];
-    let guideParts = [];
-    let found = false;
-
-    parts.forEach(function (p) {
-      if (!found && p.trim().indexOf("🖼️") === 0) {
-        found = true;
-        guideParts.push(p);
-      } else if (found) {
-        guideParts.push(p);
-      } else {
-        bodyParts.push(p);
-      }
-    });
-
-    if (found && guideParts.length > 0) {
-      return {
-        body: bodyParts.join("\n\n").trim(),
-        guide: guideParts.join("\n\n").trim(),
-      };
-    }
-
-    const idx = raw.indexOf("🖼️");
-    if (idx !== -1) {
-      return {
-        body: raw.slice(0, idx).trim(),
-        guide: raw.slice(idx).trim(),
-      };
-    }
-
-    return { body: raw, guide: "" };
-  }
+  const FALLBACK_EMOJIS = XS_POST_RENDER.FALLBACK_EMOJIS;
+  function sanitizeAvatar(raw, seed) { return XS_POST_RENDER.sanitizeAvatar(raw, seed); }
+  function stablePostFallbackId(p, idx) { return XS_POST_RENDER.stablePostFallbackId(p, idx); }
+  function sanitizePosts(posts) { return XS_POST_RENDER.sanitizePosts(posts); }
+  function computeContentHash(text) { return XS_POST_RENDER.computeContentHash(text); }
+  function escapeHtml(str) { return XS_POST_RENDER.escapeHtml(str); }
+  function fixMathExpr(expr) { return XS_POST_RENDER.fixMathExpr(expr); }
+  function renderHighlightText(text) { return XS_POST_RENDER.renderHighlightText(text); }
+  function splitImgGuide(text) { return XS_POST_RENDER.splitImgGuide(text); }
 
   function copyText(text) {
     const ta = document.createElement("textarea");
@@ -2944,112 +2642,20 @@
   }
 
   function formatDurationShort(ms) {
-    const sec = Math.max(1, Math.ceil((Number(ms) || 0) / 1000));
-    if (sec < 60) return "約 " + sec + " 秒";
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return s > 0 ? ("約 " + m + " 分 " + s + " 秒") : ("約 " + m + " 分鐘");
+    return XS_QUEUE_UI.formatDurationShort(ms);
   }
 
   function estimateWaitForTarget(bookId, chIdx) {
-    const b = state.books.find(function (x) { return String(x.id) === String(bookId); });
-    const targetEstMs = b ? estimateChapterMs(b, chIdx) : 18000;
-    const modelId = getActiveModelId();
-    const st = (function () {
-      try {
-        const m = JSON.parse(localStorage.getItem("xstudy_eta_stats_v1") || "{}");
-        return m[modelId] || getModelDefaultStats(modelId);
-      } catch (e) { return getModelDefaultStats(modelId); }
-    })();
-    const samples = st.samples || 0;
-    const firstPostTargetMs = Math.ceil((st.firstPostMs || 6000) * 1.35);
-
-    let remainingMs = 0;
-    let fullRemainingMs = 0;
-    let elapsedMs = 0;
-    let isOverEstimate = false;
-    let aheadCount = 0;
-    let isGeneratingTarget = false;
-    let isQueuedTarget = false;
-
-    if (activeGenTask) {
-      const activeBook = state.books.find(function (x) { return String(x.id) === String(activeGenTask.bookId); });
-      const activeEst = activeBook ? estimateChapterMs(activeBook, activeGenTask.chapterIdx) : 18000;
-      const elapsed = activeGenStartedAt > 0 ? Math.max(0, Date.now() - activeGenStartedAt) : 0;
-      elapsedMs = elapsed;
-      const activeRemRaw = activeEst - elapsed;
-      const activeRem = Math.max(5000, activeRemRaw);
-
-      const isTargetActive = String(activeGenTask.bookId) === String(bookId) && Number(activeGenTask.chapterIdx) === Number(chIdx);
-      if (isTargetActive) {
-        isGeneratingTarget = true;
-        isOverEstimate = activeRemRaw <= 0;
-        fullRemainingMs = Math.max(0, activeRemRaw);
-        remainingMs = activeGenFirstPostEmitted ? Math.max(0, activeRemRaw) : Math.max(2000, firstPostTargetMs - elapsed);
-        aheadCount = 0;
-      } else {
-        remainingMs += activeRem;
-        fullRemainingMs += activeRem;
-        const qIdx = genQueue.findIndex(function (item) { return String(item.bookId) === String(bookId) && Number(item.chapterIdx) === Number(chIdx); });
-        if (qIdx >= 0) {
-          isQueuedTarget = true;
-          aheadCount = qIdx + 1;
-          for (let i = 0; i < qIdx; i++) {
-            const qb = state.books.find(function (x) { return String(x.id) === String(genQueue[i].bookId); });
-            const qEst = qb ? estimateChapterMs(qb, genQueue[i].chapterIdx) : 18000;
-            remainingMs += qEst;
-            fullRemainingMs += qEst;
-          }
-          remainingMs += firstPostTargetMs;
-          fullRemainingMs += targetEstMs;
-        } else {
-          for (let i = 0; i < genQueue.length; i++) {
-            const qb = state.books.find(function (x) { return String(x.id) === String(genQueue[i].bookId); });
-            const qEst = qb ? estimateChapterMs(qb, genQueue[i].chapterIdx) : 18000;
-            remainingMs += qEst;
-            fullRemainingMs += qEst;
-          }
-          aheadCount = genQueue.length + 1;
-          remainingMs += firstPostTargetMs;
-          fullRemainingMs += targetEstMs;
-        }
-      }
-    } else {
-      const qIdx = genQueue.findIndex(function (item) { return String(item.bookId) === String(bookId) && Number(item.chapterIdx) === Number(chIdx); });
-      if (qIdx >= 0) {
-        isQueuedTarget = true;
-        aheadCount = qIdx;
-        for (let i = 0; i < qIdx; i++) {
-          const qb = state.books.find(function (x) { return String(x.id) === String(genQueue[i].bookId); });
-          const qEst = qb ? estimateChapterMs(qb, genQueue[i].chapterIdx) : 18000;
-          remainingMs += qEst;
-          fullRemainingMs += qEst;
-        }
-        remainingMs += firstPostTargetMs;
-        fullRemainingMs += targetEstMs;
-      } else {
-        aheadCount = genQueue.length;
-        for (let i = 0; i < genQueue.length; i++) {
-          const qb = state.books.find(function (x) { return String(x.id) === String(genQueue[i].bookId); });
-          const qEst = qb ? estimateChapterMs(qb, genQueue[i].chapterIdx) : 18000;
-          remainingMs += qEst;
-          fullRemainingMs += qEst;
-        }
-        remainingMs += firstPostTargetMs;
-        fullRemainingMs += targetEstMs;
-      }
-    }
-
-    return {
-      remainingMs: Math.max(0, remainingMs),
-      fullRemainingMs: Math.max(0, fullRemainingMs),
-      elapsedMs: elapsedMs,
-      isOverEstimate: isOverEstimate,
-      aheadCount: Math.max(0, aheadCount),
-      samples: samples,
-      isGeneratingTarget: isGeneratingTarget,
-      isQueuedTarget: isQueuedTarget
-    };
+    return XS_QUEUE_UI.estimateWaitForTarget(bookId, chIdx, {
+      books: state.books,
+      activeGenTask: activeGenTask,
+      genQueue: genQueue,
+      activeGenStartedAt: activeGenStartedAt,
+      activeGenFirstPostEmitted: activeGenFirstPostEmitted,
+      estimateChapterMs: estimateChapterMs,
+      getActiveModelId: getActiveModelId,
+      getModelDefaultStats: getModelDefaultStats,
+    });
   }
 
   function formatEtaText(waitInfo) {
@@ -3350,72 +2956,10 @@
     return all;
   }
 
-  const GEN_DENSITY_PRESETS = {
-    D1: {
-      code: "D1",
-      shortLabel: "D1 詳解",
-      label: "D1 詳解拆細",
-      desc: "充足白話鋪陳與生活類比，主動補齊前置背景；核心機制與步驟各自成篇，零遺漏。",
-      maxScale: 1.2,
-      countHint: "不硬湊下限；核心機制與關鍵步驟各自獨立成篇，僅收攏零碎小定義，本檔單章建議不超過 {MAX} 篇。",
-      toneRule: "保留自然幽默與充足生活類比，主動補齊前置背景與因果過渡，將跳步原文展開成好懂白話；【原文零遺漏】與【爛教材主動補洞】全面落實，補充內容標註「（補充背景）」。",
-      structureRule: "建議空行分三段（①大白話破題 → ②完整展開的因果邏輯與生活比喻 → ③附圖導讀）。",
-      threadRule: "長推導、深度對照或額外背景優先放進 threads（0～2 則，每則約 100～200 字），嚴禁跨篇重複。",
-      allowOmit: false
-    },
-    D2: {
-      code: "D2",
-      shortLabel: "D2 標準",
-      label: "D2 流暢標準",
-      desc: "自然流暢＋適量生活比喻（近舊版手感）；單一主題成篇，核心與重要範例全保留、零遺漏。",
-      maxScale: 1.0,
-      countHint: "不硬湊下限；單一核心主題成篇、僅合併過短單句，本檔單章建議不超過 {MAX} 篇。",
-      toneRule: "保留自然流暢且帶適度幽默的精準生活類比，輕度去講義死板句型、保留重要範例；落實【原文零遺漏】與【爛教材主動補洞】，補充處標註「（補充背景）」。",
-      structureRule: "建議空行分三段（①一句話大白話破題 → ②流暢好懂的因果邏輯與適度比喻 → ③附圖導讀）。",
-      threadRule: "延伸補充、前置推導與易混淆對照放進 threads（0～2 則，每則約 100～180 字），嚴禁跨篇重複。",
-      allowOmit: false
-    },
-    D3: {
-      code: "D3",
-      shortLabel: "D3 精煉",
-      label: "D3 精煉高效",
-      desc: "預設推薦｜保留俐落幽默、能合就合減少篇數；考點零遺漏，次要細節無損收進留言區。",
-      maxScale: 0.8,
-      countHint: "沒有最低篇數限制！能用 1 篇講清的同機制、連續步驟或同類對照務必合併成 1 篇，絕不為了湊篇數硬拆（本檔單章上限 {MAX} 篇）。",
-      toneRule: "保留俐落機智口吻與點到為止的短比喻，砍掉冗長寒暄、鋪墊與重複敘事舉例，用緊湊因果／對照句換句話說濃縮原意（嚴禁模糊化精確數值、程度限定詞與因果方向）。核心考點【原文零遺漏】且【爛教材主動補洞】（標註「（補充背景）」）。",
-      structureRule: "破題直入核心，主幹段可靈活採精簡對照句或短條列（不強制長散文），若有附圖仍單獨分段寫圖說。",
-      threadRule: "採無損分層：決定考點成立的核心數值與致命例外留主文；次要配比、完整推導步驟與延伸對照請精簡條列收進該篇 threads（0～2 則，不硬卡死 180 字），嚴禁跨篇重複。",
-      allowOmit: false
-    },
-    D4: {
-      code: "D4",
-      shortLabel: "D4 緊湊",
-      label: "D4 緊湊考點",
-      desc: "積極合併、大幅濃縮句型；專攻核心考點與關鍵例外，主動略過之次要項目將列進清單。",
-      maxScale: 0.65,
-      countHint: "按小節與大考點積極合併，顯著壓低總篇數（絕不硬湊篇數，本檔單章上限 {MAX} 篇）。",
-      toneRule: "保留俐落白話語氣但省去生活故事與長類比（僅留助記短句），將整段敘事改寫成高密度「前提→機制→結果」（嚴禁改錯數值、限定詞與因果方向）；遇晦澀核心考點仍須【爛教材主動補洞】並標註「（補充背景）」。可主動捨棄次要舉例與非核心背景，並將實際捨棄的項目條列進根層 omittedNotes（若全數涵蓋無捨棄請回傳空陣列 []，嚴禁硬湊）。",
-      structureRule: "精簡破題＋緊湊條列或對照主幹，若有附圖單獨分段寫圖說。",
-      threadRule: "threads 僅保留關鍵例外條件與高頻易錯防雷（0～1 則），無必要就給空陣列 []。",
-      allowOmit: true
-    },
-    D5: {
-      code: "D5",
-      shortLabel: "D5 極簡",
-      label: "D5 考前極簡",
-      desc: "最少篇數掃描骨架、公式與必背數據；略過推導與次要細節，並誠實列進略過清單。",
-      maxScale: 0.5,
-      countHint: "最大程度合併成最少篇數的考點骨架與總對照表（本檔單章上限 {MAX} 篇）。",
-      toneRule: "純高效率考前口吻，零鋪陳零寒暄，只留核心結論、公式、判別條件與必背數據（嚴禁把精確數值或限定詞改糊）；quote 僅在有極短助記口訣時才填否則為 null。可捨棄推導過程與低頻細節，並將實際主動捨棄項目誠實列進根層 omittedNotes（沒捨棄就回傳 []，嚴禁硬湊）。",
-      structureRule: "一句話結論＋高濃縮對照／條件條列，若有附圖單獨分段寫圖說。",
-      threadRule: "僅在存在致命例外時附 1 則極短防雷 threads，否則給空陣列 []。",
-      allowOmit: true
-    }
-  };
+  const GEN_DENSITY_PRESETS = XS_PROMPTS.GEN_DENSITY_PRESETS;
 
   function normalizeGenDensity(val) {
-    var s = String(val || "").trim().toUpperCase();
-    return GEN_DENSITY_PRESETS[s] ? s : "D3";
+    return XS_PROMPTS.normalizeGenDensity(val);
   }
 
   function syncGenDensityUI() {
@@ -4161,391 +3705,19 @@
   // 7. 章節邊界識別演算法（PDF Outline + 頁面結構標題，支援動態精細度與知識含量切分）
   // =========================================================================
   function cleanRepeatedPageArtifacts(pages) {
-    if (!Array.isArray(pages) || pages.length < 4) return pages;
-    const total = pages.length;
-    const normEdge = (x) => String(x || "").replace(/\d+/g, "#").replace(/\s+/g, " ").trim();
-    const isEdgeIdx = (i, len) => i === 0 || (i === 1 && len >= 5) || (len >= 4 && i >= len - Math.min(4, Math.floor(len / 2)));
-    const hfCounts = {}, wmCounts = {}, pageEdgeSets = [];
-    pages.forEach((pg) => {
-      const ls = (pg.lines || String(pg.text || "").split(/\r?\n/)).map((l) => String(l || "").trim()).filter(Boolean);
-      const seenHF = new Set(), seenEx = new Set();
-      ls.forEach((l, i) => {
-        if (isEdgeIdx(i, ls.length)) { const k = normEdge(l); if (k.length >= 3 && !seenHF.has(k)) { seenHF.add(k); hfCounts[k] = (hfCounts[k] || 0) + 1; } }
-        if (l.length >= 4 && l.length <= 40 && !seenEx.has(l)) { seenEx.add(l); wmCounts[l] = (wmCounts[l] || 0) + 1; }
-      });
-      pageEdgeSets.push(seenHF);
-    });
-    const edgeThresh = Math.max(3, Math.ceil(total * 0.22)), wmThresh = Math.max(5, Math.ceil(total * 0.45));
-    const safeKeep = /^(solution|example|strategy|problem|problems|exercises|key ideas?|learning objectives?|說明|證明|範例|例題|習題|問題|答案|註)$/i;
-    const isNoiseBody = (raw) => /^copyright\s+\d{4}/i.test(raw) || /editorial review has deemed|all rights reserved\.\s*may not be copied/i.test(raw) || /\.indd\s+\d+/i.test(raw) || /^臺大出版中心$|^出版中心$/.test(raw) || (total >= 8 && raw.length <= 40 && wmCounts[raw] >= wmThresh && !safeKeep.test(raw));
-    return pages.map((pg, pIdx) => {
-      const ls = (pg.lines || String(pg.text || "").split(/\r?\n/)).map((l) => String(l || "").trim()).filter(Boolean);
-      const filtered = ls.filter((l, i) => {
-        if (!l || isNoiseBody(l)) return false;
-        if (isEdgeIdx(i, ls.length) && l.length <= 120 && !safeKeep.test(l)) {
-          const k = normEdge(l);
-          if (total >= 6 && hfCounts[k] >= edgeThresh) return false;
-          if (l.length >= 4) {
-            let prev = 0, next = 0;
-            for (let j = Math.max(0, pIdx - 4); j < pIdx; j++) if (pageEdgeSets[j].has(k)) prev++;
-            for (let j = pIdx + 1; j <= Math.min(total - 1, pIdx + 4); j++) if (pageEdgeSets[j].has(k)) next++;
-            if (prev >= 1 && prev + next >= 2) return false;
-          }
-        }
-        return true;
-      });
-      const newText = filtered.join("\n").trim();
-      const origC = String(pg.text || "").replace(/\s+/g, "").length, newC = newText.replace(/\s+/g, "").length;
-      return Object.assign({}, pg, { lines: filtered, text: newText, isScanned: !!pg.isScanned || (newC < 25 && origC >= 60) });
-    });
+    return XS_PDF_SPLIT.cleanRepeatedPageArtifacts(pages);
   }
-
   function detectAlternatingBilingualPages(pages) {
-    if (!Array.isArray(pages) || pages.length < 6) {
-      return { detected: false, keepOdd: true, keepCount: pages ? pages.length : 0 };
-    }
-    const classify = function (text) {
-      const s = String(text || "");
-      const cjk = (s.match(/[\u4e00-\u9fff]/g) || []).length;
-      const latin = (s.match(/[A-Za-z]/g) || []).length;
-      const weighted = cjk * 3 + latin;
-      if (weighted < 40) return "unknown";
-      const cjkRatio = (cjk * 3) / weighted;
-      if (latin >= 40 && cjkRatio < 0.15) return "en";
-      if (cjk >= 12 && cjkRatio >= 0.45) return "zh";
-      return "mixed";
-    };
-    let validPairs = 0, enFirst = 0, zhFirst = 0;
-    for (let i = 0; i + 1 < pages.length; i += 2) {
-      const a = classify(pages[i].text);
-      const b = classify(pages[i + 1].text);
-      if (a === "unknown" || b === "unknown") continue;
-      validPairs++;
-      if (a === "en" && b === "zh") enFirst++;
-      else if (a === "zh" && b === "en") zhFirst++;
-    }
-    if (validPairs >= 3 && enFirst / validPairs >= 0.65) {
-      return { detected: true, keepOdd: true, keepCount: Math.ceil(pages.length / 2) };
-    }
-    if (validPairs >= 3 && zhFirst / validPairs >= 0.65) {
-      return { detected: true, keepOdd: false, keepCount: Math.floor(pages.length / 2) };
-    }
-    return { detected: false, keepOdd: true, keepCount: pages.length };
+    return XS_PDF_SPLIT.detectAlternatingBilingualPages(pages);
   }
-
-  function isLikelyMeasurementOrRefLine(line) {
-    const s = String(line || "").trim();
-    if (!s) return true;
-    if (/^(?:(?:Figure|Fig\.?|Table|Equation|Eq\.?|Sample Problem|Interactive Example|Example|Problem|Checkpoint)\s+[0-9A-Za-z\.\-]*\d|(?:例|習題|性質|定義|定理)\s*[0-9])/i.test(s)) {
-      return true;
-    }
-    if (/^[0-9]{1,2}\.0[0-9]\s+[A-Za-z]/.test(s)) return true;
-    if (/^\d+(?:\.\d+)?\s*(?:mL|L|g|kg|mg|ug|µg|mol|mmol|M|mM|atm|torr|Pa|kPa|MPa|mmHg|mm\s*Hg|eV|keV|MeV|J|kJ|cal|kcal|N|kN|m|cm|mm|nm|pm|km|Å|s|ms|min|hr|h|K|°C|°F|V|mV|A|mA|Hz|kHz|MHz|W|kW|%|ppm|ppb|psi|bar|a[0-9₀]|D|C\s*m|g\/cm|kg\/m|m\/s|kJ\/mol|J\/mol|deg|rad)(?:\b|[\s\/\^\d\-]|$)/i.test(s)) {
-      return true;
-    }
-    if (/^\d+(?:\.\d+)?\s*[=<>±×÷+\-]/i.test(s)) return true;
-    return false;
-  }
-
-  const MAJOR_TIER1_PATTERNS = [
-    /^第[一二三四五六七八九十百零壹貳參肆伍陸柒捌玖拾0-9]+[章節回講單元課篇部](?:[\s:：．.\-—]+.{0,60})?$/,
-    /^(?:Chapter|Section|Lecture|Unit|Part|Topic|Module)\s*[0-9IVXivx]+(?:[\s:：.\-—]+.{0,70})?$/i,
-    /^§\s*.{1,80}$/,
-    /^[0-9]{1,2}\.[0-9]{1,2}(?:\.[0-9]{1,2})?\s+[^\d\s].{2,75}$/,
-    /^[0-9]{1,2}-[0-9]{1,2}\s+[A-Z][A-Za-z0-9\s,'’\-:()]{2,75}$/,
-    /^實驗\s*[一二三四五六七八九十0-9]+[\s:：．.\-—]*.{0,50}$/,
-    /^(?:Problems|Exercises|Additional Exercises|ChemWork Problems|Challenge Problems|Discussion Questions|Review\s*&\s*Summary|Summary of Key Questions|Quick Quiz|Key Terms|本節習題|章末習題|綜合習題)\s*$/i,
-    /^(目錄|Table of Contents|Contents)[\s:：．.\-—]*.{0,40}$/i,
-  ];
-
-  const MAJOR_TIER2_PATTERNS = [
-    /^[壹貳參肆伍陸柒捌玖拾][、.．]\s*[^\d\s].{1,55}$/,
-    /^[一二三四五六七八九十]+[、.．]\s*[^\d\s].{1,55}$/,
-    /^【[^】]{2,40}】$/,
-  ];
-
-  const SUB_SECTION_PATTERNS = [
-    /^(?:[（(][一二三四五六七八九十0-9]+[）)]|[A-F]\.)\s*[^\s].{1,36}$/,
-    /^(?:[（(]?[一二三四五六七八九十0-9]+[）)]?[、.．\s]+)(實驗目的|實驗原理|原理|反應原理|儀器(?:與|及)?藥品|材料與方法|實驗步驟|操作步驟|步驟|結果與討論|結果與分析|問題與討論|注意事項|學習目標|重點整理|小結|總結)(?:[\s:：．.\-—]+.{0,20})?$/,
-  ];
-
   function detectHeadingOnLines(lines) {
-    if (!Array.isArray(lines)) return null;
-    const cleaned = lines.map(function (l) {
-      return String(l || "").replace(/\s+/g, " ").trim();
-    });
-    const isSubLine = function (line) {
-      if (line.length < 2 || line.length > 44 || /[。！？，,；;]$/.test(line)) return false;
-      return SUB_SECTION_PATTERNS.some(function (re) { return re.test(line); });
-    };
-    const mergedLines = cleaned.map(function (line, i) {
-      if (/^[0-9]{1,2}\.[0-9]{1,2}(?:\.[0-9]{1,2})?$/.test(line) && i + 1 < cleaned.length) {
-        const nextL = cleaned[i + 1];
-        if (nextL && nextL.length >= 3 && nextL.length <= 72 && /^[A-Za-z\u4e00-\u9fff]/.test(nextL) && !/[。；;]$/.test(nextL)) {
-          return line + " " + nextL;
-        }
-      }
-      return line;
-    });
-    for (let i = 0; i < mergedLines.length; i++) {
-      const line = mergedLines[i];
-      if (!line || line.length < 2 || line.length > 88 || isLikelyMeasurementOrRefLine(line)) continue;
-      for (let p = 0; p < MAJOR_TIER1_PATTERNS.length; p++) {
-        if (MAJOR_TIER1_PATTERNS[p].test(line)) return { type: "major", title: line.slice(0, 64) };
-      }
-    }
-    for (let i = 0; i < cleaned.length; i++) {
-      const line = cleaned[i];
-      if (!line || line.length < 2 || line.length > 64 || isLikelyMeasurementOrRefLine(line) || isSubLine(line)) continue;
-      for (let p = 0; p < MAJOR_TIER2_PATTERNS.length; p++) {
-        if (MAJOR_TIER2_PATTERNS[p].test(line)) return { type: "major", title: line.slice(0, 64) };
-      }
-    }
-    for (let i = 0; i < cleaned.length; i++) {
-      const line = cleaned[i];
-      if (!line || isLikelyMeasurementOrRefLine(line)) continue;
-      if (isSubLine(line)) return { type: "sub", title: line.slice(0, 44) };
-    }
-    return null;
+    return XS_PDF_SPLIT.detectHeadingOnLines(lines);
   }
-
-  function splitPageByEmptyLines(pg, targetChars, maxChars) {
-    if (!pg || !pg.text || pg.text.length <= maxChars) return [pg];
-    const lines = pg.lines || pg.text.split(/\r?\n/);
-    const chunks = [];
-    let curLines = [], curLen = 0;
-    for (let i = 0; i < lines.length; i++) {
-      const ln = lines[i];
-      curLines.push(ln);
-      curLen += ln.length + 1;
-      const trimmed = ln.trim();
-      const isEmpty = trimmed === "";
-      const isSentenceEnd = /[。！？\.?!]$/.test(trimmed);
-      if ((isEmpty || isSentenceEnd) && curLen >= targetChars) {
-        chunks.push(curLines.join("\n").trim());
-        curLines = [];
-        curLen = 0;
-      } else if (curLen >= maxChars && curLines.length > 1) {
-        chunks.push(curLines.join("\n").trim());
-        curLines = [];
-        curLen = 0;
-      }
-    }
-    if (curLines.length > 0) {
-      const remaining = curLines.join("\n").trim();
-      if (remaining) {
-        if (chunks.length > 0 && remaining.length < 280 && chunks[chunks.length - 1].length + remaining.length <= maxChars * 1.25) {
-          chunks[chunks.length - 1] += "\n\n" + remaining;
-        } else {
-          chunks.push(remaining);
-        }
-      }
-    }
-    if (chunks.length <= 1) return [pg];
-    return chunks.map(function (cText) {
-      return {
-        pageNum: pg.pageNum,
-        text: cText,
-        lines: cText.split(/\r?\n/),
-        hasVisual: !!pg.hasVisual,
-        isScanned: !!pg.isScanned,
-      };
-    });
-  }
-
   function detectChaptersFromPages(pages, outlineItems, granularity = 2) {
-    if (!Array.isArray(pages) || !pages.length) return [];
-    const cleanedPages = cleanRepeatedPageArtifacts(pages);
-    const gran = parseInt(granularity || 2, 10);
-    const targetMap = { 1: 600, 2: 1400, 3: 2400, 4: 3800, 5: Infinity };
-    const minSubMap = { 1: 0, 2: 450, 3: 900, 4: 1600, 5: Infinity };
-    const targetChars = targetMap[gran] !== undefined ? targetMap[gran] : 1400;
-    const minSubChars = minSubMap[gran] !== undefined ? minSubMap[gran] : 450;
-    const maxChars = gran < 5 ? Math.round(targetChars * 1.45) : Infinity;
-
-    const pageNumToIdx = {};
-    cleanedPages.forEach(function (pg, idx) {
-      if (pageNumToIdx[pg.pageNum] === undefined) pageNumToIdx[pg.pageNum] = idx;
-    });
-
-    const rawMajorStarts = {};
-    if (Array.isArray(outlineItems) && outlineItems.length > 0) {
-      outlineItems.forEach(function (item) {
-        const pn = parseInt(item.pageNum, 10);
-        let mappedIdx = pageNumToIdx[pn];
-        if (mappedIdx === undefined && !isNaN(pn)) {
-          mappedIdx = cleanedPages.findIndex(function (pg) { return pg.pageNum >= pn; });
-        }
-        if (mappedIdx !== undefined && mappedIdx >= 0 && mappedIdx < cleanedPages.length && !rawMajorStarts[mappedIdx]) {
-          rawMajorStarts[mappedIdx] = { title: String(item.title || "").trim().slice(0, 60), type: "major" };
-        }
-      });
-    }
-
-    let _lastMajorNorm = "";
-    cleanedPages.forEach(function (pg, idx) {
-      const lines = pg.lines || pg.text.split(/\r?\n/);
-      const heading = detectHeadingOnLines(lines);
-      if (heading && heading.type === "major" && !rawMajorStarts[idx]) {
-        const hNorm = String(heading.title || "").replace(/[\s\.．:：\-—]/g, "").toLowerCase();
-        if (hNorm && hNorm === _lastMajorNorm) return;
-        _lastMajorNorm = hNorm;
-        rawMajorStarts[idx] = { title: heading.title, type: "major" };
-      }
-    });
-
-    if (!rawMajorStarts[0]) {
-      const firstLine = ((cleanedPages[0] && cleanedPages[0].lines && cleanedPages[0].lines[0]) || "").trim().slice(0, 32);
-      rawMajorStarts[0] = { title: firstLine ? "Ch.1 " + firstLine : "Ch.1 導論與核心概念", type: "major" };
-    }
-
-    const sortedIdxs = Object.keys(rawMajorStarts).map(Number).sort(function (a, b) { return a - b; });
-    let majorSegments = [];
-    for (let i = 0; i < sortedIdxs.length; i++) {
-      const startI = sortedIdxs[i];
-      const endI = i + 1 < sortedIdxs.length ? sortedIdxs[i + 1] - 1 : cleanedPages.length - 1;
-      if (startI <= endI) {
-        majorSegments.push({ title: rawMajorStarts[startI].title, startIdx: startI, endIdx: endI, type: rawMajorStarts[startI].type });
-      }
-    }
-    if (!majorSegments.length) {
-      majorSegments.push({ title: "導論與教材內容", startIdx: 0, endIdx: cleanedPages.length - 1, type: "major" });
-    }
-
-    const refinedChapters = [];
-    majorSegments.forEach(function (seg) {
-      const slice = cleanedPages.slice(seg.startIdx, seg.endIdx + 1);
-      if (!slice.length) return;
-      let expandedPages = [];
-      slice.forEach(function (pg) {
-        if (gran < 5 && pg.text.length > maxChars) {
-          expandedPages = expandedPages.concat(splitPageByEmptyLines(pg, targetChars, maxChars));
-        } else {
-          expandedPages.push(pg);
-        }
-      });
-
-      const subSlices = [];
-      let curPages = [], curChars = 0, curTitle = seg.title;
-      expandedPages.forEach(function (pg) {
-        const lines = pg.lines || pg.text.split(/\r?\n/);
-        const heading = gran < 5 ? detectHeadingOnLines(lines) : null;
-        const isSub = heading !== null && heading.type === "sub";
-        const effLen = pg.isScanned ? Math.max(pg.text.length, 450) : pg.text.length;
-        const shouldSplitBySub = isSub && curChars >= minSubChars && curPages.length > 0;
-        const shouldSplitBySizeBefore = gran < 5 && curPages.length > 0 && curChars >= minSubChars && curChars + effLen > maxChars;
-
-        if (shouldSplitBySub) {
-          subSlices.push({ title: curTitle, pages: curPages });
-          curPages = []; curChars = 0;
-          curTitle = seg.title + " - " + heading.title;
-        } else if (shouldSplitBySizeBefore) {
-          subSlices.push({ title: curTitle, pages: curPages });
-          curPages = []; curChars = 0;
-        } else if (isSub && curPages.length === 0) {
-          curTitle = seg.title + " - " + heading.title;
-        }
-        curPages.push(pg);
-        curChars += effLen;
-        if (gran < 5 && curChars >= maxChars) {
-          subSlices.push({ title: curTitle, pages: curPages });
-          curPages = []; curChars = 0;
-        }
-      });
-      if (curPages.length > 0) subSlices.push({ title: curTitle, pages: curPages });
-
-      const titleCounts = {};
-      subSlices.forEach(function (sub) { titleCounts[sub.title] = (titleCounts[sub.title] || 0) + 1; });
-      const titleOccur = {};
-      subSlices.forEach(function (sub) {
-        let title = sub.title;
-        if (titleCounts[sub.title] > 1) {
-          const idx = (titleOccur[sub.title] || 0) + 1;
-          titleOccur[sub.title] = idx;
-          title = sub.title + " (" + idx + ")";
-        }
-        const startP = sub.pages[0].pageNum;
-        const endP = sub.pages[sub.pages.length - 1].pageNum;
-        const sliceText = sub.pages.map(function (p) { return "=== [PAGE " + p.pageNum + "] ===\n" + p.text; }).join("\n\n").trim();
-        const visualPages = sub.pages.filter(function (pg) { return pg.hasVisual && !pg.isScanned; }).map(function (pg) { return pg.pageNum; }).filter(function (v, i, a) { return a.indexOf(v) === i; });
-        const scannedPages = sub.pages.filter(function (pg) { return pg.isScanned; }).map(function (pg) { return pg.pageNum; }).filter(function (v, i, a) { return a.indexOf(v) === i; });
-        const hasVisualOrScanned = visualPages.length > 0 || scannedPages.length > 0;
-        if (!isTocChapter(title, sliceText, hasVisualOrScanned)) {
-          refinedChapters.push({ title: title, startPage: startP, endPage: endP, rawText: sliceText, charCount: sliceText.length, visualPages: visualPages, scannedPages: scannedPages });
-        }
-      });
-    });
-    return refinedChapters;
+    return XS_PDF_SPLIT.detectChaptersFromPages(pages, outlineItems, granularity);
   }
-
   function splitPagesIntoExactChapters(pages, targetCount) {
-    if (!Array.isArray(pages) || !pages.length) return [];
-    const cleaned =
-      typeof cleanRepeatedPageArtifacts === "function"
-        ? cleanRepeatedPageArtifacts(pages)
-        : pages.slice();
-    const totalPages = cleaned.length;
-    const count = Math.max(1, Math.min(totalPages, parseInt(targetCount, 10) || 1));
-    const totalChars = cleaned.reduce(function (acc, pg) {
-      return acc + Math.max(1, (pg && pg.text ? pg.text.length : 0));
-    }, 0);
-    const targetPerCh = totalChars / count;
-    const result = [];
-    let cursor = 0;
-    for (let c = 0; c < count; c++) {
-      let endIdx = cursor;
-      const maxEnd = totalPages - (count - c);
-      if (c === count - 1) {
-        endIdx = totalPages - 1;
-      } else {
-        let accChars = Math.max(1, (cleaned[cursor] && cleaned[cursor].text ? cleaned[cursor].text.length : 0));
-        while (endIdx < maxEnd && accChars < targetPerCh) {
-          const nextChars = Math.max(1, (cleaned[endIdx + 1] && cleaned[endIdx + 1].text ? cleaned[endIdx + 1].text.length : 0));
-          if (Math.abs(accChars + nextChars - targetPerCh) <= Math.abs(accChars - targetPerCh)) {
-            endIdx++;
-            accChars += nextChars;
-          } else {
-            break;
-          }
-        }
-      }
-      const slice = cleaned.slice(cursor, endIdx + 1);
-      const startP = slice[0].pageNum || cursor + 1;
-      const endP = slice[slice.length - 1].pageNum || endIdx + 1;
-      const sliceText = slice
-        .map(function (p) {
-          return "=== [PAGE " + (p.pageNum || 1) + "] ===\n" + (p.text || "");
-        })
-        .join("\n\n")
-        .trim();
-      const visualPages = slice
-        .filter(function (pg) { return pg.hasVisual && !pg.isScanned; })
-        .map(function (pg) { return pg.pageNum; })
-        .filter(function (v, i, a) { return a.indexOf(v) === i; });
-      const scannedPages = slice
-        .filter(function (pg) { return pg.isScanned; })
-        .map(function (pg) { return pg.pageNum; })
-        .filter(function (v, i, a) { return a.indexOf(v) === i; });
-      let title = "第 " + (c + 1) + " 章（P." + startP + (endP > startP ? "-" + endP : "") + "）";
-      if (slice[0] && Array.isArray(slice[0].lines)) {
-        const firstLine = slice[0].lines.find(function (ln) {
-          const s = ln ? String(ln).trim() : "";
-          return s.length >= 2 && s.length <= 42 && !/^\d+$/.test(s);
-        });
-        if (firstLine) title = String(firstLine).trim().replace(/^#+\s*/, "");
-      }
-      result.push({
-        title: title,
-        startPage: startP,
-        endPage: endP,
-        rawText: sliceText,
-        charCount: sliceText.length,
-        visualPages: visualPages,
-        scannedPages: scannedPages,
-      });
-      cursor = endIdx + 1;
-    }
-    return result;
+    return XS_PDF_SPLIT.splitPagesIntoExactChapters(pages, targetCount);
   }
 
   function selectChapterImagePages(ch, data, rawText) {
@@ -5316,184 +4488,24 @@
   }
 
   function createTweetHTML(post, isPinned) {
-    const liked = !!state.likes[post.id];
-    const rted = !!state.retweets[post.id];
-    const bmed = !!state.bookmarks[post.id];
     const qRes = state.quizResults[post.id];
-    const passed = qRes && qRes.passed;
-    const qCount = (post.quizzes || []).length;
     const fbList = getPostFeedbacks();
     const existingFb = fbList.find(function (f) {
       return f && f.postId === post.id;
     });
-    const hasFb =
-      !!existingFb &&
-      ((existingFb.tags && existingFb.tags.length > 0) ||
-        (existingFb.note && existingFb.note.trim().length > 0));
     const threads = getPostDeepItems(post);
     if (post.threads && Array.isArray(post.threads)) {
       post.threads = threads;
     }
-    const postImgs = getPostImages(post);
-    const imgUrl = postImgs.length ? postImgs[0].url : null;
-    const { body, guide } = splitImgGuide(post.text);
-    const hasValidImage = postImgs.length > 0;
-
-    return [
-      '<article class="tweet-card ' +
-        (isPinned ? "pinned-gold" : "") +
-        '" data-post-id="' +
-        escapeHtml(post.id) +
-        '">',
-      '  <div class="avatar-col">',
-      '    <div class="avatar">' +
-        escapeHtml(sanitizeAvatar(post.avatar, post.author)) +
-        "</div>",
-      threads.length ? '    <div class="thread-line"></div>' : "",
-      "  </div>",
-      '  <div class="tweet-body">',
-      isPinned
-        ? '    <div style="font-size:11px; font-weight:800; color:#d97706; margin-bottom:4px;">拉霸必考置頂突擊</div>'
-        : "",
-      '    <div class="tweet-meta">',
-      '      <span class="author-name">' + escapeHtml(post.author) + "</span>",
-      '      <span class="verified-badge">✔</span>',
-      '      <span class="author-handle">' +
-        escapeHtml(post.handle || "@study") +
-        "</span>",
-      '      <span class="chapter-tag" data-action="open-progress-modal" title="點擊開啟閱讀進度表">§ ' +
-        escapeHtml(post.chapter || "考點") +
-        "</span>",
-      !hasValidImage && post.sourcePage
-        ? '      <span class="page-tag">P.' +
-          escapeHtml(Array.isArray(post.sourcePages) && post.sourcePages.length > 1 ? post.sourcePages.join(", ") : String(post.sourcePage)) +
-          "</span>"
-        : "",
-      "    </div>",
-      '    <div class="tweet-text">' +
-        renderHighlightText(body) +
-        "</div>",
-      hasValidImage
-        ? [
-            '    <div class="media-card">',
-            postImgs.length === 1
-              ? (
-                  '      <button class="media-img-wrap" data-action="open-lightbox" data-id="' +
-                  escapeHtml(post.id) +
-                  '" data-page="' + postImgs[0].page +
-                  '" data-img-guide="' + escapeHtml(guide) +
-                  '" type="button">' +
-                  '<img class="media-img" src="' + postImgs[0].url + '" alt="原文圖表 P.' + postImgs[0].page + '" loading="eager" decoding="sync" />' +
-                  "</button>"
-                )
-              : (
-                  '      <div class="media-grid media-grid-' + Math.min(4, postImgs.length) + '">' +
-                  postImgs.map(function (im) {
-                    return (
-                      '<button class="media-img-wrap media-grid-item" data-action="open-lightbox" data-id="' +
-                      escapeHtml(post.id) +
-                      '" data-page="' + im.page +
-                      '" data-img-guide="' + escapeHtml(guide) +
-                      '" type="button">' +
-                      '<img class="media-img" src="' + im.url + '" alt="原文圖表 P.' + im.page + '" loading="eager" decoding="sync" />' +
-                      '<span class="media-page-badge">P.' + im.page + '</span>' +
-                      '</button>'
-                    );
-                  }).join("") +
-                  "</div>"
-                ),
-            post.imageCaption
-              ? [
-                  '      <div class="media-footer">',
-                  '        <span class="media-caption">' +
-                    escapeHtml(post.imageCaption) +
-                    "</span>",
-                  "      </div>",
-                ].join("")
-              : "",
-            "    </div>",
-          ].join("")
-        : "",
-      post.quote
-        ? [
-            '    <div class="quote-card">',
-            '      <div class="quote-header">',
-            '        <div class="avatar avatar-sm">' +
-              escapeHtml(sanitizeAvatar(post.quote.avatar, post.quote.author)) +
-              "</div>",
-            '        <span style="font-weight:800;">' +
-              escapeHtml(post.quote.author) +
-              "</span>",
-            '        <span style="color:var(--text-muted);">' +
-              escapeHtml(post.quote.handle || "") +
-              "</span>",
-            "      </div>",
-            '      <div class="quote-text">' +
-              renderHighlightText(post.quote.text) +
-              "</div>",
-            "    </div>",
-          ].join("")
-        : "",
-      '    <div class="action-bar">',
-      '      <button class="act-btn ' +
-        (passed ? "passed" : "") +
-        '" data-action="quiz" data-id="' +
-        escapeHtml(post.id) +
-        '" type="button">' +
-        (passed ? "<svg class=\"x-ico\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M22 11.08V12a10 10 0 1 1-5.93-9.14\"/><polyline points=\"22 4 12 14.01 9 11.01\"/></svg>" : "<svg class=\"x-ico\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z\"/></svg><span>" + qCount) +
-        "</button>",
-      '      <button class="act-btn ' +
-        (bmed ? "bookmarked" : "") +
-        '" data-action="bookmark" data-id="' +
-        escapeHtml(post.id) +
-        '" type="button">' +
-        (bmed ? "<svg class=\"x-ico\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z\"/></svg>" : "<svg class=\"x-ico\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z\"/></svg>") +
-        "</button>",
-      '      <button class="act-btn" data-action="toggle-fb" data-id="' +
-        escapeHtml(post.id) +
-        '" type="button" style="' +
-        (hasFb
-          ? "color:var(--amber, #f59e0b); background:var(--amber-soft, rgba(245,158,11,0.14));"
-          : "") +
-        '">' +
-        (hasFb ? "<svg class=\"x-ico\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z\"/><line x1=\"4\" y1=\"22\" x2=\"4\" y2=\"15\"/></svg>" : "<svg class=\"x-ico\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z\"/><line x1=\"4\" y1=\"22\" x2=\"4\" y2=\"15\"/></svg>") +
-        "</button>",
-      "    </div>",
-      getFeedbackPanelHTML(post),
-      (function() {
-        const isExp = expandedPostIds.has(post.id);
-        const hasTh = threads.length > 0;
-        if (!hasTh && post.threadsChecked === true) return "";
-        return [
-          '    <div class="deep-dive-row">',
-          '      <button class="deep-btn" data-action="deep" data-id="' +
-            escapeHtml(post.id) +
-            '" type="button"><svg class="x-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="' + (isExp && hasTh ? "6 15 12 9 18 15" : "6 9 12 15 18 9") + '"/></svg><span>' + (isExp && hasTh ? "收合" : "展開") + '</span></button>',
-          "    </div>",
-          '    <div class="thread-children ' + (isExp && hasTh ? "" : "hidden") + '" id="threads-' +
-            escapeHtml(post.id) +
-            '">' +
-            (hasTh
-              ? threads
-                  .map(function (t) {
-                    return (
-                      '<div class="thread-child"><div style="display:flex; align-items:center; gap:6px; margin-bottom:4px;"><div class="avatar avatar-sm">' +
-                      escapeHtml(sanitizeAvatar(t.avatar, t.author)) +
-                      '</div><span style="font-weight:800; font-size:13px;">' +
-                      escapeHtml(t.author) +
-                      '</span><span style="font-size:11px; color:var(--text-muted); font-weight:700;">深讀延伸</span></div><div style="white-space:pre-line;">' +
-                      renderHighlightText(t.text) +
-                      "</div></div>"
-                    );
-                  })
-                  .join("")
-              : "") +
-            "</div>",
-        ].join("");
-      })(),
-      "  </div>",
-      "</article>",
-    ].join("");
+    return XS_POST_RENDER.createTweetHTML(post, isPinned, {
+      bmed: !!state.bookmarks[post.id],
+      passed: !!(qRes && qRes.passed),
+      hasFb: !!(existingFb && ((existingFb.tags && existingFb.tags.length > 0) || (existingFb.note && existingFb.note.trim().length > 0))),
+      threads: threads,
+      postImgs: getPostImages(post),
+      isExpanded: expandedPostIds.has(post.id),
+      feedbackPanelHTML: getFeedbackPanelHTML(post),
+    });
   }
 
   function createReelsInlineHTML(post, idx) {
@@ -7378,125 +6390,29 @@
    * Check whether a chapter title is a generic placeholder that needs AI refinement.
    */
   function isGenericChapterTitle(t) {
-    const s = String(t || "").trim();
-    if (s.length < 2) return true;
-    return /^(?:第\s*\d+\s*[章節回單元]|Ch\.?\s*\d+|Chapter\s*\d+|Part\s*\d+|段落\s*\d+|P\.?\s*\d+(?:\s*[-~～]\s*\d+)?|第\s*\d+\s*[-~～]\s*\d+\s*頁|未命名.*|.*掃描.*)$/i.test(s);
+    return XS_PROMPTS.isGenericChapterTitle(t);
   }
 
   /**
    * Clean AI-generated chapter title: strip extensions/page garbage, cap at 20 chars.
    */
   function cleanAiChapterTitle(rawTitle, rawText, idx) {
-    let s = String(rawTitle || "")
-      .replace(/\.(?:pdf|txt|docx?|pptx?|md|epub)\b/gi, "")
-      .replace(/[（(]\s*P\.?\s*\d+(?:\s*[-~～]\s*\d+)?\s*[)）]/gi, "")
-      .replace(/[\r\n\t]+/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (isGenericChapterTitle(s)) {
-      return typeof deriveFallbackTitle === "function"
-        ? deriveFallbackTitle(rawText, idx)
-        : ("第 " + (idx + 1) + " 章");
-    }
-    return s.length > 20 ? s.slice(0, 20).trim() : s;
+    return XS_PROMPTS.cleanAiChapterTitle(
+      rawTitle,
+      rawText,
+      idx,
+      typeof deriveFallbackTitle === "function" ? deriveFallbackTitle : null
+    );
   }
 
   /**
    * Build compact per-page table-of-contents digest for background AI splitting.
    */
   function buildPerPageDigestForAiSplit(pageEntries) {
-    const totalPages = pageEntries.length;
-    const perPageBudget = Math.max(100, Math.min(380, Math.floor(22000 / Math.max(1, totalPages))));
-    return pageEntries.map(function (pg) {
-      const raw = String(pg.text || "").trim();
-      const lines = raw.split(/\r?\n/).map(function (ln) { return ln.trim(); }).filter(Boolean);
-      const heading = (lines.find(function (ln) { return ln.length >= 2 && ln.length <= 48 && !/^\d+$/.test(ln); }) || "").slice(0, 48);
-      const snippet = raw.replace(/\s+/g, " ").trim().slice(0, perPageBudget);
-      return "[PAGE " + pg.pageNum + "] (" + raw.length + "字" + (pg.isScanned ? ",掃描頁" : "") + ")" +
-        (heading ? " 標題候選:「" + heading + "」" : "") +
-        " | 摘要: " + (snippet || "(純圖／掃描頁)");
-    }).join("\n");
+    return XS_PDF_SPLIT.buildPerPageDigestForAiSplit(pageEntries);
   }
-
-  /**
-   * Validate AI-returned page ranges strictly (allow at most 1-page gap snapping) and build lossless chapters.
-   */
   function validateAndBuildAiSplitChapters(aiChapters, pageEntries) {
-    if (!Array.isArray(aiChapters) || aiChapters.length === 0) {
-      throw new Error("AI 回傳空章節陣列");
-    }
-    const firstP = pageEntries[0].pageNum;
-    const lastP = pageEntries[pageEntries.length - 1].pageNum;
-    let prevEp = -Infinity;
-    let prevEndIdx = -1;
-    let totalGapPages = 0;
-    const ranges = [];
-
-    for (let k = 0; k < aiChapters.length; k++) {
-      const item = aiChapters[k] || {};
-      const sp = parseInt(item.startPage, 10);
-      const ep = parseInt(item.endPage, 10);
-      if (isNaN(sp) || isNaN(ep) || sp > ep) {
-        throw new Error("AI 回傳無效頁碼區間");
-      }
-      if (k > 0 && sp <= prevEp) {
-        throw new Error("AI 回傳頁碼重疊或反轉");
-      }
-      if (sp > lastP || ep < firstP) {
-        throw new Error("AI 回傳頁碼超出全書範圍");
-      }
-
-      let sIdx = pageEntries.findIndex(function (pg) { return pg.pageNum >= sp; });
-      if (sIdx === -1) throw new Error("AI 起始頁無法對應原文");
-      if (k === 0) {
-        totalGapPages += sIdx;
-        if (sIdx > 1) throw new Error("AI 遺漏開頭頁面");
-        sIdx = 0;
-      } else {
-        const gap = sIdx - prevEndIdx - 1;
-        if (gap > 1) throw new Error("AI 遺漏中間頁面");
-        totalGapPages += Math.max(0, gap);
-        sIdx = prevEndIdx + 1;
-      }
-
-      let eIdx = -1;
-      for (let i = pageEntries.length - 1; i >= sIdx; i--) {
-        if (pageEntries[i].pageNum <= ep) {
-          eIdx = i;
-          break;
-        }
-      }
-      if (eIdx === -1 || eIdx < sIdx) {
-        throw new Error("AI 結束頁無法對應原文");
-      }
-      if (k === aiChapters.length - 1) {
-        const tailGap = pageEntries.length - 1 - eIdx;
-        if (tailGap > 1) throw new Error("AI 遺漏結尾頁面");
-        totalGapPages += tailGap;
-        eIdx = pageEntries.length - 1;
-      }
-      if (totalGapPages > 2) {
-        throw new Error("AI 遺漏頁數過多");
-      }
-      prevEp = ep;
-      prevEndIdx = eIdx;
-      ranges.push({ sIdx: sIdx, eIdx: eIdx, rawTitle: String(item.title || "").trim() });
-    }
-
-    return ranges.map(function (r, k) {
-      const slice = pageEntries.slice(r.sIdx, r.eIdx + 1);
-      const rawText = slice.map(function (pg) {
-        return "=== [PAGE " + pg.pageNum + "] ===\n" + pg.text;
-      }).join("\n\n").trim();
-      return {
-        title: cleanAiChapterTitle(r.rawTitle, rawText, k),
-        startPage: slice[0].pageNum,
-        endPage: slice[slice.length - 1].pageNum,
-        rawText: rawText,
-        visualPages: slice.filter(function (pg) { return pg.hasVisual && !pg.isScanned; }).map(function (pg) { return pg.pageNum; }),
-        scannedPages: slice.filter(function (pg) { return pg.isScanned; }).map(function (pg) { return pg.pageNum; }),
-      };
-    });
+    return XS_PDF_SPLIT.validateAndBuildAiSplitChapters(aiChapters, pageEntries, cleanAiChapterTitle);
   }
 
   /**
@@ -7546,33 +6462,14 @@
       const firstP = pageEntries[0].pageNum;
       const lastP = pageEntries[pageEntries.length - 1].pageNum;
       const digest = buildPerPageDigestForAiSplit(pageEntries);
-      const schema = {
-        type: "OBJECT",
-        properties: {
-          chapters: {
-            type: "ARRAY",
-            items: {
-              type: "OBJECT",
-              properties: {
-                title: { type: "STRING" },
-                startPage: { type: "INTEGER" },
-                endPage: { type: "INTEGER" },
-              },
-              required: ["title", "startPage", "endPage"],
-            },
-          },
-        },
-        required: ["chapters"],
-      };
-      const prompt = [
-        "你是一位專業的學術教材主編。請閱讀以下從第 " + firstP + " 頁到第 " + lastP + " 頁的逐頁目錄摘要，依語意與主題邊界將全書不遺漏、不重疊地切分為合適的連續章節，並為每章取一個乾淨精煉的標題。",
-        "【硬性規則】：",
-        "1. 第 1 章 startPage 必須為 " + firstP + "，最後 1 章 endPage 必須為 " + lastP + "，相鄰章節須嚴格遞增連續且不可重疊或遺漏頁面。",
-        "2. 章節命名一律使用繁體中文（專有名詞可附英文），精煉乾淨且控制在 20 字以內（例如「Ch.1 酵素動力學與抑制機制」）。",
-        "3. 嚴禁包含檔案副檔名（如 .pdf）、頁碼垃圾字或 OCR 亂碼，不可敷衍使用「未命名」「Part 1」。",
-        "【教材名稱】：" + (initBook.title || ""),
-        "【逐頁目錄摘要（共 " + pageEntries.length + " 頁）】：\n" + digest,
-      ].join("\n\n");
+      const schema = XS_PROMPTS.buildAiSplitSchema();
+      const prompt = XS_PROMPTS.buildAiSplitPrompt({
+        title: initBook.title || "",
+        firstP: firstP,
+        lastP: lastP,
+        pageCount: pageEntries.length,
+        digest: digest,
+      });
 
       const res = await callGeminiJSON(prompt, schema, null, {
         signal: abortCtrl.signal,
@@ -10424,44 +9321,15 @@
           compressed.forEach(function (it) { if (it) imageParts.push(it); });
         }
 
-        const auditSchema = {
-          type: "OBJECT",
-          properties: {
-            coveragePercent: { type: "INTEGER" },
-            summary: { type: "STRING" },
-            missingDetails: {
-              type: "ARRAY",
-              items: {
-                type: "OBJECT",
-                properties: {
-                  page: { type: "STRING" },
-                  topic: { type: "STRING" },
-                  detail: { type: "STRING" }
-                },
-                required: ["topic", "detail"]
-              }
-            }
-          },
-          required: ["coveragePercent", "summary", "missingDetails"]
-        };
-
+        const auditSchema = XS_PROMPTS.buildAuditCoverageSchema();
         const title = ch.title || ("第 " + (numIdx + 1) + " 章");
-        const auditPrompt = [
-          "你是一位嚴謹但務實的醫科／理工教材品管審查員。",
-          "請比對下方「教材章節原文（含隨附頁圖）」與「已生成貼文（含延伸留言 threads）」，重點找出有哪些**實質重要細節沒有講到**（例如漏掉的概念、機制步驟、關鍵數值／配比、例外條件、圖表關鍵標註或限定詞）。",
-          "注意：若細節已完整寫在主文或延伸留言 threads 中，皆視為「已涵蓋」，不可誤報為遺漏；單純略過的寒暄與重複故事鋪陳也不算遺漏。",
-          "【章節名稱】：" + title,
-          "【使用密度】：" + (ch.genDensity || data.genDensity || "未記錄"),
-          candidatePages.length ? ("【已隨附頁面圖片】：第 " + candidatePages.join(", ") + " 頁") : "",
-          "【教材章節原文】：\n" + rawText.slice(0, 26000),
-          "",
-          "【已生成貼文與延伸留言】：\n" + postsDigest.slice(0, 26000),
-          "",
-          "請以繁體中文 JSON 回傳：",
-          "1. coveragePercent：0～100 的整數，代表整體實質考點覆蓋率（供讀者安心參考）。",
-          "2. summary：1～2 句白話總評，直講這章涵蓋得如何、主要漏在哪些類型。",
-          "3. missingDetails：條列所有確實未講到的實質細節（每項附 page 頁碼如 \"P.4\"、topic 主題短標題、detail 具體漏掉的內容）；若無明顯遺漏請回傳空陣列 []，嚴禁硬湊。"
-        ].filter(Boolean).join("\n\n");
+        const auditPrompt = XS_PROMPTS.buildAuditCoveragePrompt({
+          title: title,
+          genDensityLabel: ch.genDensity || data.genDensity || "未記錄",
+          candidatePages: candidatePages,
+          rawText: rawText,
+          postsDigest: postsDigest,
+        });
 
         try {
           const res = await callGeminiJSON(auditPrompt, auditSchema, imageParts, { noInternalRetry: false });
@@ -10993,66 +9861,7 @@
       const cleanBodyLen = rawText.replace(/\[第\d+頁\]/g, "").replace(/\s+/g, "").length;
       const isScannedOnlyCh = cleanBodyLen < 80 && imgPages.length > 0;
       if (state.customApiKey && state.customApiKey.trim() && (cleanBodyLen > 0 || imgPages.length > 0)) {
-        const genSchema = {
-          type: "OBJECT",
-          properties: {
-            posts: {
-              type: "ARRAY",
-              items: {
-                type: "OBJECT",
-                properties: {
-                  author: { type: "STRING" },
-                  avatar: { type: "STRING" },
-                  text: { type: "STRING" },
-                  sourcePage: { type: "INTEGER" },
-                  sourcePages: { type: "ARRAY", items: { type: "INTEGER" } },
-                  needsImage: { type: "BOOLEAN" },
-                  imageCaption: { type: "STRING" },
-                  quote: {
-                    type: "OBJECT",
-                    properties: {
-                      author: { type: "STRING" },
-                      avatar: { type: "STRING" },
-                      text: { type: "STRING" },
-                    },
-                  },
-                  quizzes: {
-                    type: "ARRAY",
-                    items: {
-                      type: "OBJECT",
-                      properties: {
-                        q: { type: "STRING" },
-                        opts: { type: "ARRAY", items: { type: "STRING" } },
-                        ans: { type: "INTEGER" },
-                        exp: { type: "STRING" },
-                      },
-                      required: ["q", "opts", "ans", "exp"],
-                    },
-                  },
-                  threads: {
-                    type: "ARRAY",
-                    items: {
-                      type: "OBJECT",
-                      properties: {
-                        author: { type: "STRING" },
-                        avatar: { type: "STRING" },
-                        text: { type: "STRING" },
-                      },
-                      required: ["author", "avatar", "text"],
-                    },
-                  },
-                },
-                required: ["author", "avatar", "text", "sourcePage", "quizzes"],
-              },
-            },
-            omittedNotes: {
-              type: "ARRAY",
-              items: { type: "STRING" }
-            },
-            refinedTitle: { type: "STRING" },
-          },
-          required: ["posts"],
-        };
+        const genSchema = XS_PROMPTS.buildGenPostsSchema();
         const targetCount = opts.targetCount;
         const ratio = opts.ratio !== undefined ? opts.ratio : 0.7;
         const cachedPosts = data && Array.isArray(data.posts) ? data.posts : [];
@@ -11067,77 +9876,43 @@
         const densityCfg = GEN_DENSITY_PRESETS[activeDensity];
         const baseMaxPosts = effectiveChars < 900 ? 5 : (effectiveChars < 2400 ? 8 : (effectiveChars < 5500 ? 10 : 12));
         const softMaxPosts = Math.max(3, Math.min(14, Math.round(baseMaxPosts * densityCfg.maxScale)));
-        let dynamicCountRule = "";
-        if (targetCount) {
-          dynamicCountRule = (ratio < 1 || targetCount < currentCount)
-            ? "【強制精簡去重】本章原本有 " + currentCount + " 則貼文，請大幅濃縮並合併相近概念，嚴禁重複提及相同知識，將總貼文數精準控制在 **約 " + targetCount + " 則**。"
-            : "【強制細拆微觀】本章原本有 " + currentCount + " 則貼文，請將知識點拆得更細，嚴格遵守『一則貼文只講 1 個單一核心概念或步驟』，將總貼文數擴展至 **約 " + targetCount + " 則**。";
-        } else {
-          dynamicCountRule = "【生成密度檔位：" + densityCfg.label + "】：" + densityCfg.countHint.replace("{MAX}", String(softMaxPosts)) + " 嚴禁前密後疏或遺漏後半頁核心重點。";
-        }
-        const imgHintLine = candidatePages.length
-          ? ("【已隨附頁面圖片供你直接檢視】：第 " + candidatePages.join(", ") + " 頁（僅當該頁圖表／結構式／公式圖對理解本則考點有實質幫助時，才設 needsImage=true 並填入 sourcePage；若合併跨頁概念需同時對照多張圖，可在 sourcePages 陣列填入最多 4 個頁碼，不需為保圖而硬拆貼文）" +
-            (imgPick.skipped.length ? "；另第 " + imgPick.skipped.join(", ") + " 頁因單章圖頁超過 24 張未隨附視覺圖，若無法確認圖中細節請設 needsImage=false。" : ""))
-          : "";
-
-        const prompt = [
-          "你是一位很會說故事、口條流暢自然且帶有適度幽默感的頂大資深學長姐兼知識推主。",
-          dynamicCountRule,
-          "【章節名稱】：" + title,
-          "【頁碼範圍】：第 " + (ch.startPage || 1) + " ~ " + (ch.endPage || ch.startPage || 1) + " 頁",
-          isScannedOnlyCh
-            ? "【純掃描／圖表頁模式】：本章 PDF 無完整文字層，請直接精細辨識隨附的頁面圖片中之文字、數學公式、化學結構式與圖表標籤來撰寫貼文。"
-            : "",
-          (isScannedOnlyCh || isGenericChapterTitle(title))
-            ? "【精準章節命名】：本章目前為掃描頁或通用佔位章名，請直接閱讀隨附頁面圖片或原文中的真實標題與核心主題，於 JSON 根層 `refinedTitle` 欄位回傳 20 字內的繁體中文乾淨章節名稱（嚴禁包含檔名副檔名、頁碼或亂碼）。"
-            : "",
-          isExerciseCh
-            ? "【習題章節模式】：本章為課後習題／測驗題組，請歸納核心題型、破題思路、常見陷阱與解題步驟（勿硬套生活迷因，濃縮檔位可合併同題型但不可無故刪除題目）。"
-            : "",
-          imgHintLine,
-          "【教材章節原文】：\n" + rawText.slice(0, 32000),
-          "",
-          "輸出要求（繁體中文 JSON）：",
-          "1. 【口吻、濃縮密度與補洞規則】：" + densityCfg.toneRule + " 遇嚴肅歷史悲劇、工傷或社會議題時自動收斂輕佻玩笑；遇數學定理與物化機制時，務必交代適用前提與例外邊界。",
-          "2. 【英文教材雙語輸出鐵律】：即使原始教材為全英文或中英夾雜，所有輸出內容（貼文內文、quote 吐槽引文、🖼️ 這張原文怎麼看圖說、以及 quizzes 題幹／選項／解析）一律以流暢白話的繁體中文為主體撰寫，嚴禁整段輸出英文。原文中的核心專有名詞、學術術語、縮寫或化學／胺基酸／物理代號，首次出現時必須保留英文並緊接括號中文，統一採『English（中文）』格式（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）、Mesial（近心側）、Arg（精胺酸）），嚴禁只翻中文而遺漏原文關鍵詞，也嚴禁裸露未附中文說明的英文術語。",
-          "3. 【非必要不放圖、支援多圖合併與圖說防胡說鐵律】：若原文頁面僅為純文字或該圖非理解核心考點所必需，請設 needsImage=false；若該頁含關鍵圖表、結構式、代謝路徑或解剖圖譜，設 needsImage=true 並填 sourcePage（若本篇合併了跨頁概念且需同時附多張圖，請在 sourcePages 填最多 4 個頁碼，並將主圖填於 sourcePage），於文末單獨分段附上「🖼️ 這張原文怎麼看：」（多格投影片請標明「左上／右下」或小圖標題方便對位）。【圖說防胡說鐵律】：只准描述你能 100% 清晰辨識的區域、圖表主旨與明確文字標註；凡圖中細線箭頭、虛線指向、正負號、微小數值或密集解剖構造只要有任何模糊或不確定，**嚴禁硬猜方向或憑印象腦補**，必須老實寫明「圖中細部箭頭／微小標註請點開大圖核對」。",
-          "4. quote 欄位可視需要附上一則 20~50 字的同學或教授幽默吐槽／金句引文（author、avatar、text）呼應重點（無畫龍點睛效果或極簡模式可直接省略）。",
-          "5. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），題幹帶情境感、選項具誘答力、exp 寫出清楚解析。",
-          "6. 【段落與排版】：" + densityCfg.structureRule + " 若有附圖必單獨分段「🖼️ 這張原文怎麼看：」，只導讀清晰可辨的區塊與標註，細線箭頭若不確定必老實註明請點開大圖核對、絕不硬猜。",
-          "7. 【公式排版與格式規範】：嚴禁內文輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤（斜體一律用 Markdown `*斜體*`，粗體用 `**粗體**`）。遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，須依學科語意與附圖核對並補齊 PDF 純文字抽取常遺漏的根號（`\\\\sqrt{...}`）、分式、次方與上下標，並使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中所有反斜線皆須正確雙重跳脫（例如 \\\\sqrt、\\\\frac、\\\\Delta、\\\\theta），一般純文字與單位維持普通字元即可。",
-          "8. 【詳細補充（threads）規則】：" + densityCfg.threadRule + " 【嚴禁跨貼文重複鐵律】：整章先切清各篇貼文互不重疊的知識點邊界；threads 只准「縱向深挖本則貼文細節」，嚴禁劇透或複述同章其他貼文！同樣遵守『English（中文）』雙語鐵律與 LaTeX 雙重跳脫。",
-          (function () {
-            try {
-              var fbList = typeof getPostFeedbacks === "function" ? getPostFeedbacks() : [];
-              var tagCountMap = {};
-              fbList.forEach(function (fb) {
-                if (fb && Array.isArray(fb.tags)) {
-                  fb.tags.forEach(function (t) {
-                    var cleanT = String(t || "").replace(/^[^\w\u4e00-\u9fa5]+/, "").trim() || t;
-                    tagCountMap[cleanT] = (tagCountMap[cleanT] || 0) + 1;
-                  });
-                }
-              });
-              var topTags = Object.keys(tagCountMap).sort(function (a, b) {
-                return tagCountMap[b] - tagCountMap[a];
-              }).filter(function (t) {
-                return !((activeDensity === "D1" || activeDensity === "D2") && t === "篇數太多");
-              }).slice(0, 3);
-              if (topTags.length > 0) {
-                var tagMap = {
-                  "篇數太多": "合併次要細碎考點、精簡每章篇數"
-                };
-                var mapped = topTags.map(function (t) {
-                  return tagMap[t] || t;
+        const feedbackTags = (function () {
+          try {
+            var fbList = typeof getPostFeedbacks === "function" ? getPostFeedbacks() : [];
+            var tagCountMap = {};
+            fbList.forEach(function (fb) {
+              if (fb && Array.isArray(fb.tags)) {
+                fb.tags.forEach(function (t) {
+                  var cleanT = String(t || "").replace(/^[^\w\u4e00-\u9fa5]+/, "").trim() || t;
+                  tagCountMap[cleanT] = (tagCountMap[cleanT] || 0) + 1;
                 });
-                return "回饋禁令（" + mapped.join("；") + "）";
               }
-            } catch (e) {}
-            return "";
-          })(),
-        ]
-          .filter(Boolean)
-          .join("\n\n");
+            });
+            return Object.keys(tagCountMap).sort(function (a, b) {
+              return tagCountMap[b] - tagCountMap[a];
+            }).filter(function (t) {
+              return !((activeDensity === "D1" || activeDensity === "D2") && t === "篇數太多");
+            }).slice(0, 3);
+          } catch (e) {
+            return [];
+          }
+        })();
+        const prompt = XS_PROMPTS.buildGenPostsPrompt({
+          title: title,
+          startPage: ch.startPage,
+          endPage: ch.endPage,
+          rawText: rawText,
+          density: activeDensity,
+          softMaxPosts: softMaxPosts,
+          targetCount: targetCount,
+          ratio: ratio,
+          currentCount: currentCount,
+          isScannedOnlyCh: isScannedOnlyCh,
+          isExerciseCh: isExerciseCh,
+          candidatePages: candidatePages,
+          skippedPages: imgPick.skipped,
+          feedbackTags: feedbackTags,
+        });
         const imageParts = [];
         if (candidatePages.length > 0) {
           const cnt = candidatePages.length;
@@ -11806,168 +10581,16 @@
   const resplittingBookIds = new Set();
 
   function parseLosslessPagesFromChapters(selectedItems) {
-    const pageMap = {};
-    const orderedKeys = [];
-    const ensureEntry = function (pgNum) {
-      if (!pageMap[pgNum]) {
-        pageMap[pgNum] = { pageNum: pgNum, texts: [], isScanned: false, hasVisual: false };
-        orderedKeys.push(pgNum);
-      }
-      return pageMap[pgNum];
-    };
-    selectedItems.forEach(function (item) {
-      const chMeta = item.chMeta || {};
-      const cache = item.cache || {};
-      const raw = String(cache.rawText || "");
-      const scannedSet = new Set(Array.isArray(chMeta.scannedPages) ? chMeta.scannedPages.map(Number) : []);
-      const visualSet = new Set(Array.isArray(chMeta.visualPages) ? chMeta.visualPages.map(Number) : []);
-      const markerRe = /^===\s*\[PAGE\s+(\d+)\]\s*===\s*$/gm;
-      const matches = [];
-      let m;
-      while ((m = markerRe.exec(raw)) !== null) {
-        matches.push({ pageNum: parseInt(m[1], 10), start: m.index, end: markerRe.lastIndex });
-      }
-      if (matches.length > 0) {
-        for (let i = 0; i < matches.length; i++) {
-          const cur = matches[i];
-          const nextStart = i + 1 < matches.length ? matches[i + 1].start : raw.length;
-          const body = raw.slice(cur.end, nextStart).trim();
-          const entry = ensureEntry(cur.pageNum);
-          if (body && entry.texts.indexOf(body) === -1) entry.texts.push(body);
-          if (scannedSet.has(cur.pageNum)) entry.isScanned = true;
-          if (visualSet.has(cur.pageNum)) entry.hasVisual = true;
-        }
-      } else if (raw.trim()) {
-        const sp = parseInt(chMeta.startPage, 10) || 1;
-        const entry = ensureEntry(sp);
-        if (entry.texts.indexOf(raw.trim()) === -1) entry.texts.push(raw.trim());
-      }
-      if (cache.pageImages) {
-        Object.keys(cache.pageImages).forEach(function (pgStr) {
-          const pn = parseInt(pgStr, 10);
-          if (!isNaN(pn)) {
-            const entry = ensureEntry(pn);
-            entry.hasVisual = true;
-            if (scannedSet.has(pn)) entry.isScanned = true;
-          }
-        });
-      }
-    });
-    orderedKeys.sort(function (a, b) { return a - b; });
-    return orderedKeys.map(function (pn) {
-      const e = pageMap[pn];
-      const text = e.texts.join("\n\n").trim();
-      const isScanned = e.isScanned || (text.replace(/\s+/g, "").length < 60 && e.hasVisual);
-      return { pageNum: pn, text: text, isScanned: isScanned, hasVisual: e.hasVisual };
-    });
+    return XS_PDF_SPLIT.parseLosslessPagesFromChapters(selectedItems);
   }
-
   function partitionPagesBalanced(pageEntries, targetY) {
-    const n = pageEntries.length;
-    if (n === 0 || targetY <= 0) return [];
-    const k = Math.min(targetY, n);
-    const weights = pageEntries.map(function (pg) { return Math.max(200, pg.text.length || 450); });
-    const totalW = weights.reduce(function (a, b) { return a + b; }, 0);
-    const groups = [];
-    let curStart = 0, cumBefore = 0;
-    for (let g = 0; g < k; g++) {
-      if (g === k - 1) { groups.push(pageEntries.slice(curStart)); break; }
-      const targetCum = (totalW * (g + 1)) / k;
-      const maxEnd = n - (k - g);
-      let bestEnd = curStart, acc = cumBefore;
-      for (let i = curStart; i <= maxEnd; i++) {
-        acc += weights[i];
-        bestEnd = i;
-        if (acc >= targetCum) break;
-      }
-      groups.push(pageEntries.slice(curStart, bestEnd + 1));
-      cumBefore = acc;
-      curStart = bestEnd + 1;
-    }
-    return groups;
+    return XS_PDF_SPLIT.partitionPagesBalanced(pageEntries, targetY);
   }
-
   function splitPagesIntoSubChunks(pageEntries, targetY) {
-    const segments = [];
-    pageEntries.forEach(function (pg) {
-      const lines = pg.text.split(/\r?\n/);
-      let buf = [];
-      lines.forEach(function (ln) {
-        buf.push(ln);
-        const t = ln.trim();
-        if (t === "" || /[。！？\.?!]$/.test(t)) {
-          const joined = buf.join("\n").trim();
-          if (joined) segments.push({ pageNum: pg.pageNum, text: joined });
-          buf = [];
-        }
-      });
-      if (buf.length) {
-        const joined = buf.join("\n").trim();
-        if (joined) segments.push({ pageNum: pg.pageNum, text: joined });
-      }
-      if (!pg.text.trim()) segments.push({ pageNum: pg.pageNum, text: "" });
-    });
-    if (segments.length < targetY) {
-      const fullText = pageEntries.map(function (pg) { return pg.text; }).join("\n\n").trim();
-      const firstP = pageEntries[0] ? pageEntries[0].pageNum : 1;
-      const lastP = pageEntries[pageEntries.length - 1] ? pageEntries[pageEntries.length - 1].pageNum : firstP;
-      const chunks = [];
-      const step = Math.max(1, Math.ceil(fullText.length / targetY));
-      for (let i = 0; i < targetY; i++) {
-        const part = fullText.slice(i * step, i === targetY - 1 ? fullText.length : (i + 1) * step).trim();
-        chunks.push({ startPage: firstP, endPage: lastP, rawText: "=== [PAGE " + firstP + "] ===\n" + part });
-      }
-      return chunks;
-    }
-    const weights = segments.map(function (s) { return Math.max(30, s.text.length); });
-    const totalW = weights.reduce(function (a, b) { return a + b; }, 0);
-    const out = [];
-    let cur = 0, cum = 0;
-    for (let g = 0; g < targetY; g++) {
-      const endLimit = segments.length - (targetY - g);
-      let endIdx = g === targetY - 1 ? segments.length - 1 : cur;
-      if (g < targetY - 1) {
-        const goal = (totalW * (g + 1)) / targetY;
-        let acc = cum;
-        for (let i = cur; i <= endLimit; i++) {
-          acc += weights[i];
-          endIdx = i;
-          if (acc >= goal) break;
-        }
-        cum = acc;
-      }
-      const slice = segments.slice(cur, endIdx + 1);
-      const startP = slice[0].pageNum;
-      const endP = slice[slice.length - 1].pageNum;
-      const byPage = [];
-      slice.forEach(function (s) {
-        if (!byPage.length || byPage[byPage.length - 1].pageNum !== s.pageNum) {
-          byPage.push({ pageNum: s.pageNum, parts: [s.text] });
-        } else {
-          byPage[byPage.length - 1].parts.push(s.text);
-        }
-      });
-      const rawText = byPage.map(function (bp) {
-        return "=== [PAGE " + bp.pageNum + "] ===\n" + bp.parts.join("\n").trim();
-      }).join("\n\n").trim();
-      out.push({ startPage: startP, endPage: Math.max(startP, endP), rawText: rawText });
-      cur = endIdx + 1;
-    }
-    return out;
+    return XS_PDF_SPLIT.splitPagesIntoSubChunks(pageEntries, targetY);
   }
-
   function deriveFallbackTitle(rawText, fallbackIdx) {
-    const lines = String(rawText || "")
-      .replace(/^===\s*\[PAGE\s*\d+\]\s*===\s*$/gm, "")
-      .split(/\r?\n/)
-      .map(function (l) { return l.trim(); })
-      .filter(function (l) { return l.length >= 4; });
-    if (lines.length > 0) {
-      const h = detectHeadingOnLines(lines.slice(0, 12));
-      if (h && h.title) return h.title.slice(0, 48);
-      return lines[0].slice(0, 36);
-    }
-    return "重切分章節 " + (fallbackIdx + 1);
+    return XS_PDF_SPLIT.deriveFallbackTitle(rawText, fallbackIdx);
   }
 
   function openChapterResplitModal() {
@@ -12605,60 +11228,21 @@
   window.addEventListener("pagehide", flushOnLeave);
   window.addEventListener("beforeunload", flushOnLeave);
 
-  async function handleAction(action, btn) {
-    const ds = btn ? btn.dataset : {};
-
-    if (action === "open-drawer") openDrawer();
-    else if (action === "apply-app-update") applyAppUpdate();
-    else if (action === "dismiss-app-update") dismissAppUpdateBanner();
-    else if (action === "drive-health-check") runDriveFolderHealthCheck();
-    else if (action === "drive-update-readme") syncDriveReadmeFile(null, { force: true });
-    else if (action === "drive-cleanup-all") runDriveQuickCleanup();
-    else if (action === "drive-folder-switch") switchActiveDriveFolder(ds.folderId);
-    else if (action === "drive-folder-trash") trashDuplicateDriveFolder(ds.folderId);
-    else if (action === "drive-folder-merge-trash") mergeAndTrashDuplicateDriveFolder(ds.folderId);
-    else if (action === "close-drawer") closeDrawer();
-    else if (action === "open-modal") openModal(ds.target);
-    else if (action === "close-modal") closeModal(ds.target);
-    else if (action === "close-dialog") closeCustomDialog();
-    else if (action === "hide-queue") {
-      isQueueBarCollapsed = true;
-      const qBar = document.getElementById("queue-bar");
-      if (qBar) qBar.classList.add("hidden");
-    }
-    else if (action === "nav-home") {
+  const READING_ACTION_HANDLERS = {
+    "nav-home": function (btn, ds) {
       state.view = "home";
       syncTabActiveUI();
       renderFeed(true);
       closeDrawer();
-    } else if (action === "nav-quiz") {
+    
+    },
+    "nav-quiz": function (btn, ds) {
       startRandomQuiz();
       closeDrawer();
-    } else if (action === "open-library") {
-      openModal("library-modal");
-      renderLibraryView();
-      closeDrawer();
-    } else if (action === "open-upload") {
-      openModal("upload-modal");
-      populateUploadFolderSelect();
-    } else if (action === "open-settings") {
-      openModal("settings-modal");
-      if (ds.stab) switchStab(ds.stab);
-      closeDrawer();
-    } else if (action === "open-faq") {
-      openModal("settings-modal");
-      switchStab("faq");
-      closeDrawer();
-    } else if (action === "open-guide") {
-      openModal("settings-modal");
-      switchStab("faq");
-      closeDrawer();
-    } else if (action === "open-profile") {
-      openProfileModal();
-      closeDrawer();
-    } else if (action === "open-progress-modal") {
-      openProgressModal();
-    } else if (action === "jump-progress-chapter") {
+    
+    },
+    "open-progress-modal": function (btn, ds) { openProgressModal(); },
+    "jump-progress-chapter": function (btn, ds) {
       const chIdx = parseInt(ds.ch, 10);
       const targetBookId = ds.bookId || state.currentBookId;
       const _b = ds.bookId
@@ -12679,11 +11263,11 @@
           pregenNextChapterDeep(_b.id, state.selectedChapterIdx);
         }, 1500);
       }
-    } else if (action === "manual-auto-next") {
-      await handleAutoNextChapter(true);
-    } else if (action === "waiting-smart-quiz") {
-      startSmartFillerQuiz();
-    } else if (action === "waiting-goto-filler") {
+    
+    },
+    "manual-auto-next": async function (btn, ds) { await handleAutoNextChapter(true); },
+    "waiting-smart-quiz": function (btn, ds) { startSmartFillerQuiz(); },
+    "waiting-goto-filler": async function (btn, ds) {
       const targetBookId = ds.bookId;
       const targetCh = parseInt(ds.ch, 10);
       const waitBookId = ds.waitBookId;
@@ -12707,60 +11291,14 @@
         showToast("已記住原章節，生好後滑完本章將自動接回");
         await jumpToBookChapter(targetBookId, targetCh);
       }
-    } else if (action === "gen-status-hint" || action === "open-gen-queue-modal" || action === "open-gen-error-modal") {
-      openModal("settings-modal");
-      switchStab("queue");
-    } else if (action === "queue-stop-all") {
-      lastGenStoppedAt = Date.now();
-      genAbortRequested = true;
-      genEpoch++;
-      if (activeGenAbortCtrl) { try { activeGenAbortCtrl.abort(); } catch (_) {} }
-      if (activeGenTask) {
-        const pausedTask = activeGenTask;
-        activeGenTask = null;
-        activeGenAbortCtrl = null;
-        const dup = genQueue.some(function (t) { return String(t.bookId) === String(pausedTask.bookId) && Number(t.chapterIdx) === Number(pausedTask.chapterIdx); });
-        if (!dup) genQueue.unshift(pausedTask);
-      }
-      saveGenQueueSnapshot();
-      refreshGenerationUI();
-      if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
-      showToast("已暫停生成，可隨時點「繼續執行」續跑");
-    } else if (action === "queue-abort-active") {
-      abortActiveGenTask();
-    } else if (action === "queue-remove-item") {
-      if (ds.qidx !== undefined && ds.qidx !== "") {
-        const qIdx = parseInt(ds.qidx, 10);
-        if (!isNaN(qIdx) && qIdx >= 0 && qIdx < genQueue.length) {
-          genQueue.splice(qIdx, 1);
-          saveGenQueueSnapshot(); refreshGenerationUI();
-          if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
-        }
-      }
-    } else if (action === "retry-wait-ch") {
-      retryWaitChapter(ds.bookId, ds.ch);
-    } else if (action === "open-edit-profile") {
-      openModal("edit-profile-modal");
-      prefillEditProfile();
-    } else if (action === "save-profile") saveProfile();
-    else if (action === "toggle-theme") toggleTheme();
-    else if (action === "toggle-mask") toggleMask();
-    else if (action === "open-reels") {
+    
+    },
+    "open-reels": function (btn, ds) {
       openModal("reels-modal");
       updateReelsModalUI();
-    } else if (action === "open-chapter-resplit") {
-      openChapterResplitModal();
-    } else if (action === "copy-gen-error-log") {
-      const txt = typeof getGenErrorReportText === "function" ? getGenErrorReportText() : "";
-      copyText(txt);
-      showToast("已複製生成報錯診斷報告");
-    } else if (action === "retry-failed-gen") {
-      retryFailedGenTasks();
-      if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
-    } else if (action === "set-push-mode") setPushMode(ds.mode);
-    else if (action === "set-gen-density") setGenDensity(ds.density);
-    else if (action === "set-push-freq") setPushFreq(parseInt(ds.freq, 10));
-    else if (action === "switch-tab") {
+    
+    },
+    "switch-tab": function (btn, ds) {
       const _targetTab = ds.tab === "mastered" ? "recommend" : ds.tab;
       if (state.activeTab === "recommend" && _targetTab !== "recommend") {
         captureCurrentReadingAnchor();
@@ -12778,7 +11316,9 @@
           });
         });
       }
-    } else if (action === "select-ch") {
+    
+    },
+    "select-ch": function (btn, ds) {
       state.selectedChapterIdx = parseInt(ds.ch, 10);
       renderChapterBar();
       renderFeed(true);
@@ -12789,68 +11329,9 @@
           pregenNextChapterDeep(curBook.id, state.selectedChapterIdx);
         }, 1500);
       }
-    } else if (action === "switch-stab") switchStab(ds.stab);
-    else if (action === "open-settings-queue") { openModal("settings-modal"); switchStab("queue"); }
-    else if (action === "queue-move-top") {
-      const qIdx = parseInt(ds.qidx, 10);
-      if (!isNaN(qIdx) && qIdx > 0 && qIdx < genQueue.length) {
-        reorderGenQueue(qIdx, 0);
-        showToast("已將該章節置頂插隊");
-      }
-    } else if (action === "queue-clear-all") {
-      if (!genQueue.length) {
-        showToast("待生成佇列目前為空");
-        return;
-      }
-      if (!confirm("確定要清空待生成佇列中的 " + genQueue.length + " 個章節嗎？\n（不影響已生成的貼文與正在執行中的章節）")) {
-        return;
-      }
-      genQueue.length = 0; settingsQueueShowAll = false; saveGenQueueSnapshot(); refreshGenerationUI(); renderSettingsQueueTab();
-      showToast("已清空待生成佇列");
-    } else if (action === "queue-show-all") {
-      settingsQueueShowAll = true; renderSettingsQueueTab();
-    } else if (action === "queue-collapse-list") {
-      settingsQueueShowAll = false; renderSettingsQueueTab();
-    } else if (action === "queue-resume-all") { resumeGenQueue(); }
-    else if (action === "abort-resplit-task") { abortActiveResplit(); }
-    else if (action === "queue-clear-errors") {
-      clearGenErrorLogs();
-      renderSettingsQueueTab();
-    }
-    else if (action === "copy-gas") copyGasCode();
-    else if (action === "toggle-gas") toggleGasPreview();
-    else if (action === "drive-connect") handleDriveConnect(btn);
-    else if (action === "copy-sync-package") copySyncPackage();
-    else if (action === "paste-sync-package") pasteSyncPackage();
-    else if (action === "confirm-restore-package")
-      handleConfirmRestorePackage(btn);
-    else if (action === "drive-push") handleDrivePush(btn);
-    else if (action === "drive-pull") handleDrivePull({ btn: btn });
-    else if (action === "create-tm-snapshot") {
-      await runWithBusyButton("create-tm-snapshot", {
-        btn: btn,
-        selector: '[data-action="create-tm-snapshot"]',
-        busyLabel: "建立還原點中...",
-        busyToast: "正在建立本機還原點，請稍候..."
-      }, async function () {
-        await saveTimeMachineSnapshot("手動建立還原點", { force: true });
-        renderTimeMachineUI();
-        showToast("已建立本機時光機還原點");
-      });
-    } else if (action === "restore-tm-snapshot") {
-      await restoreTimeMachineSnapshot(ds.snapId, btn);
-    }
-    else if (action === "download-html") downloadHtmlFile();
-    else if (action === "archive-html-drive") archiveHtmlToDrive(btn);
-    else if (action === "export-json-full") exportJsonFull(btn);
-    else if (action === "export-json-lite") exportJsonLite(btn);
-    else if (action === "trigger-import-json") {
-      const fi = document.getElementById("lib-import-input");
-      if (fi) fi.click();
-    } else if (action === "run-selftest") await runSelfTest(btn);
-    else if (action === "open-reset-dialog") openResetDialog();
-    else if (action === "confirm-reset-all") confirmResetAll();
-    else if (action === "slot-refresh") {
+    
+    },
+    "slot-refresh": function (btn, ds) {
       const reel1 = document.getElementById("reel-1");
       const reel2 = document.getElementById("reel-2");
       const reel3 = document.getElementById("reel-3");
@@ -12891,7 +11372,9 @@
           if (banner) banner.classList.add("hidden");
         }, 1800);
       }, 600);
-    } else if (action === "like") {
+    
+    },
+    "like": function (btn, ds) {
       const pid = ds && ds.id;
       if (!pid) return;
       if (!state.likes || typeof state.likes !== "object") state.likes = {};
@@ -12908,7 +11391,9 @@
         renderFeed(true);
         window.scrollTo(0, _sy);
       }
-    } else if (action === "rt") {
+    
+    },
+    "rt": function (btn, ds) {
       const pid = ds && ds.id;
       if (!pid) return;
       if (!state.retweets || typeof state.retweets !== "object") state.retweets = {};
@@ -12925,7 +11410,10 @@
         renderFeed(true);
         window.scrollTo(0, _sy);
       }
-    } else if (action === "bookmark" || action === "bm") {
+    
+    },
+    // shared: bookmark, bm
+    "bookmark": function (btn, ds) {
       const pid = ds && ds.id;
       if (!pid) return;
       if (!state.bookmarks || typeof state.bookmarks !== "object") state.bookmarks = {};
@@ -12947,34 +11435,42 @@
         renderFeed(true);
         window.scrollTo(0, _sy);
       }
-    } else if (action === "quiz") {
-      openQuizModal(ds.id);
-    } else if (action === "quiz-answer") {
+    
+    },
+    "bm": function (btn, ds) { return ACTION_HANDLERS["bookmark"](btn, ds); },
+    "quiz": function (btn, ds) { openQuizModal(ds.id); },
+    "quiz-answer": function (btn, ds) {
       handleQuizAnswer(
         ds.postId,
         parseInt(ds.qi, 10),
         parseInt(ds.oi, 10),
         btn,
       );
-    } else if (action === "reels-answer") {
-      handleReelsAnswer(btn);
-    } else if (action === "open-lightbox") {
+    
+    },
+    "reels-answer": function (btn, ds) { handleReelsAnswer(btn); },
+    "open-lightbox": function (btn, ds) {
       const imgEl = btn && btn.querySelector("img");
       const fallbackSrc = imgEl ? (imgEl.currentSrc || imgEl.getAttribute("src") || "") : "";
       openLightbox(ds.id, ds.imgGuide, fallbackSrc, btn, ds.page ? parseInt(ds.page, 10) : null);
-    } else if (action === "toggle-lightbox-guide") {
-      toggleLightboxGuide();
-    } else if (action === "lb-go-quiz") {
+    
+    },
+    "toggle-lightbox-guide": function (btn, ds) { toggleLightboxGuide(); },
+    "lb-go-quiz": function (btn, ds) {
       closeModal("lightbox-modal");
       if (currentLightboxPostId) openQuizModal(currentLightboxPostId);
-    } else if (action === "toggle-fb") {
+    
+    },
+    "toggle-fb": function (btn, ds) {
       const pid = ds && ds.id;
       if (!pid) return;
       const panel = document.getElementById("fb-panel-" + pid);
       if (panel) {
         panel.classList.toggle("hidden");
       }
-    } else if (action === "toggle-fb-tag") {
+    
+    },
+    "toggle-fb-tag": function (btn, ds) {
       const pid = ds.id;
       const tag = ds.tag;
       const panel = document.getElementById("fb-panel-" + pid);
@@ -13001,7 +11497,9 @@
         savePostFeedback(pid, tags, note, meta);
         showToast("回饋標籤已更新");
       }
-    } else if (action === "save-fb") {
+    
+    },
+    "save-fb": function (btn, ds) {
       const pid = ds.id;
       const panel = document.getElementById("fb-panel-" + pid);
       if (panel) {
@@ -13016,29 +11514,9 @@
         savePostFeedback(pid, tags, note, meta);
         showToast("備註與回饋已成功儲存！");
       }
-    } else if (action === "toggle-mute-toast") {
-      const on = btn
-        ? !!btn.checked
-        : localStorage.getItem("xstudy_mute_toasts") === "0";
-      localStorage.setItem("xstudy_mute_toasts", on ? "1" : "0");
-    } else if (action === "toggle-pregen-deep") {
-      const on =
-        btn && btn.type === "checkbox"
-          ? !!btn.checked
-          : !isPregenDeepEnabled();
-      localStorage.setItem("xstudy_pregen_deep", on ? "1" : "0");
-      document
-        .querySelectorAll("[data-action=toggle-pregen-deep]")
-        .forEach(function (el) {
-          if (el.type === "checkbox") el.checked = on;
-        });
-      showToast(on ? "已開啟背景預生下一章『詳細資訊』" : "已關閉背景預生『詳細資訊』");
-      if (on) {
-        setTimeout(function () {
-          pregenNextChapterDeep(state.currentBookId, state.selectedChapterIdx);
-        }, 300);
-      }
-    } else if (action === "next-chapter") {
+    
+    },
+    "next-chapter": function (btn, ds) {
       const _b = getCurrentBook();
       if (_b && _b.chapters && _b.chapters.length) {
         const _nextInfo =
@@ -13057,7 +11535,9 @@
           }, 1500);
         } else showToast("已是本書最後一章");
       }
-    } else if (action === "replay-chapter") {
+    
+    },
+    "replay-chapter": function (btn, ds) {
       const _b = getCurrentBook();
       if (_b && state.selectedChapterIdx >= 0)
         bumpChapterRound(_b.id, state.selectedChapterIdx);
@@ -13065,7 +11545,9 @@
       window._userClickedGoToTop = true;
       renderFeed(true);
       window.scrollTo({ top: 0, behavior: "smooth" });
-    } else if (action === "toggle-auto-next-ch") {
+    
+    },
+    "toggle-auto-next-ch": function (btn, ds) {
       const on =
         btn && btn.type === "checkbox"
           ? !!btn.checked
@@ -13090,146 +11572,9 @@
           sentinel.title = "點擊手動載入下一章";
         }
       }
-    } else if (action === "open-ch-menu") {
-      const existing = document.getElementById("ch-popover-menu");
-      if (existing) {
-        closeChPopover();
-        return;
-      }
-      closeChPopover();
-      const bookId = ds.bookId || (getCurrentBook() ? getCurrentBook().id : state.currentBookId);
-      const chIdx = parseInt(ds.ch, 10);
-      const book = state.books.find(function(b) { return String(b.id) === String(bookId); });
-      if (!book) return;
-      const ch = book.chapters.find(function(c, i) {
-        const idx = c.index !== undefined && c.index !== null ? c.index : (c.idx !== undefined && c.idx !== null ? c.idx : i);
-        return idx === chIdx;
-      });
-      if (!ch) return;
-      const statKey = chKey(bookId, chIdx);
-      const chStat = (state.chapterStats && state.chapterStats[statKey]) || {};
-      const chRounds = chStat.rounds || 0;
-      const hasRecord = chRounds > 0 || (chStat.answered || 0) > 0;
-
-      const pencilIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
-      const cycleIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>';
-      const trashIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
-
-      const _chCache = chapterCache[statKey];
-      const _chReady = (_chCache && Array.isArray(_chCache.posts) && _chCache.posts.length > 0) || (ch.postCount || 0) > 0;
-      const checkIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>';
-      let menuHtml = [
-        '  <button class="x-menu-item" data-action="menu-rename-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + pencilIcon + ' 重新命名章節（含 AI）</button>',
-        '  <button class="x-menu-item" data-action="menu-regen-density" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + cycleIcon + ' 換密度重寫（D1–D5）</button>',
-      ];
-      if (_chReady) {
-        menuHtml.push('  <button class="x-menu-item" data-action="menu-audit-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + checkIcon + ' 覆蓋率體檢（含頁圖）</button>');
-      }
-      if (hasRecord) {
-        menuHtml.push('  <button class="x-menu-item danger" data-action="menu-reset-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + trashIcon + ' 複習進度歸零</button>');
-      }
-
-      const popover = document.createElement("div");
-      popover.id = "ch-popover-menu";
-      popover.className = "x-popover-menu";
-      popover.innerHTML = menuHtml.join("");
-      document.body.appendChild(popover);
-
-      if (btn && typeof btn.getBoundingClientRect === "function") {
-        const rect = btn.getBoundingClientRect();
-        const cz = parseFloat(getComputedStyle(popover).zoom) || 1;
-        const vv = window.visualViewport;
-        const vvOk = !!(vv && Math.abs((vv.scale || 1) - 1) < 0.01);
-        const vw = (vvOk && vv.width) ? vv.width : window.innerWidth;
-        const vh = (vvOk && vv.height) ? vv.height : window.innerHeight;
-        const vvTop = vvOk ? (vv.offsetTop || 0) : 0;
-        const vvLeft = vvOk ? (vv.offsetLeft || 0) : 0;
-        const _saProbe = document.createElement("div");
-        _saProbe.style.cssText = "position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);";
-        document.body.appendChild(_saProbe);
-        const _sa = getComputedStyle(_saProbe);
-        const safeLeft = vvLeft + Math.max(12, parseFloat(_sa.paddingLeft) || 0);
-        const safeRight = vvLeft + vw - Math.max(12, parseFloat(_sa.paddingRight) || 0);
-        const safeTop = vvTop + Math.max(12, parseFloat(_sa.paddingTop) || 0);
-        const safeBottom = vvTop + vh - Math.max(12, parseFloat(_sa.paddingBottom) || 0);
-        if (_saProbe.parentNode) _saProbe.parentNode.removeChild(_saProbe);
-        const availW = Math.max(120, Math.floor((safeRight - safeLeft) / cz));
-        const capW = Math.min(240, availW);
-        popover.style.minWidth = Math.min(172, capW) + "px";
-        popover.style.maxWidth = capW + "px";
-        popover.style.maxHeight = Math.max(80, Math.floor((safeBottom - safeTop) / cz)) + "px";
-        const pRect = popover.getBoundingClientRect();
-        let left = rect.left;
-        let top = rect.bottom + 6;
-        if (left + pRect.width > safeRight) {
-          left = safeRight - pRect.width;
-        }
-        if (left < safeLeft) left = safeLeft;
-        if (top + pRect.height > safeBottom) {
-          top = rect.top - pRect.height - 6;
-        }
-        if (top < safeTop) top = safeTop;
-        if (top + pRect.height > safeBottom) {
-          top = Math.max(safeTop, safeBottom - pRect.height);
-        }
-        popover.style.left = (left / cz) + "px";
-        popover.style.top = (top / cz) + "px";
-      }
-    } else if (action === "menu-rename-ch") {
-      closeChPopover();
-      closeCustomDialog();
-      openRenameChapterDialog(ds.bookId, parseInt(ds.ch, 10));
-    } else if (action === "menu-gen-ch") {
-      closeChPopover();
-      closeCustomDialog();
-      const btnObj = { dataset: { bookId: ds.bookId, ch: ds.ch } };
-      handleAction("gen-ch", btnObj);
-    } else if (action === "menu-regen-density") {
-      closeChPopover();
-      openRegenDensityDialog(ds.bookId, parseInt(ds.ch, 10));
-    } else if (action === "pick-regen-density") {
-      const code = normalizeGenDensity(ds.density);
-      window._pendingRegenDensity = code;
-      document.querySelectorAll('[data-action="pick-regen-density"]').forEach(function (b) {
-        b.classList.toggle("active", b.dataset && b.dataset.density === code);
-      });
-      const descEl = document.getElementById("regen-density-desc");
-      if (descEl) descEl.textContent = GEN_DENSITY_PRESETS[code].desc;
-    } else if (action === "confirm-regen-density") {
-      const bookId = ds.bookId;
-      const chIdx = parseInt(ds.ch, 10);
-      const chosen = normalizeGenDensity(window._pendingRegenDensity || state.genDensity);
-      const book = (state.books || []).find(function (b) { return String(b.id) === String(bookId); });
-      closeCustomDialog();
-      if (book && !isNaN(chIdx)) {
-        const ch = findChapterByIdx(book, chIdx);
-        const cache = chapterCache[chKey(book.id, chIdx)] || null;
-        if (cache) cache.posts = [];
-        if (ch) {
-          ch.postCount = 0;
-          if (ch.status === "ready") ch.status = "pending";
-        }
-        persistIndexOnly();
-        enqueueChapters(book.id, [chIdx], { force: true, priority: true, density: chosen });
-        showToast("已排入以「" + GEN_DENSITY_PRESETS[chosen].label + "」重寫本章");
-      }
-    } else if (action === "menu-audit-ch") {
-      closeChPopover();
-      auditChapterCoverage(ds.bookId, parseInt(ds.ch, 10), null);
-    } else if (action === "audit-ch-coverage") {
-      auditChapterCoverage(ds.bookId, parseInt(ds.ch, 10), btn);
-    } else if (action === "view-ch-coverage") {
-      openCoverageAuditDialog(ds.bookId, parseInt(ds.ch, 10));
-    } else if (action === "view-ch-omitted") {
-      openChapterOmittedDialog(ds.bookId, parseInt(ds.ch, 10));
-    } else if (action === "close-ch-dialog") {
-      closeCustomDialog();
-    } else if (action === "menu-reset-ch") {
-      closeChPopover();
-      closeCustomDialog();
-      const btnObj = { dataset: { bookId: ds.bookId, ch: ds.ch } };
-      handleAction("reset-ch-rounds", btnObj);
-    } else if (action === "deep") {
+    
+    },
+    "deep": async function (btn, ds) {
       if (btn && (btn.disabled || btn.dataset.loading === "1")) return;
       const pid = ds.id;
       if (window._deepGeneratingIds.has(pid)) {
@@ -13449,13 +11794,387 @@
           }
         }
       }
-    } else if (action === "lib-filter-folder") {
+    
+    },
+  };
+
+  const CHAPTER_ACTION_HANDLERS = {
+    "open-chapter-resplit": function (btn, ds) { openChapterResplitModal(); },
+    "open-ch-menu": function (btn, ds) {
+      const existing = document.getElementById("ch-popover-menu");
+      if (existing) {
+        closeChPopover();
+        return;
+      }
+      closeChPopover();
+      const bookId = ds.bookId || (getCurrentBook() ? getCurrentBook().id : state.currentBookId);
+      const chIdx = parseInt(ds.ch, 10);
+      const book = state.books.find(function(b) { return String(b.id) === String(bookId); });
+      if (!book) return;
+      const ch = book.chapters.find(function(c, i) {
+        const idx = c.index !== undefined && c.index !== null ? c.index : (c.idx !== undefined && c.idx !== null ? c.idx : i);
+        return idx === chIdx;
+      });
+      if (!ch) return;
+      const statKey = chKey(bookId, chIdx);
+      const chStat = (state.chapterStats && state.chapterStats[statKey]) || {};
+      const chRounds = chStat.rounds || 0;
+      const hasRecord = chRounds > 0 || (chStat.answered || 0) > 0;
+
+      const pencilIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
+      const cycleIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>';
+      const trashIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
+
+      const _chCache = chapterCache[statKey];
+      const _chReady = (_chCache && Array.isArray(_chCache.posts) && _chCache.posts.length > 0) || (ch.postCount || 0) > 0;
+      const checkIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>';
+      let menuHtml = [
+        '  <button class="x-menu-item" data-action="menu-rename-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + pencilIcon + ' 重新命名章節（含 AI）</button>',
+        '  <button class="x-menu-item" data-action="menu-regen-density" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + cycleIcon + ' 換密度重寫（D1–D5）</button>',
+      ];
+      if (_chReady) {
+        menuHtml.push('  <button class="x-menu-item" data-action="menu-audit-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + checkIcon + ' 覆蓋率體檢（含頁圖）</button>');
+      }
+      if (hasRecord) {
+        menuHtml.push('  <button class="x-menu-item danger" data-action="menu-reset-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + trashIcon + ' 複習進度歸零</button>');
+      }
+
+      const popover = document.createElement("div");
+      popover.id = "ch-popover-menu";
+      popover.className = "x-popover-menu";
+      popover.innerHTML = menuHtml.join("");
+      document.body.appendChild(popover);
+
+      if (btn && typeof btn.getBoundingClientRect === "function") {
+        const rect = btn.getBoundingClientRect();
+        const cz = parseFloat(getComputedStyle(popover).zoom) || 1;
+        const vv = window.visualViewport;
+        const vvOk = !!(vv && Math.abs((vv.scale || 1) - 1) < 0.01);
+        const vw = (vvOk && vv.width) ? vv.width : window.innerWidth;
+        const vh = (vvOk && vv.height) ? vv.height : window.innerHeight;
+        const vvTop = vvOk ? (vv.offsetTop || 0) : 0;
+        const vvLeft = vvOk ? (vv.offsetLeft || 0) : 0;
+        const _saProbe = document.createElement("div");
+        _saProbe.style.cssText = "position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);";
+        document.body.appendChild(_saProbe);
+        const _sa = getComputedStyle(_saProbe);
+        const safeLeft = vvLeft + Math.max(12, parseFloat(_sa.paddingLeft) || 0);
+        const safeRight = vvLeft + vw - Math.max(12, parseFloat(_sa.paddingRight) || 0);
+        const safeTop = vvTop + Math.max(12, parseFloat(_sa.paddingTop) || 0);
+        const safeBottom = vvTop + vh - Math.max(12, parseFloat(_sa.paddingBottom) || 0);
+        if (_saProbe.parentNode) _saProbe.parentNode.removeChild(_saProbe);
+        const availW = Math.max(120, Math.floor((safeRight - safeLeft) / cz));
+        const capW = Math.min(240, availW);
+        popover.style.minWidth = Math.min(172, capW) + "px";
+        popover.style.maxWidth = capW + "px";
+        popover.style.maxHeight = Math.max(80, Math.floor((safeBottom - safeTop) / cz)) + "px";
+        const pRect = popover.getBoundingClientRect();
+        let left = rect.left;
+        let top = rect.bottom + 6;
+        if (left + pRect.width > safeRight) {
+          left = safeRight - pRect.width;
+        }
+        if (left < safeLeft) left = safeLeft;
+        if (top + pRect.height > safeBottom) {
+          top = rect.top - pRect.height - 6;
+        }
+        if (top < safeTop) top = safeTop;
+        if (top + pRect.height > safeBottom) {
+          top = Math.max(safeTop, safeBottom - pRect.height);
+        }
+        popover.style.left = (left / cz) + "px";
+        popover.style.top = (top / cz) + "px";
+      }
+    
+    },
+    "menu-rename-ch": function (btn, ds) {
+      closeChPopover();
+      closeCustomDialog();
+      openRenameChapterDialog(ds.bookId, parseInt(ds.ch, 10));
+    
+    },
+    "menu-gen-ch": function (btn, ds) {
+      closeChPopover();
+      closeCustomDialog();
+      const btnObj = { dataset: { bookId: ds.bookId, ch: ds.ch } };
+      handleAction("gen-ch", btnObj);
+    
+    },
+    "menu-regen-density": function (btn, ds) {
+      closeChPopover();
+      openRegenDensityDialog(ds.bookId, parseInt(ds.ch, 10));
+    
+    },
+    "pick-regen-density": function (btn, ds) {
+      const code = normalizeGenDensity(ds.density);
+      window._pendingRegenDensity = code;
+      document.querySelectorAll('[data-action="pick-regen-density"]').forEach(function (b) {
+        b.classList.toggle("active", b.dataset && b.dataset.density === code);
+      });
+      const descEl = document.getElementById("regen-density-desc");
+      if (descEl) descEl.textContent = GEN_DENSITY_PRESETS[code].desc;
+    
+    },
+    "confirm-regen-density": function (btn, ds) {
+      const bookId = ds.bookId;
+      const chIdx = parseInt(ds.ch, 10);
+      const chosen = normalizeGenDensity(window._pendingRegenDensity || state.genDensity);
+      const book = (state.books || []).find(function (b) { return String(b.id) === String(bookId); });
+      closeCustomDialog();
+      if (book && !isNaN(chIdx)) {
+        const ch = findChapterByIdx(book, chIdx);
+        const cache = chapterCache[chKey(book.id, chIdx)] || null;
+        if (cache) cache.posts = [];
+        if (ch) {
+          ch.postCount = 0;
+          if (ch.status === "ready") ch.status = "pending";
+        }
+        persistIndexOnly();
+        enqueueChapters(book.id, [chIdx], { force: true, priority: true, density: chosen });
+        showToast("已排入以「" + GEN_DENSITY_PRESETS[chosen].label + "」重寫本章");
+      }
+    
+    },
+    "menu-audit-ch": function (btn, ds) {
+      closeChPopover();
+      auditChapterCoverage(ds.bookId, parseInt(ds.ch, 10), null);
+    
+    },
+    "audit-ch-coverage": function (btn, ds) { auditChapterCoverage(ds.bookId, parseInt(ds.ch, 10), btn); },
+    "view-ch-coverage": function (btn, ds) { openCoverageAuditDialog(ds.bookId, parseInt(ds.ch, 10)); },
+    "view-ch-omitted": function (btn, ds) { openChapterOmittedDialog(ds.bookId, parseInt(ds.ch, 10)); },
+    "close-ch-dialog": function (btn, ds) { closeCustomDialog(); },
+    "menu-reset-ch": function (btn, ds) {
+      closeChPopover();
+      closeCustomDialog();
+      const btnObj = { dataset: { bookId: ds.bookId, ch: ds.ch } };
+      handleAction("reset-ch-rounds", btnObj);
+    
+    },
+    "open-ch": function (btn, ds) {
+      const rawCh =
+        ds.ch !== undefined
+          ? ds.ch
+          : ds.chIdx !== undefined
+            ? ds.chIdx
+            : ds.index;
+      const parsed = parseInt(rawCh, 10);
+      const targetBook = ds.bookId
+        ? (state.books || []).find(function (x) { return String(x.id) === String(ds.bookId); })
+        : getCurrentBook();
+      if (ds.bookId && !targetBook) return;
+      if (targetBook && String(state.currentBookId) !== String(targetBook.id)) {
+        captureCurrentReadingAnchor();
+        state.currentBookId = targetBook.id;
+      }
+      state.selectedChapterIdx = isNaN(parsed) ? 0 : parsed;
+      if (targetBook && Array.isArray(targetBook.chapters) && targetBook.chapters.length > 0 && findChapterPosByIdx(targetBook, state.selectedChapterIdx) < 0) {
+        state.selectedChapterIdx = getChapterIdx(targetBook.chapters[0], 0);
+      }
+      state.activeTab = "recommend";
+      syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
+      persistIndexOnly();
+      syncTabActiveUI();
+      closeModal("library-modal");
+      renderChapterBar();
+      renderFeed(true);
+      const curBook = getCurrentBook();
+      if (curBook && state.selectedChapterIdx >= 0) {
+        setTimeout(function () {
+          pregenNextChapterDeep(curBook.id, state.selectedChapterIdx);
+        }, 1500);
+      }
+    
+    },
+    "gen-ch": function (btn, ds) {
+      const rawCh =
+        ds.ch !== undefined
+          ? ds.ch
+          : ds.chIdx !== undefined
+            ? ds.chIdx
+            : ds.index;
+      const targetBookId = ds.bookId || (getCurrentBook() ? getCurrentBook().id : state.currentBookId);
+      const book = (state.books || []).find(function (x) {
+        return String(x.id) === String(targetBookId);
+      }) || (ds.bookId ? null : getCurrentBook());
+      const bookId = book ? book.id : targetBookId;
+      const chIdx = parseInt(rawCh, 10);
+      if (!book || isNaN(chIdx)) return;
+      const ch = findChapterByIdx(book, chIdx);
+      const cache = chapterCache[chKey(book.id, chIdx)] || null;
+      const posts = cache && Array.isArray(cache.posts) ? cache.posts : [];
+      const hasExistingPosts = (Array.isArray(posts) && posts.length > 0) || (!cache && Number((ch && ch.postCount) || 0) > 0);
+      if (hasExistingPosts) {
+        if (!confirm("本章已有貼文，確定要重新生成覆蓋嗎？")) {
+          return;
+        }
+        if (cache) cache.posts = [];
+        if (ch) {
+          ch.postCount = 0;
+          if (ch.status === "ready") ch.status = "pending";
+        }
+        persistIndexOnly();
+      }
+      enqueueChapters(bookId, [Number(chIdx)]);
+      showToast("已加入生成佇列");
+    
+    },
+    "reset-ch-rounds": function (btn, ds) {
+      const bookId = ds.bookId;
+      const chIdx = parseInt(ds.ch, 10);
+      const b = state.books.find(function (x) {
+        return String(x.id) === String(bookId);
+      });
+      if (b && !isNaN(chIdx) && findChapterByIdx(b, chIdx)) {
+        if (confirm("確定要將此章節的複習輪數歸零嗎？")) {
+          const k = chKey(bookId, chIdx);
+          if (state.chapterStats && state.chapterStats[k]) {
+            state.chapterStats[k].rounds = 0;
+            state.chapterStats[k].answered = 0;
+            state.chapterStats[k].correct = 0;
+          }
+          b.updatedAt = Date.now();
+          persistIndexOnly();
+          if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
+            DriveSync.enqueueIndex();
+          }
+          if (state.activeTab === "chapters") renderChaptersTab();
+          renderChapterBar();
+          updateHeader();
+          showToast("複習輪數已歸零");
+        }
+      }
+    
+    },
+    "ai-ch-title": async function (btn, ds) {
+      const bookId = ds.bookId;
+      const chIdx = parseInt(ds.ch, 10);
+      const book = state.books.find(function(b) { return String(b.id) === String(bookId); });
+      const titleIn = document.getElementById("dlg-ch-title");
+      if (!book || isNaN(chIdx)) return;
+      const ch = findChapterByIdx(book, chIdx);
+      if (!ch) return;
+      const cacheKey = bookId + "_" + chIdx;
+      if (aiChTitleCache.length > 0 && aiChLastKey === cacheKey) {
+        aiChTitleIdx = (aiChTitleIdx + 1) % aiChTitleCache.length;
+        if (titleIn) {
+          titleIn.value = aiChTitleCache[aiChTitleIdx];
+          showToast("已套用章節名：" + aiChTitleCache[aiChTitleIdx]);
+        }
+        if (btn) {
+          btn.textContent = "AI 命名 (" + (aiChTitleIdx + 1) + "/" + aiChTitleCache.length + ")";
+        }
+        return;
+      }
+      const oldBtnText = btn ? btn.textContent : "AI 命名";
+      const busyRes = await runWithBusyButton(
+        "ai-ch-title",
+        {
+          btn: btn,
+          busyLabel: "AI 命名中",
+          busyToast: "AI 正在發想章節標題，請稍候...",
+          preserveTextOnFinish: true,
+        },
+        async function () {
+          try {
+            aiChLastKey = cacheKey;
+        showToast("AI 正在閱讀本章內容並發想標題...");
+        const chData = await ensureChapter(bookId, chIdx);
+        const rawText = chData && chData.rawText ? String(chData.rawText).slice(0, 2500) : "";
+        const postsSummary = chData && Array.isArray(chData.posts) ? chData.posts.map(function(p) { return p.content || p.title || ""; }).join("\n").slice(0, 1500) : "";
+        const schema = {
+          type: "OBJECT",
+          properties: {
+            titles: {
+              type: "ARRAY",
+              items: { type: "STRING" },
+              description: "3個簡潔精準的繁體中文短章節名稱（6-16字）"
+            }
+          },
+          required: ["titles"]
+        };
+        const prompt = `這是一本教材中的某個章節，原標題為「${ch.title}」。以下為該章節的部分原文內容與貼文摘要：\n\n原文前段：\n${rawText}\n\n貼文摘要：\n${postsSummary}\n\n【Prompt 鐵律】\n1. 請根據內容給出 3 個簡潔精準的繁體中文短章節名稱（6–16字）。\n2. 嚴禁敷衍編號（如「第一章」、「Chapter 1」）。\n3. 只回傳 JSON 格式。`;
+        const res = await callGeminiJSON(prompt, schema);
+        if (res && Array.isArray(res.titles) && res.titles.length > 0) {
+          aiChTitleCache = res.titles.map(function(t) { return String(t).trim(); }).filter(Boolean);
+        }
+        if (!aiChTitleCache.length) {
+          aiChTitleCache = [ch.title, "核心精華", "重點解析"];
+        }
+        aiChTitleIdx = 0;
+        if (titleIn && aiChTitleCache.length) {
+          titleIn.value = aiChTitleCache[aiChTitleIdx];
+          showToast("已套用章節名：" + aiChTitleCache[aiChTitleIdx]);
+        }
+          } catch (err) {
+            console.warn("AI Chapter Naming failed:", err);
+            showToast("AI 發想失敗，已使用預設章節名");
+            if (!aiChTitleCache.length) {
+              aiChTitleCache = [ch.title, "核心精華", "重點解析"];
+            }
+            aiChTitleIdx = 0;
+            if (titleIn) {
+              titleIn.value = aiChTitleCache[0];
+            }
+          }
+          return { ok: true };
+        },
+      );
+      if (busyRes && busyRes.busy) return;
+      if (btn && btn.isConnected) {
+        btn.textContent = aiChTitleCache.length > 0 ? "AI 命名 (1/" + aiChTitleCache.length + ")" : oldBtnText;
+      }
+    
+    },
+    "confirm-rename-ch": function (btn, ds) {
+      const bookId = ds.bookId;
+      const chIdx = parseInt(ds.ch, 10);
+      const book = state.books.find(function(b) { return String(b.id) === String(bookId); });
+      const titleIn = document.getElementById("dlg-ch-title");
+      const newTitle = titleIn ? titleIn.value.trim() : "";
+      if (book && newTitle && !isNaN(chIdx)) {
+        const ch = findChapterByIdx(book, chIdx);
+        if (ch) {
+          ch.title = newTitle;
+          book.updatedAt = Date.now();
+          persistIndexOnly();
+          if (typeof persistChapterAndBook === "function") {
+            persistChapterAndBook(book, chIdx);
+          }
+          if (state.activeTab === "chapters" && typeof renderChaptersTab === "function") { renderChaptersTab(); } else { renderFeed(true); }
+          renderChapterBar();
+          updateHeader();
+          closeCustomDialog();
+          showToast("章節名稱已更新");
+          if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
+            DriveSync.enqueueIndex();
+          }
+        }
+      } else {
+        showToast("請輸入有效的章節名稱");
+      }
+    
+    },
+  };
+
+  const LIBRARY_ACTION_HANDLERS = {
+    "open-library": function (btn, ds) {
+      openModal("library-modal");
+      renderLibraryView();
+      closeDrawer();
+    
+    },
+    "lib-filter-folder": function (btn, ds) {
       state.libFolderFilter = ds.fid;
       renderLibraryView();
-    } else if (action === "lib-status-filter") {
+    
+    },
+    "lib-status-filter": function (btn, ds) {
       state.libStatusFilter = ds.status;
       renderLibraryView();
-    } else if (action === "lib-open") {
+    
+    },
+    "lib-open": async function (btn, ds) {
       state.currentBookId = ds.bookId;
       selectDefaultChapterForCurrentBook();
       syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
@@ -13465,7 +12184,9 @@
       renderChapterBar();
       renderFeed(true);
       updateHeader();
-    } else if (action === "gen-first-and-swipe") {
+    
+    },
+    "gen-first-and-swipe": async function (btn, ds) {
       if (window._genRunning) {
         showToast("正在生成中，請稍候...");
         return;
@@ -13501,71 +12222,9 @@
       } finally {
         window._genRunning = false;
       }
-    } else if (action === "open-ch") {
-      const rawCh =
-        ds.ch !== undefined
-          ? ds.ch
-          : ds.chIdx !== undefined
-            ? ds.chIdx
-            : ds.index;
-      const parsed = parseInt(rawCh, 10);
-      const targetBook = ds.bookId
-        ? (state.books || []).find(function (x) { return String(x.id) === String(ds.bookId); })
-        : getCurrentBook();
-      if (ds.bookId && !targetBook) return;
-      if (targetBook && String(state.currentBookId) !== String(targetBook.id)) {
-        captureCurrentReadingAnchor();
-        state.currentBookId = targetBook.id;
-      }
-      state.selectedChapterIdx = isNaN(parsed) ? 0 : parsed;
-      if (targetBook && Array.isArray(targetBook.chapters) && targetBook.chapters.length > 0 && findChapterPosByIdx(targetBook, state.selectedChapterIdx) < 0) {
-        state.selectedChapterIdx = getChapterIdx(targetBook.chapters[0], 0);
-      }
-      state.activeTab = "recommend";
-      syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
-      persistIndexOnly();
-      syncTabActiveUI();
-      closeModal("library-modal");
-      renderChapterBar();
-      renderFeed(true);
-      const curBook = getCurrentBook();
-      if (curBook && state.selectedChapterIdx >= 0) {
-        setTimeout(function () {
-          pregenNextChapterDeep(curBook.id, state.selectedChapterIdx);
-        }, 1500);
-      }
-    } else if (action === "gen-ch") {
-      const rawCh =
-        ds.ch !== undefined
-          ? ds.ch
-          : ds.chIdx !== undefined
-            ? ds.chIdx
-            : ds.index;
-      const targetBookId = ds.bookId || (getCurrentBook() ? getCurrentBook().id : state.currentBookId);
-      const book = (state.books || []).find(function (x) {
-        return String(x.id) === String(targetBookId);
-      }) || (ds.bookId ? null : getCurrentBook());
-      const bookId = book ? book.id : targetBookId;
-      const chIdx = parseInt(rawCh, 10);
-      if (!book || isNaN(chIdx)) return;
-      const ch = findChapterByIdx(book, chIdx);
-      const cache = chapterCache[chKey(book.id, chIdx)] || null;
-      const posts = cache && Array.isArray(cache.posts) ? cache.posts : [];
-      const hasExistingPosts = (Array.isArray(posts) && posts.length > 0) || (!cache && Number((ch && ch.postCount) || 0) > 0);
-      if (hasExistingPosts) {
-        if (!confirm("本章已有貼文，確定要重新生成覆蓋嗎？")) {
-          return;
-        }
-        if (cache) cache.posts = [];
-        if (ch) {
-          ch.postCount = 0;
-          if (ch.status === "ready") ch.status = "pending";
-        }
-        persistIndexOnly();
-      }
-      enqueueChapters(bookId, [Number(chIdx)]);
-      showToast("已加入生成佇列");
-    } else if (action === "lib-gen") {
+    
+    },
+    "lib-gen": function (btn, ds) {
       const bookId = ds.bookId || (getCurrentBook() ? getCurrentBook().id : state.currentBookId);
       const b = state.books.find(function (x) {
         return String(x.id) === String(bookId);
@@ -13582,130 +12241,24 @@
           showToast("沒有可生成的新章節（請確認教材含有文字或已填入 Gemini API Key）");
         }
       }
-    } else if (action === "stop-gen") {
+    
+    },
+    "stop-gen": function (btn, ds) {
       stopAllGeneration();
       showToast("已停止生成");
-    } else if (action === "reset-ch-rounds") {
-      const bookId = ds.bookId;
-      const chIdx = parseInt(ds.ch, 10);
-      const b = state.books.find(function (x) {
-        return String(x.id) === String(bookId);
-      });
-      if (b && !isNaN(chIdx) && findChapterByIdx(b, chIdx)) {
-        if (confirm("確定要將此章節的複習輪數歸零嗎？")) {
-          const k = chKey(bookId, chIdx);
-          if (state.chapterStats && state.chapterStats[k]) {
-            state.chapterStats[k].rounds = 0;
-            state.chapterStats[k].answered = 0;
-            state.chapterStats[k].correct = 0;
-          }
-          b.updatedAt = Date.now();
-          persistIndexOnly();
-          if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
-            DriveSync.enqueueIndex();
-          }
-          if (state.activeTab === "chapters") renderChaptersTab();
-          renderChapterBar();
-          updateHeader();
-          showToast("複習輪數已歸零");
-        }
-      }
-    } else if (action === "delete-folder") {
+    
+    },
+    "delete-folder": function (btn, ds) {
       const fid = ds.fid;
       const fname = ds.fname || "自訂資料夾";
       if (confirm("確定要刪除資料夾「" + fname + "」嗎？資料夾內的教材會自動移回「未分類」，不會被刪除。")) {
         deleteFolderById(fid);
       }
-    } else if (action === "lib-gen-all") {
-      await generateAllPendingChapters(btn);
-    } else if (action === "rm-staged") {
-      const sIdx = parseInt(ds.sidx, 10);
-      const removed = stagedUploads.splice(sIdx, 1);
-      if (removed && removed[0] && removed[0].fileName) {
-        Object.keys(fileProgressMap).forEach(function (k) {
-          if (k.indexOf(removed[0].fileName) > -1) {
-            delete fileProgressMap[k];
-          }
-        });
-      }
-      if (!stagedUploads.length) {
-        Object.keys(fileProgressMap).forEach(function (k) {
-          delete fileProgressMap[k];
-        });
-      }
-      renderParseStatus();
-      renderStagedUploads();
-    } else if (action === "staged-move-top") {
-      const sIdx = parseInt(ds.sidx, 10);
-      reorderStagedUploads(sIdx, 0);
-    } else if (action === "inline-new-folder") {
-      const sIdx = parseInt(ds.sidx, 10);
-      const name = prompt("請輸入新資料夾名稱：");
-      if (name && name.trim()) {
-        const folderName = name.trim();
-        const newFolderId = "f_" + Date.now();
-        state.folders.push({ id: newFolderId, name: folderName, icon: "📁" });
-        persistIndexOnly();
-        populateUploadFolderSelect();
-        if (stagedUploads[sIdx]) {
-          stagedUploads[sIdx].folderId = newFolderId;
-        }
-        renderStagedUploads();
-        showToast("資料夾建立成功");
-        if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
-          DriveSync.enqueueIndex();
-        }
-      }
-    } else if (action === "merge-staged-ch") {
-      const s = parseInt(ds.sidx, 10),
-        c = parseInt(ds.cidx, 10);
-      if (stagedUploads[s] && Array.isArray(stagedUploads[s].chapters) && c > 0 && c < stagedUploads[s].chapters.length) {
-        const chs = stagedUploads[s].chapters;
-        const prev = chs[c - 1];
-        const curr = chs[c];
-        if (!prev || !curr) return;
-        prev.endPage = Math.max(prev.endPage || 1, curr.endPage || prev.endPage || 1);
-        const mergedRaw = [prev.rawText || "", curr.rawText || ""].filter(Boolean).join("\n\n").trim();
-        prev.rawText = mergedRaw;
-        prev.charCount = mergedRaw.length;
-        const uniqNums = function (a, b) {
-          return (Array.isArray(a) ? a : []).concat(Array.isArray(b) ? b : [])
-            .filter(function (v, i, arr) { return arr.indexOf(v) === i; })
-            .sort(function (x, y) { return x - y; });
-        };
-        prev.visualPages = uniqNums(prev.visualPages, curr.visualPages);
-        prev.scannedPages = uniqNums(prev.scannedPages, curr.scannedPages);
-        chs.splice(c, 1);
-        chs.forEach(function (chItem, idx) {
-          if (chItem) {
-            chItem.index = idx;
-            if (chItem.idx !== undefined) delete chItem.idx;
-          }
-        });
-        renderStagedUploads();
-      }
-    } else if (action === "toggle-staged-expand") {
-      const sIdx = parseInt(ds.sidx, 10);
-      const item = stagedUploads[sIdx];
-      if (item) {
-        const cur = item._expanded !== undefined ? !!item._expanded : stagedUploads.length <= 1;
-        item._expanded = !cur;
-        renderStagedUploads();
-      }
-    } else if (action === "upload-commit-save" || action === "upload-commit-gen") {
-      commitStagedUploads(btn);
-    }
-    else if (action === "pick-upload-files") {
-      const input = document.createElement("input");
-      input.type = "file";
-      input.multiple = true;
-      input.accept = ".pdf,.txt";
-      input.onchange = function () {
-        if (input.files.length) parseFilesIntoStaged(input.files);
-      };
-      input.click();
-    } else if (action === "open-new-folder") openNewFolderDialog();
-    else if (action === "confirm-new-folder") {
+    
+    },
+    "lib-gen-all": async function (btn, ds) { await generateAllPendingChapters(btn); },
+    "open-new-folder": function (btn, ds) { openNewFolderDialog(); },
+    "confirm-new-folder": function (btn, ds) {
       const nameIn = document.getElementById("new-folder-name");
       const iconIn = document.getElementById("new-folder-icon");
       const name = nameIn ? nameIn.value.trim() : "";
@@ -13722,7 +12275,9 @@
       } else {
         showToast("請輸入資料夾名稱");
       }
-    } else if (action === "ai-folder-emoji") {
+    
+    },
+    "ai-folder-emoji": async function (btn, ds) {
       const nameId = (ds && ds.nameId) || "new-folder-name";
       const iconId = (ds && ds.iconId) || "new-folder-icon";
       const nameIn = document.getElementById(nameId);
@@ -13798,7 +12353,9 @@
       if (btn && btn.isConnected) {
         btn.textContent = aiFolderEmojiCache.length > 0 ? "換下一個 (1/" + aiFolderEmojiCache.length + ")" : oldBtnText;
       }
-    } else if (action === "ai-book-title") {
+    
+    },
+    "ai-book-title": async function (btn, ds) {
       const bookId = ds.bookId;
       const book = state.books.find(function(b) { return b.id === bookId; });
       const titleIn = document.getElementById("dlg-book-title");
@@ -13899,7 +12456,9 @@
       if (btn && btn.isConnected) {
         btn.textContent = aiBookTitleCache.length > 0 ? "換下一個 (1/" + aiBookTitleCache.length + ")" : oldBtnText;
       }
-    } else if (action === "confirm-rename-book") {
+    
+    },
+    "confirm-rename-book": function (btn, ds) {
       const bookId = ds.bookId;
       const book = state.books.find(function(b) { return b.id === bookId; });
       const titleIn = document.getElementById("dlg-book-title");
@@ -13917,113 +12476,10 @@
       } else {
         showToast("請輸入有效的教材名稱");
       }
-    } else if (action === "ai-ch-title") {
-      const bookId = ds.bookId;
-      const chIdx = parseInt(ds.ch, 10);
-      const book = state.books.find(function(b) { return String(b.id) === String(bookId); });
-      const titleIn = document.getElementById("dlg-ch-title");
-      if (!book || isNaN(chIdx)) return;
-      const ch = findChapterByIdx(book, chIdx);
-      if (!ch) return;
-      const cacheKey = bookId + "_" + chIdx;
-      if (aiChTitleCache.length > 0 && aiChLastKey === cacheKey) {
-        aiChTitleIdx = (aiChTitleIdx + 1) % aiChTitleCache.length;
-        if (titleIn) {
-          titleIn.value = aiChTitleCache[aiChTitleIdx];
-          showToast("已套用章節名：" + aiChTitleCache[aiChTitleIdx]);
-        }
-        if (btn) {
-          btn.textContent = "AI 命名 (" + (aiChTitleIdx + 1) + "/" + aiChTitleCache.length + ")";
-        }
-        return;
-      }
-      const oldBtnText = btn ? btn.textContent : "AI 命名";
-      const busyRes = await runWithBusyButton(
-        "ai-ch-title",
-        {
-          btn: btn,
-          busyLabel: "AI 命名中",
-          busyToast: "AI 正在發想章節標題，請稍候...",
-          preserveTextOnFinish: true,
-        },
-        async function () {
-          try {
-            aiChLastKey = cacheKey;
-        showToast("AI 正在閱讀本章內容並發想標題...");
-        const chData = await ensureChapter(bookId, chIdx);
-        const rawText = chData && chData.rawText ? String(chData.rawText).slice(0, 2500) : "";
-        const postsSummary = chData && Array.isArray(chData.posts) ? chData.posts.map(function(p) { return p.content || p.title || ""; }).join("\n").slice(0, 1500) : "";
-        const schema = {
-          type: "OBJECT",
-          properties: {
-            titles: {
-              type: "ARRAY",
-              items: { type: "STRING" },
-              description: "3個簡潔精準的繁體中文短章節名稱（6-16字）"
-            }
-          },
-          required: ["titles"]
-        };
-        const prompt = `這是一本教材中的某個章節，原標題為「${ch.title}」。以下為該章節的部分原文內容與貼文摘要：\n\n原文前段：\n${rawText}\n\n貼文摘要：\n${postsSummary}\n\n【Prompt 鐵律】\n1. 請根據內容給出 3 個簡潔精準的繁體中文短章節名稱（6–16字）。\n2. 嚴禁敷衍編號（如「第一章」、「Chapter 1」）。\n3. 只回傳 JSON 格式。`;
-        const res = await callGeminiJSON(prompt, schema);
-        if (res && Array.isArray(res.titles) && res.titles.length > 0) {
-          aiChTitleCache = res.titles.map(function(t) { return String(t).trim(); }).filter(Boolean);
-        }
-        if (!aiChTitleCache.length) {
-          aiChTitleCache = [ch.title, "核心精華", "重點解析"];
-        }
-        aiChTitleIdx = 0;
-        if (titleIn && aiChTitleCache.length) {
-          titleIn.value = aiChTitleCache[aiChTitleIdx];
-          showToast("已套用章節名：" + aiChTitleCache[aiChTitleIdx]);
-        }
-          } catch (err) {
-            console.warn("AI Chapter Naming failed:", err);
-            showToast("AI 發想失敗，已使用預設章節名");
-            if (!aiChTitleCache.length) {
-              aiChTitleCache = [ch.title, "核心精華", "重點解析"];
-            }
-            aiChTitleIdx = 0;
-            if (titleIn) {
-              titleIn.value = aiChTitleCache[0];
-            }
-          }
-          return { ok: true };
-        },
-      );
-      if (busyRes && busyRes.busy) return;
-      if (btn && btn.isConnected) {
-        btn.textContent = aiChTitleCache.length > 0 ? "AI 命名 (1/" + aiChTitleCache.length + ")" : oldBtnText;
-      }
-    } else if (action === "confirm-rename-ch") {
-      const bookId = ds.bookId;
-      const chIdx = parseInt(ds.ch, 10);
-      const book = state.books.find(function(b) { return String(b.id) === String(bookId); });
-      const titleIn = document.getElementById("dlg-ch-title");
-      const newTitle = titleIn ? titleIn.value.trim() : "";
-      if (book && newTitle && !isNaN(chIdx)) {
-        const ch = findChapterByIdx(book, chIdx);
-        if (ch) {
-          ch.title = newTitle;
-          book.updatedAt = Date.now();
-          persistIndexOnly();
-          if (typeof persistChapterAndBook === "function") {
-            persistChapterAndBook(book, chIdx);
-          }
-          if (state.activeTab === "chapters" && typeof renderChaptersTab === "function") { renderChaptersTab(); } else { renderFeed(true); }
-          renderChapterBar();
-          updateHeader();
-          closeCustomDialog();
-          showToast("章節名稱已更新");
-          if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
-            DriveSync.enqueueIndex();
-          }
-        }
-      } else {
-        showToast("請輸入有效的章節名稱");
-      }
-    } else if (action === "open-rename-folder") openRenameFolderDialog();
-    else if (action === "confirm-rename-folder") {
+    
+    },
+    "open-rename-folder": function (btn, ds) { openRenameFolderDialog(); },
+    "confirm-rename-folder": function (btn, ds) {
       const folder = getFolderById(state.libFolderFilter);
       const nameEl = document.getElementById("dlg-rn-name");
       const iconEl = document.getElementById("dlg-rn-icon");
@@ -14042,11 +12498,15 @@
       } else {
         showToast("請輸入有效的資料夾名稱");
       }
-    } else if (action === "open-delete-folder") openDeleteFolderDialog();
-    else if (action === "confirm-delete-folder") {
+    
+    },
+    "open-delete-folder": function (btn, ds) { openDeleteFolderDialog(); },
+    "confirm-delete-folder": function (btn, ds) {
       deleteFolderById(state.libFolderFilter);
       closeCustomDialog();
-    } else if (action === "open-book-menu") {
+    
+    },
+    "open-book-menu": function (btn, ds) {
       const bookId = ds.bookId;
       const book = state.books.find(function(b) { return String(b.id) === String(bookId); });
       if (!book) return;
@@ -14064,31 +12524,367 @@
         '<div style="margin-top:10px; border-top:1px solid var(--border); padding-top:10px;"><button class="btn btn-ghost btn-full" data-action="close-dialog" type="button">取消</button></div>',
       ];
       openCustomDialog(menuHtml.join(""));
-    } else if (action === "menu-move-book") {
+    
+    },
+    "menu-move-book": function (btn, ds) {
       closeCustomDialog();
       openMoveBookDialog(ds.bookId);
-    } else if (action === "menu-rename-book") {
+    
+    },
+    "menu-rename-book": function (btn, ds) {
       closeCustomDialog();
       openRenameBookDialog(ds.bookId);
-    } else if (action === "menu-delete-book") {
+    
+    },
+    "menu-delete-book": function (btn, ds) {
       closeCustomDialog();
       openDeleteBookDialog(ds.bookId);
-    } else if (action === "open-move-book") openMoveBookDialog(ds.bookId);
-    else if (action === "confirm-move-book") {
+    
+    },
+    "open-move-book": function (btn, ds) { openMoveBookDialog(ds.bookId); },
+    "confirm-move-book": function (btn, ds) {
       moveBookToFolder(ds.bookId, ds.fid);
       closeCustomDialog();
-    } else if (action === "open-delete-book") openDeleteBookDialog(ds.bookId);
-    else if (action === "confirm-delete-book") {
+    
+    },
+    "open-delete-book": function (btn, ds) { openDeleteBookDialog(ds.bookId); },
+    "confirm-delete-book": async function (btn, ds) {
       await deleteBookCompletely(ds.bookId);
       renderLibraryView();
       closeCustomDialog();
-    } else if (action === "set-font-size") {
+    
+    },
+  };
+
+  const UPLOAD_ACTION_HANDLERS = {
+    "open-upload": function (btn, ds) {
+      openModal("upload-modal");
+      populateUploadFolderSelect();
+    
+    },
+    "rm-staged": function (btn, ds) {
+      const sIdx = parseInt(ds.sidx, 10);
+      const removed = stagedUploads.splice(sIdx, 1);
+      if (removed && removed[0] && removed[0].fileName) {
+        Object.keys(fileProgressMap).forEach(function (k) {
+          if (k.indexOf(removed[0].fileName) > -1) {
+            delete fileProgressMap[k];
+          }
+        });
+      }
+      if (!stagedUploads.length) {
+        Object.keys(fileProgressMap).forEach(function (k) {
+          delete fileProgressMap[k];
+        });
+      }
+      renderParseStatus();
+      renderStagedUploads();
+    
+    },
+    "staged-move-top": function (btn, ds) {
+      const sIdx = parseInt(ds.sidx, 10);
+      reorderStagedUploads(sIdx, 0);
+    
+    },
+    "inline-new-folder": function (btn, ds) {
+      const sIdx = parseInt(ds.sidx, 10);
+      const name = prompt("請輸入新資料夾名稱：");
+      if (name && name.trim()) {
+        const folderName = name.trim();
+        const newFolderId = "f_" + Date.now();
+        state.folders.push({ id: newFolderId, name: folderName, icon: "📁" });
+        persistIndexOnly();
+        populateUploadFolderSelect();
+        if (stagedUploads[sIdx]) {
+          stagedUploads[sIdx].folderId = newFolderId;
+        }
+        renderStagedUploads();
+        showToast("資料夾建立成功");
+        if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
+          DriveSync.enqueueIndex();
+        }
+      }
+    
+    },
+    "merge-staged-ch": function (btn, ds) {
+      const s = parseInt(ds.sidx, 10),
+        c = parseInt(ds.cidx, 10);
+      if (stagedUploads[s] && Array.isArray(stagedUploads[s].chapters) && c > 0 && c < stagedUploads[s].chapters.length) {
+        const chs = stagedUploads[s].chapters;
+        const prev = chs[c - 1];
+        const curr = chs[c];
+        if (!prev || !curr) return;
+        prev.endPage = Math.max(prev.endPage || 1, curr.endPage || prev.endPage || 1);
+        const mergedRaw = [prev.rawText || "", curr.rawText || ""].filter(Boolean).join("\n\n").trim();
+        prev.rawText = mergedRaw;
+        prev.charCount = mergedRaw.length;
+        const uniqNums = function (a, b) {
+          return (Array.isArray(a) ? a : []).concat(Array.isArray(b) ? b : [])
+            .filter(function (v, i, arr) { return arr.indexOf(v) === i; })
+            .sort(function (x, y) { return x - y; });
+        };
+        prev.visualPages = uniqNums(prev.visualPages, curr.visualPages);
+        prev.scannedPages = uniqNums(prev.scannedPages, curr.scannedPages);
+        chs.splice(c, 1);
+        chs.forEach(function (chItem, idx) {
+          if (chItem) {
+            chItem.index = idx;
+            if (chItem.idx !== undefined) delete chItem.idx;
+          }
+        });
+        renderStagedUploads();
+      }
+    
+    },
+    "toggle-staged-expand": function (btn, ds) {
+      const sIdx = parseInt(ds.sidx, 10);
+      const item = stagedUploads[sIdx];
+      if (item) {
+        const cur = item._expanded !== undefined ? !!item._expanded : stagedUploads.length <= 1;
+        item._expanded = !cur;
+        renderStagedUploads();
+      }
+    
+    },
+    // shared: upload-commit-save, upload-commit-gen
+    "upload-commit-save": function (btn, ds) { commitStagedUploads(btn); },
+    "upload-commit-gen": function (btn, ds) { return ACTION_HANDLERS["upload-commit-save"](btn, ds); },
+    "pick-upload-files": function (btn, ds) {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.multiple = true;
+      input.accept = ".pdf,.txt";
+      input.onchange = function () {
+        if (input.files.length) parseFilesIntoStaged(input.files);
+      };
+      input.click();
+    
+    },
+  };
+
+  const QUEUE_ACTION_HANDLERS = {
+    "hide-queue": function (btn, ds) {
+      isQueueBarCollapsed = true;
+      const qBar = document.getElementById("queue-bar");
+      if (qBar) qBar.classList.add("hidden");
+    
+    },
+    // shared: gen-status-hint, open-gen-queue-modal, open-gen-error-modal
+    "gen-status-hint": function (btn, ds) {
+      openModal("settings-modal");
+      switchStab("queue");
+    
+    },
+    "open-gen-queue-modal": function (btn, ds) { return ACTION_HANDLERS["gen-status-hint"](btn, ds); },
+    "open-gen-error-modal": function (btn, ds) { return ACTION_HANDLERS["gen-status-hint"](btn, ds); },
+    "queue-stop-all": function (btn, ds) {
+      lastGenStoppedAt = Date.now();
+      genAbortRequested = true;
+      genEpoch++;
+      if (activeGenAbortCtrl) { try { activeGenAbortCtrl.abort(); } catch (_) {} }
+      if (activeGenTask) {
+        const pausedTask = activeGenTask;
+        activeGenTask = null;
+        activeGenAbortCtrl = null;
+        const dup = genQueue.some(function (t) { return String(t.bookId) === String(pausedTask.bookId) && Number(t.chapterIdx) === Number(pausedTask.chapterIdx); });
+        if (!dup) genQueue.unshift(pausedTask);
+      }
+      saveGenQueueSnapshot();
+      refreshGenerationUI();
+      if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
+      showToast("已暫停生成，可隨時點「繼續執行」續跑");
+    
+    },
+    "queue-abort-active": function (btn, ds) { abortActiveGenTask(); },
+    "queue-remove-item": function (btn, ds) {
+      if (ds.qidx !== undefined && ds.qidx !== "") {
+        const qIdx = parseInt(ds.qidx, 10);
+        if (!isNaN(qIdx) && qIdx >= 0 && qIdx < genQueue.length) {
+          genQueue.splice(qIdx, 1);
+          saveGenQueueSnapshot(); refreshGenerationUI();
+          if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
+        }
+      }
+    
+    },
+    "retry-wait-ch": function (btn, ds) { retryWaitChapter(ds.bookId, ds.ch); },
+    "copy-gen-error-log": function (btn, ds) {
+      const txt = typeof getGenErrorReportText === "function" ? getGenErrorReportText() : "";
+      copyText(txt);
+      showToast("已複製生成報錯診斷報告");
+    
+    },
+    "retry-failed-gen": function (btn, ds) {
+      retryFailedGenTasks();
+      if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
+    
+    },
+    "open-settings-queue": function (btn, ds) { openModal("settings-modal"); switchStab("queue"); },
+    "queue-move-top": function (btn, ds) {
+      const qIdx = parseInt(ds.qidx, 10);
+      if (!isNaN(qIdx) && qIdx > 0 && qIdx < genQueue.length) {
+        reorderGenQueue(qIdx, 0);
+        showToast("已將該章節置頂插隊");
+      }
+    
+    },
+    "queue-clear-all": function (btn, ds) {
+      if (!genQueue.length) {
+        showToast("待生成佇列目前為空");
+        return;
+      }
+      if (!confirm("確定要清空待生成佇列中的 " + genQueue.length + " 個章節嗎？\n（不影響已生成的貼文與正在執行中的章節）")) {
+        return;
+      }
+      genQueue.length = 0; settingsQueueShowAll = false; saveGenQueueSnapshot(); refreshGenerationUI(); renderSettingsQueueTab();
+      showToast("已清空待生成佇列");
+    
+    },
+    "queue-show-all": function (btn, ds) { settingsQueueShowAll = true; renderSettingsQueueTab(); },
+    "queue-collapse-list": function (btn, ds) { settingsQueueShowAll = false; renderSettingsQueueTab(); },
+    "queue-resume-all": function (btn, ds) { resumeGenQueue(); },
+    "abort-resplit-task": function (btn, ds) { abortActiveResplit(); },
+    "queue-clear-errors": function (btn, ds) {
+      clearGenErrorLogs();
+      renderSettingsQueueTab();
+    
+    },
+  };
+
+  const SETTINGS_CLOUD_ACTION_HANDLERS = {
+    "open-drawer": function (btn, ds) { openDrawer(); },
+    "apply-app-update": function (btn, ds) { applyAppUpdate(); },
+    "dismiss-app-update": function (btn, ds) { dismissAppUpdateBanner(); },
+    "drive-health-check": function (btn, ds) { runDriveFolderHealthCheck(); },
+    "drive-update-readme": function (btn, ds) { syncDriveReadmeFile(null, { force: true }); },
+    "drive-cleanup-all": function (btn, ds) { runDriveQuickCleanup(); },
+    "drive-folder-switch": function (btn, ds) { switchActiveDriveFolder(ds.folderId); },
+    "drive-folder-trash": function (btn, ds) { trashDuplicateDriveFolder(ds.folderId); },
+    "drive-folder-merge-trash": function (btn, ds) { mergeAndTrashDuplicateDriveFolder(ds.folderId); },
+    "close-drawer": function (btn, ds) { closeDrawer(); },
+    "open-modal": function (btn, ds) { openModal(ds.target); },
+    "close-modal": function (btn, ds) { closeModal(ds.target); },
+    "close-dialog": function (btn, ds) { closeCustomDialog(); },
+    "open-settings": function (btn, ds) {
+      openModal("settings-modal");
+      if (ds.stab) switchStab(ds.stab);
+      closeDrawer();
+    
+    },
+    "open-faq": function (btn, ds) {
+      openModal("settings-modal");
+      switchStab("faq");
+      closeDrawer();
+    
+    },
+    "open-guide": function (btn, ds) {
+      openModal("settings-modal");
+      switchStab("faq");
+      closeDrawer();
+    
+    },
+    "open-profile": function (btn, ds) {
+      openProfileModal();
+      closeDrawer();
+    
+    },
+    "open-edit-profile": function (btn, ds) {
+      openModal("edit-profile-modal");
+      prefillEditProfile();
+    
+    },
+    "save-profile": function (btn, ds) { saveProfile(); },
+    "toggle-theme": function (btn, ds) { toggleTheme(); },
+    "toggle-mask": function (btn, ds) { toggleMask(); },
+    "set-push-mode": function (btn, ds) { setPushMode(ds.mode); },
+    "set-gen-density": function (btn, ds) { setGenDensity(ds.density); },
+    "set-push-freq": function (btn, ds) { setPushFreq(parseInt(ds.freq, 10)); },
+    "switch-stab": function (btn, ds) { switchStab(ds.stab); },
+    "copy-gas": function (btn, ds) { copyGasCode(); },
+    "toggle-gas": function (btn, ds) { toggleGasPreview(); },
+    "drive-connect": function (btn, ds) { handleDriveConnect(btn); },
+    "copy-sync-package": function (btn, ds) { copySyncPackage(); },
+    "paste-sync-package": function (btn, ds) { pasteSyncPackage(); },
+    "confirm-restore-package": function (btn, ds) { handleConfirmRestorePackage(btn); },
+    "drive-push": function (btn, ds) { handleDrivePush(btn); },
+    "drive-pull": function (btn, ds) { handleDrivePull({ btn: btn }); },
+    "create-tm-snapshot": async function (btn, ds) {
+      await runWithBusyButton("create-tm-snapshot", {
+        btn: btn,
+        selector: '[data-action="create-tm-snapshot"]',
+        busyLabel: "建立還原點中...",
+        busyToast: "正在建立本機還原點，請稍候..."
+      }, async function () {
+        await saveTimeMachineSnapshot("手動建立還原點", { force: true });
+        renderTimeMachineUI();
+        showToast("已建立本機時光機還原點");
+      });
+    
+    },
+    "restore-tm-snapshot": async function (btn, ds) { await restoreTimeMachineSnapshot(ds.snapId, btn); },
+    "download-html": function (btn, ds) { downloadHtmlFile(); },
+    "archive-html-drive": function (btn, ds) { archiveHtmlToDrive(btn); },
+    "export-json-full": function (btn, ds) { exportJsonFull(btn); },
+    "export-json-lite": function (btn, ds) { exportJsonLite(btn); },
+    "trigger-import-json": function (btn, ds) {
+      const fi = document.getElementById("lib-import-input");
+      if (fi) fi.click();
+    
+    },
+    "run-selftest": async function (btn, ds) { await runSelfTest(btn); },
+    "open-reset-dialog": function (btn, ds) { openResetDialog(); },
+    "confirm-reset-all": function (btn, ds) { confirmResetAll(); },
+    "toggle-mute-toast": function (btn, ds) {
+      const on = btn
+        ? !!btn.checked
+        : localStorage.getItem("xstudy_mute_toasts") === "0";
+      localStorage.setItem("xstudy_mute_toasts", on ? "1" : "0");
+    
+    },
+    "toggle-pregen-deep": function (btn, ds) {
+      const on =
+        btn && btn.type === "checkbox"
+          ? !!btn.checked
+          : !isPregenDeepEnabled();
+      localStorage.setItem("xstudy_pregen_deep", on ? "1" : "0");
+      document
+        .querySelectorAll("[data-action=toggle-pregen-deep]")
+        .forEach(function (el) {
+          if (el.type === "checkbox") el.checked = on;
+        });
+      showToast(on ? "已開啟背景預生下一章『詳細資訊』" : "已關閉背景預生『詳細資訊』");
+      if (on) {
+        setTimeout(function () {
+          pregenNextChapterDeep(state.currentBookId, state.selectedChapterIdx);
+        }, 300);
+      }
+    
+    },
+    "set-font-size": function (btn, ds) {
       const size = ds.size || "sm";
       applyFontSize(size);
       const label = FONT_SCALE_NAMES[size] || "標準";
       showToast("介面縮放已切換為：" + label);
-    } else if (typeof window[action] === "function") {
-      window[action](ds);
+    
+    },
+  };
+
+  const ACTION_HANDLERS = Object.assign(
+    {},
+    READING_ACTION_HANDLERS,
+    CHAPTER_ACTION_HANDLERS,
+    LIBRARY_ACTION_HANDLERS,
+    UPLOAD_ACTION_HANDLERS,
+    QUEUE_ACTION_HANDLERS,
+    SETTINGS_CLOUD_ACTION_HANDLERS
+  );
+
+  async function handleAction(action, btn) {
+    const ds = btn ? btn.dataset : {};
+    const handler = ACTION_HANDLERS[action];
+    if (handler) return await handler(btn, ds);
+    if (typeof window[action] === "function") {
+      return window[action](ds);
     }
   }
 
@@ -15398,241 +14194,55 @@
   }
 
   let settingsQueueShowAll = false;
-  function renderSettingsQueueTab() {
-    const host = document.getElementById("settings-queue-container");
-    if (!host) return;
-    const bookMap = Object.create(null);
-    (Array.isArray(state.books) ? state.books : []).forEach(function (x) {
-      if (x && x.id !== undefined) bookMap[String(x.id)] = x;
-    });
-    const resplit = window.__activeResplitTask || null;
-    const gripSvg = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="3.5" r="1.2"/><circle cx="11" cy="3.5" r="1.2"/><circle cx="5" cy="8" r="1.2"/><circle cx="11" cy="8" r="1.2"/><circle cx="5" cy="12.5" r="1.2"/><circle cx="11" cy="12.5" r="1.2"/></svg>';
-    const parts = [];
-    parts.push('<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid var(--border);"><div style="font-weight:700;font-size:14px;">執行佇列與診斷</div><div style="display:flex;gap:6px;flex-wrap:wrap;">');
-    if (genQueue.length > 0 && !activeGenTask) parts.push('<button type="button" class="btn btn-primary" style="padding:5px 10px;font-size:12px;" data-action="queue-resume-all">繼續執行 (' + genQueue.length + ')</button>');
-    if (activeGenTask || genQueue.length > 0) parts.push('<button type="button" class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" data-action="queue-stop-all">暫停</button>');
-    if (genQueue.length > 0) parts.push('<button type="button" class="btn btn-ghost" style="padding:5px 10px;font-size:12px;color:#e0245e;" data-action="queue-clear-all">清空排隊</button>');
-    parts.push('</div></div>');
-
-    if (aiSplittingBookIds.size > 0) {
-      aiSplittingBookIds.forEach(function (bid) {
-        const ab = bookMap[String(bid)] || null;
-        const abTitle = ab ? (ab.title || ab.id) : bid;
-        parts.push('<div style="border:1px solid var(--xblue);border-radius:12px;padding:10px 12px;background:var(--xblue-soft);display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">正在背景進行 AI 語意切章與命名</div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(abTitle) + '</div><div style="font-size:12px;color:var(--muted);">完成後將自動開始生成前 2 章…</div></div></div>');
-      });
-    }
-
-    if (resplit) {
-      const sec = Math.max(0, Math.floor((Date.now() - resplit.startedAt) / 1000));
-      parts.push('<div style="border:1px solid var(--xblue);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">重切分進行中 · <span data-resplit-live-sec="1">' + sec + 's</span></div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(resplit.bookTitle) + '</div><div style="font-size:12px;color:var(--muted);">階段：' + escapeHtml(resplit.stage) + '</div></div><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;color:#e0245e;flex-shrink:0;" data-action="abort-resplit-task">中止</button></div>');
-    }
-
-    if (activeGenTask) {
-      const b = bookMap[String(activeGenTask.bookId)] || null;
-      const bTitle = b ? (b.title || b.id) : activeGenTask.bookId;
-      const ch = findChapterByIdx(b, activeGenTask.chapterIdx);
-      const chTitle = ch ? (ch.title || ("第 " + (Number(activeGenTask.chapterIdx) + 1) + " 章")) : ("第 " + (Number(activeGenTask.chapterIdx) + 1) + " 章");
-      const sec = activeGenStartedAt ? Math.max(0, Math.floor((Date.now() - activeGenStartedAt) / 1000)) : 0;
-      const aw = typeof estimateWaitForTarget === "function" ? estimateWaitForTarget(activeGenTask.bookId, activeGenTask.chapterIdx) : null;
-      const activeEtaTxt = aw
-        ? (aw.isOverEstimate ? "生成較久，持續處理中" : ("整章預計還需 " + formatDurationShort(aw.fullRemainingMs)))
-        : "計算中";
-      parts.push('<div style="border:1px solid var(--border);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">生成中 · 已耗時 <span data-queue-live-sec="1">' + sec + 's</span> · <span data-queue-live-eta="1">' + escapeHtml(activeEtaTxt) + '</span></div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(bTitle) + '</div><div style="font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(chTitle) + '</div></div><div style="display:flex;gap:6px;flex-shrink:0;"><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;color:#e0245e;" data-action="queue-abort-active">中止本章</button><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;" data-action="queue-stop-all">暫停</button></div></div>');
-    }
-
-    parts.push('<div style="font-size:12.5px;font-weight:700;color:var(--muted);margin-top:4px;">待處理佇列（' + genQueue.length + '）— 按住把手或長按整列可拖曳排序</div>');
-    if (genQueue.length === 0) {
-      parts.push('<div style="font-size:13px;color:var(--muted);padding:12px;text-align:center;border:1px dashed var(--border);border-radius:10px;">目前無待處理章節</div>');
-    } else {
-      let cumMs = 0;
-      if (activeGenTask && typeof estimateChapterMs === "function") {
-        const ab = bookMap[String(activeGenTask.bookId)];
-        const aEst = ab ? estimateChapterMs(ab, activeGenTask.chapterIdx) : 18000;
-        const aElapsed = activeGenStartedAt > 0 ? Math.max(0, Date.now() - activeGenStartedAt) : 0;
-        cumMs = Math.max(5000, aEst - aElapsed);
-      }
-      const QUEUE_PREVIEW_LIMIT = 50;
-      if (genQueue.length <= QUEUE_PREVIEW_LIMIT) settingsQueueShowAll = false;
-      const visibleCount = settingsQueueShowAll ? genQueue.length : Math.min(genQueue.length, QUEUE_PREVIEW_LIMIT);
-      parts.push('<div id="settings-queue-list" style="display:flex;flex-direction:column;gap:6px;">');
-      for (let idx = 0; idx < visibleCount; idx++) {
-        const item = genQueue[idx];
-        const b = bookMap[String(item.bookId)];
-        const bTitle = b ? (b.title || b.id) : item.bookId;
-        const ch = findChapterByIdx(b, item.chapterIdx);
-        const chTitle = ch ? (ch.title || ("第 " + (Number(item.chapterIdx) + 1) + " 章")) : ("第 " + (Number(item.chapterIdx) + 1) + " 章");
-        const itemMs = typeof estimateChapterMs === "function" ? (b ? estimateChapterMs(b, item.chapterIdx) : 18000) : 0;
-        cumMs += itemMs;
-        const qEtaTxt = cumMs > 0 ? (" · 預計 " + formatDurationShort(cumMs) + " 後完成") : "";
-        parts.push('<div class="queue-drag-row" data-qidx="' + idx + '" style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--bg);user-select:none;"><span class="queue-drag-handle" data-qidx="' + idx + '" title="拖曳調整順序" style="cursor:grab;touch-action:none;color:var(--muted);display:inline-flex;align-items:center;padding:4px 2px;flex-shrink:0;">' + gripSvg + '</span><div style="flex:1;min-width:0;"><div style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(bTitle) + '</div><div style="font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(chTitle + qEtaTxt) + '</div></div>' + (idx > 0 ? '<button type="button" class="btn btn-ghost" style="padding:2px 6px;font-size:11.5px;color:var(--xblue);flex-shrink:0;" data-action="queue-move-top" data-qidx="' + idx + '">置頂</button>' : '') + '<button type="button" class="btn btn-ghost" style="padding:2px 6px;font-size:11.5px;color:var(--muted);flex-shrink:0;" data-action="queue-remove-item" data-qidx="' + idx + '">移除</button></div>');
-      }
-      parts.push('</div>');
-      if (!settingsQueueShowAll && genQueue.length > QUEUE_PREVIEW_LIMIT) {
-        parts.push('<button type="button" class="btn btn-ghost" style="width:100%;padding:8px;font-size:12.5px;margin-top:4px;border:1px dashed var(--border);" data-action="queue-show-all">展開全部（還有 ' + (genQueue.length - QUEUE_PREVIEW_LIMIT) + ' 筆待處理）</button>');
-      } else if (settingsQueueShowAll && genQueue.length > QUEUE_PREVIEW_LIMIT) {
-        parts.push('<button type="button" class="btn btn-ghost" style="width:100%;padding:8px;font-size:12.5px;margin-top:4px;border:1px dashed var(--border);" data-action="queue-collapse-list">收合為只顯示前 50 筆</button>');
-      }
-    }
-
-    const errs = Array.isArray(genErrorLogs) ? genErrorLogs : [];
-    const failedList = Array.isArray(genFailedTasks) ? genFailedTasks : [];
-    if (errs.length > 0 || failedList.length > 0) {
-      parts.push('<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px;"><span style="font-size:12.5px;font-weight:700;color:#e0245e;">錯誤與診斷（' + errs.length + '）</span><div style="display:flex;gap:6px;flex-wrap:wrap;">' + (failedList.length > 0 ? '<button type="button" class="btn btn-primary" style="padding:2px 8px;font-size:11.5px;" data-action="retry-failed-gen">重試失敗章節 (' + failedList.length + ')</button>' : '') + '<button type="button" class="btn btn-ghost" style="padding:2px 8px;font-size:11.5px;" data-action="copy-gen-error-log">複製診斷報告</button><button type="button" class="btn btn-ghost" style="padding:2px 6px;font-size:11.5px;" data-action="queue-clear-errors">清除紀錄</button></div></div>');
-      if (errs.length > 0) {
-        parts.push('<div style="display:flex;flex-direction:column;gap:6px;">');
-        errs.slice(-8).reverse().forEach(function (e) {
-          parts.push('<div style="font-size:12px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;color:var(--muted);">' + escapeHtml((e.bookTitle || e.bookId || "") + " · " + (e.message || e.error || "未知錯誤")) + '</div>');
-        });
-        parts.push('</div>');
-      }
-    }
-
-    host.innerHTML = parts.join("");
-    bindQueueDragHandlers();
-    syncSettingsQueueTicker();
+  function getQueueTickerDeps() {
+    return {
+      getTickerState: function () {
+        return {
+          activeGenTask: activeGenTask,
+          activeGenStartedAt: activeGenStartedAt,
+          resplitTask: window.__activeResplitTask || null,
+          aiSplittingCount: typeof aiSplittingBookIds !== "undefined" ? aiSplittingBookIds.size : 0,
+        };
+      },
+      estimateWaitForTarget: estimateWaitForTarget,
+    };
   }
 
-  let _settingsQueueTickerId = null;
+  function renderSettingsQueueTab() {
+    XS_QUEUE_UI.renderSettingsQueueTab({
+      books: state.books,
+      genQueue: genQueue,
+      activeGenTask: activeGenTask,
+      activeGenStartedAt: activeGenStartedAt,
+      aiSplittingBookIds: aiSplittingBookIds,
+      resplitTask: window.__activeResplitTask || null,
+      genErrorLogs: genErrorLogs,
+      genFailedTasks: genFailedTasks,
+      showAll: settingsQueueShowAll,
+      setShowAll: function (v) { settingsQueueShowAll = !!v; },
+      findChapterByIdx: findChapterByIdx,
+      escapeHtml: escapeHtml,
+      estimateChapterMs: estimateChapterMs,
+      estimateWaitForTarget: estimateWaitForTarget,
+      dragDeps: {
+        setQueueDragging: function (v) { isQueueDragging = !!v; },
+        reorderGenQueue: reorderGenQueue,
+        renderSettingsQueueTab: renderSettingsQueueTab,
+      },
+      tickerDeps: getQueueTickerDeps(),
+    });
+  }
+
   function syncSettingsQueueTicker() {
-    const stModal = document.getElementById("settings-modal");
-    const stQueuePanel = document.getElementById("stab-queue");
-    const isTabOpen = !!(stModal && !stModal.classList.contains("hidden") && stQueuePanel && !stQueuePanel.classList.contains("hidden"));
-    const hasWork = !!(activeGenTask || window.__activeResplitTask || (typeof aiSplittingBookIds !== "undefined" && aiSplittingBookIds.size > 0));
-    if (!isTabOpen || !hasWork) {
-      if (_settingsQueueTickerId) {
-        clearInterval(_settingsQueueTickerId);
-        _settingsQueueTickerId = null;
-      }
-      return;
-    }
-    if (_settingsQueueTickerId) return;
-    _settingsQueueTickerId = setInterval(function () {
-      const m = document.getElementById("settings-modal");
-      const p = document.getElementById("stab-queue");
-      const stillOpen = !!(m && !m.classList.contains("hidden") && p && !p.classList.contains("hidden"));
-      const stillWorking = !!(activeGenTask || window.__activeResplitTask || (typeof aiSplittingBookIds !== "undefined" && aiSplittingBookIds.size > 0));
-      if (!stillOpen || !stillWorking) {
-        clearInterval(_settingsQueueTickerId);
-        _settingsQueueTickerId = null;
-        return;
-      }
-      const host = document.getElementById("settings-queue-container");
-      if (!host) return;
-      if (activeGenTask) {
-        const secEl = host.querySelector("[data-queue-live-sec]");
-        if (secEl && activeGenStartedAt) {
-          secEl.textContent = Math.max(0, Math.floor((Date.now() - activeGenStartedAt) / 1000)) + "s";
-        }
-        const etaEl = host.querySelector("[data-queue-live-eta]");
-        if (etaEl && typeof estimateWaitForTarget === "function") {
-          const aw = estimateWaitForTarget(activeGenTask.bookId, activeGenTask.chapterIdx);
-          etaEl.textContent = aw
-            ? (aw.isOverEstimate ? "生成較久，持續處理中" : ("整章預計還需 " + formatDurationShort(aw.fullRemainingMs)))
-            : "計算中";
-        }
-      }
-      if (window.__activeResplitTask) {
-        const rEl = host.querySelector("[data-resplit-live-sec]");
-        if (rEl) {
-          rEl.textContent = Math.max(0, Math.floor((Date.now() - window.__activeResplitTask.startedAt) / 1000)) + "s";
-        }
-      }
-    }, 1000);
+    XS_QUEUE_UI.syncSettingsQueueTicker(getQueueTickerDeps());
   }
 
   function bindQueueDragHandlers() {
-    const list = document.getElementById("settings-queue-list");
-    if (!list || list.__dragBound) return;
-    list.__dragBound = true;
-    let dragFrom = -1, dragOver = -1;
-    let longPressTimer = null;
-    let startX = 0, startY = 0;
-    let suppressQueueClickUntil = 0;
-
-    function startQueueDrag(row, captureEl, pointerId) {
-      if (!row || !row.isConnected) return;
-      isQueueDragging = true;
-      dragFrom = parseInt(row.dataset.qidx, 10);
-      dragOver = dragFrom;
-      row.style.opacity = "0.55";
-      row.style.borderColor = "var(--xblue)";
-      if (captureEl && captureEl.setPointerCapture && pointerId !== undefined) {
-        try { captureEl.setPointerCapture(pointerId); } catch (_) {}
-      }
-    }
-
-    list.addEventListener("pointerdown", function () {
-      suppressQueueClickUntil = 0;
-    }, true);
-
-    list.addEventListener("click", function (ev) {
-      if (suppressQueueClickUntil && Date.now() < suppressQueueClickUntil) {
-        ev.stopImmediatePropagation();
-        ev.preventDefault();
-        suppressQueueClickUntil = 0;
-      }
-    }, true);
-
-    list.addEventListener("pointerdown", function (ev) {
-      if (ev.button !== undefined && ev.button !== 0) return;
-      const handle = ev.target && ev.target.closest ? ev.target.closest(".queue-drag-handle") : null;
-      if (handle) {
-        ev.preventDefault();
-        const row = handle.closest(".queue-drag-row");
-        startQueueDrag(row, handle, ev.pointerId);
-        return;
-      }
-      if (ev.target && ev.target.closest && ev.target.closest("button, input, select, a")) return;
-      const row = ev.target && ev.target.closest ? ev.target.closest(".queue-drag-row") : null;
-      if (!row) return;
-      if (longPressTimer) clearTimeout(longPressTimer);
-      startX = ev.clientX;
-      startY = ev.clientY;
-      const pid = ev.pointerId;
-      longPressTimer = setTimeout(function () {
-        longPressTimer = null;
-        if (typeof navigator !== "undefined" && navigator.vibrate) {
-          try { navigator.vibrate(15); } catch (_) {}
-        }
-        startQueueDrag(row, row, pid);
-      }, 280);
+    XS_QUEUE_UI.bindQueueDragHandlers({
+      setQueueDragging: function (v) { isQueueDragging = !!v; },
+      reorderGenQueue: reorderGenQueue,
+      renderSettingsQueueTab: renderSettingsQueueTab,
     });
-
-    list.addEventListener("pointermove", function (ev) {
-      if (longPressTimer && dragFrom < 0) {
-        if (Math.abs(ev.clientX - startX) > 8 || Math.abs(ev.clientY - startY) > 8) {
-          clearTimeout(longPressTimer);
-          longPressTimer = null;
-        }
-        return;
-      }
-      if (dragFrom < 0) return;
-      const rows = list.querySelectorAll(".queue-drag-row");
-      let targetIdx = dragOver;
-      rows.forEach(function (r, idx) {
-        const rect = r.getBoundingClientRect ? r.getBoundingClientRect() : null;
-        if (rect && ev.clientY >= rect.top && ev.clientY <= rect.bottom) targetIdx = idx;
-        r.style.borderColor = "var(--border)";
-      });
-      dragOver = targetIdx;
-      if (rows[dragOver]) rows[dragOver].style.borderColor = "var(--xblue)";
-    });
-
-    list.addEventListener("touchmove", function (ev) {
-      if (dragFrom >= 0 && ev.cancelable) ev.preventDefault();
-    }, { passive: false });
-
-    function finishDrag() {
-      if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
-      if (dragFrom < 0) return;
-      const f = dragFrom, t = dragOver;
-      dragFrom = -1; dragOver = -1;
-      isQueueDragging = false;
-      suppressQueueClickUntil = Date.now() + 350;
-      if (f !== t && t >= 0) reorderGenQueue(f, t); else renderSettingsQueueTab();
-    }
-    list.addEventListener("pointerup", finishDrag);
-    list.addEventListener("pointercancel", finishDrag);
   }
 
   (function bindQueueBarOpenSettings() {
