@@ -1,0 +1,703 @@
+"use strict";
+
+module.exports = async function run_core_render(h) {
+  const {
+    fs, path, vm, assert, ROOT,
+    htmlSrc, appSrc, swSrc, cssSrc, geminiMdSrc,
+    getOrderedModuleScriptsFromHtml, getAllFrontendSource,
+    createEnv, runTest,
+  } = h;
+
+  await runTest("C1. 徹底拔除北歐神話概論，且刪光所有教材後不復活、空書櫃渲染不當機", async () => {
+    assert(!appSrc.includes("norse_myth_sample"), "不得殘留 norse_myth_sample");
+    assert(!appSrc.includes("北歐神話"), "不得殘留北歐神話文案");
+    const { api } = createEnv();
+    api.state.books = [{ id: "only_one", title: "唯一教材", chapters: [{ index: 0, title: "Ch1" }] }];
+    api.state.currentBookId = "only_one";
+    await api.deleteBookCompletely("only_one");
+    assert.strictEqual(api.state.books.length, 0, "刪光教材後不得自動復活範例書");
+    assert.strictEqual(api.state.currentBookId, "");
+    api.updateHeader();
+    api.renderFeed(true);
+    api.renderLibraryView();
+  });
+
+  await runTest("C2. showToast 裝飾性 Emoji 歸零 & index.html 僅保留個人頭像 Emoji", async () => {
+    const appLines = appSrc.split("\n");
+    const badToastLines = appLines.filter((l) => /showToast\s*\(/.test(l) && /\p{Extended_Pictographic}/u.test(l));
+    assert.strictEqual(badToastLines.length, 0, "showToast 不得殘留裝飾性 Emoji: " + badToastLines.join(" | "));
+    const htmlEmojiLines = htmlSrc.split("\n").filter((l) => /\p{Extended_Pictographic}/u.test(l));
+    htmlEmojiLines.forEach((l) => {
+      assert(/avatar/.test(l), "index.html 非頭像區域不得含 Emoji: " + l.trim());
+    });
+  });
+
+  await runTest("D1. PWA 新版偵測顯示通知條，且背景忙碌時不靜默強制重整", async () => {
+    const env = createEnv();
+    const { api, getEl, sandbox } = env;
+    const banner = getEl("update-banner");
+    const bannerText = getEl("update-banner-text");
+
+    // 遠端版號與本機相同 -> 不顯示
+    env.setMockFetch(async () => ({ ok: true, text: async () => "// sw-v" + api.getSyncAppVerNum() }));
+    const sameRes = await api.checkForAppUpdate({ force: true });
+    assert.strictEqual(sameRes.hasUpdate, false);
+    assert.strictEqual(banner.classList.contains("hidden"), true);
+
+    // 遠端版號較新 -> 顯示通知條
+    const nextVer = api.getSyncAppVerNum() + 1;
+    env.setMockFetch(async () => ({ ok: true, text: async () => "// sw-v" + nextVer + "\n" }));
+    const newRes = await api.checkForAppUpdate({ force: true });
+    assert.strictEqual(newRes.hasUpdate, true);
+    assert.strictEqual(banner.classList.contains("hidden"), false, "偵測到新版須顯示 #update-banner");
+    assert(bannerText.textContent.includes("v" + nextVer), "通知條應顯示新版號");
+
+    // 點「稍後」可收起，同版不重複打擾
+    api.handleAction("dismiss-app-update", { dataset: {} });
+    assert.strictEqual(banner.classList.contains("hidden"), true);
+    await api.checkForAppUpdate({ force: true });
+    assert.strictEqual(banner.classList.contains("hidden"), true, "同版已點稍後不應重複彈出");
+
+    // 背景生成進行中點「立即更新」-> 取消時不可強制重整；確定時才觸發重整
+    let reloadCount = 0;
+    sandbox.__onAppUpdateReload = () => { reloadCount++; };
+    api.activeGenTask = { bookId: "b1", chapterIdx: 0 };
+    env.setConfirmResult(false);
+    const rNo = api.applyAppUpdate();
+    assert.strictEqual(rNo, false);
+    assert.strictEqual(reloadCount, 0, "背景生成中取消確認不可強制重整");
+
+    env.setConfirmResult(true);
+    const rYes = api.applyAppUpdate();
+    assert.strictEqual(rYes, true);
+    assert.strictEqual(reloadCount, 1, "使用者確認後應觸發更新重整");
+  });
+
+  await runTest("D2. 介面結構自動守門員（1A 無紫色系、彈窗防裁切滾動、縮放封頂）", async () => {
+    assert(cssSrc.includes("align-items: flex-start !important;"), "彈窗須維持頂部對齊防裁切");
+    assert(cssSrc.includes("overflow-y: auto !important;"), "彈窗遮罩須維持可捲動");
+    assert(cssSrc.includes("margin: auto !important;"), "彈窗內框須維持 margin: auto");
+    assert(cssSrc.includes("--ui-chrome-zoom"), "須保留工具介面縮放封頂變數");
+    assert(cssSrc.includes(".update-banner {"), "styles.css 須含 #update-banner 樣式");
+    const purpleHexRx = /#(?:7c3aed|8b5cf6|9333ea|a855f7|6d28d9|5b21b6|c084fc|d8b4fe)/i;
+    assert(!purpleHexRx.test(cssSrc), "styles.css 嚴禁紫色系色碼");
+  });
+
+  await runTest("D3. index.html 含 #update-banner 與 SW updatefound 監聽（無強制 controllerchange 重整）", async () => {
+    assert(htmlSrc.includes('id="update-banner"'));
+    assert(htmlSrc.includes('data-action="apply-app-update"'));
+    assert(htmlSrc.includes('addEventListener("updatefound"'));
+    assert(!htmlSrc.includes("controllerchange"), "不得綁定無條件 controllerchange 強制重整");
+  });
+
+  await runTest("D5. 匯入存圖 2400px/0.90 含畫布安全上限 & 燈箱雙指與滾輪上限達 10 倍", async () => {
+    const lbSrc = fs.readFileSync(path.join(ROOT, "js/lightbox_gestures.js"), "utf8");
+    assert(appSrc.includes("const targetWidth = 2400;"), "存圖寬度須為 2400px");
+    assert(appSrc.includes('canvas.toDataURL("image/jpeg", 0.9)'), "存圖 JPEG 品質須為 0.9");
+    assert(appSrc.includes("const maxArea = 10000000;"), "須含行動端畫布安全面積上限");
+    assert(lbSrc.includes("Math.min(10, startScale * (dist / startDist))"), "雙指縮放上限須達 10 倍");
+    assert(lbSrc.includes("Math.min(10, oldScale * factor)"), "滾輪縮放上限須達 10 倍");
+  });
+
+  await runTest("D6. 送給 AI 的圖表解析度提升至 1440–1600px / 0.85（掃描頁 0.88）", async () => {
+    assert(appSrc.includes("const baseMaxW = cnt <= 8 ? 1600 : (cnt <= 16 ? 1500 : 1440);"), "送 AI 寬度須達 1440–1600px");
+    assert(appSrc.includes("const baseQual = 0.85;"), "送 AI 品質須達 0.85");
+    assert(appSrc.includes("isSc ? 0.88 : baseQual"), "掃描頁品質須達 0.88");
+  });
+
+  await runTest("E12. 見微知著通則：index.html 全部設定頁籤切換後皆必顯示對應面板且不可空白", async () => {
+    const env = createEnv();
+    const { api, getEl } = env;
+    const htmlSrc = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+    const tabs = [];
+    const re = /data-action="switch-stab"[^>]*data-stab="([^"]+)"/g;
+    let m;
+    while ((m = re.exec(htmlSrc)) !== null) tabs.push(m[1]);
+    assert(tabs.length >= 4, "應解析到所有設定分頁頁籤，實際=" + tabs.length);
+    tabs.forEach((tab) => {
+      assert(htmlSrc.includes(`id="stab-${tab}"`), "index.html 缺少對應面板 #stab-" + tab);
+      api.switchStab(tab);
+      assert(getEl("stab-" + tab).classList.contains("hidden") === false, "切到分頁 " + tab + " 時 #stab-" + tab + " 不可維持 hidden");
+      tabs.forEach((other) => {
+        if (other !== tab) {
+          assert(getEl("stab-" + other).classList.contains("hidden") === true, "切到 " + tab + " 時其他分頁 #stab-" + other + " 應隱藏");
+        }
+      });
+    });
+  });
+
+  await runTest("E18. v155 指定章數純函式、共用資料夾移動與高頻防連點／長按拖曳守門", async () => {
+    const env = createEnv();
+    const { api } = env;
+    const topics = ["糖解作用關鍵限速酵素", "檸檬酸循環與調節位點", "氧化磷酸化電子傳遞鏈", "脂肪酸貝他氧化路徑", "胺基酸脫胺與尿素循環", "核酸合成與調控機轉"];
+    const samplePages = topics.map((topic, i) => {
+      const lns = [
+        topic,
+        "本頁詳述" + topic + "在細胞內的核心反應步驟與能量轉換機制。",
+        "關鍵輔酶與調控因子包含 NAD+、FAD 與異位調節分子（段落 " + (i + 1) + "）。",
+      ];
+      return {
+        pageNum: i + 1,
+        text: lns.join("\n"),
+        lines: lns,
+        hasVisual: i === 1 || i === 4,
+        isScanned: i === 5,
+      };
+    });
+    const exact3 = api.splitPagesIntoExactChapters(samplePages, 3);
+    assert.strictEqual(exact3.length, 3, "指定 3 章應精準輸出 3 章");
+    assert(exact3[0].rawText.includes("=== [PAGE 1] ==="), "指定章數切分須保留頁碼標記");
+    const allVisual = exact3.reduce((acc, c) => acc.concat(c.visualPages || []), []);
+    const allScanned = exact3.reduce((acc, c) => acc.concat(c.scannedPages || []), []);
+    assert.deepStrictEqual(allVisual, [2, 5], "指定章數切分須保留圖表頁碼陣列");
+    assert.deepStrictEqual(allScanned, [6], "指定章數切分須保留掃描頁碼陣列");
+    assert.strictEqual(api.splitPagesIntoExactChapters(samplePages, 0).length, 1, "輸入 0 應自動夾回 1 章");
+    assert.strictEqual(api.splitPagesIntoExactChapters(samplePages, 99).length, 6, "超過總頁數應自動夾回總頁數");
+
+    api.state.folders = [{ id: "f_bio", name: "生化", icon: "🧬" }];
+    api.state.books = [{ id: "b1", title: "酵素學", folderId: "", updatedAt: 1, chapters: [] }];
+    assert.strictEqual(api.moveBookToFolder("b1", "f_bio"), true, "移入自訂資料夾應成功");
+    assert.strictEqual(api.state.books[0].folderId, "f_bio", "書本 folderId 應更新為目標資料夾");
+    assert(api.state.books[0].updatedAt > 1, "移動資料夾須更新 updatedAt");
+    assert.strictEqual(api.moveBookToFolder("b1", "uncategorized"), true, "移回未分類應成功");
+    assert.strictEqual(api.state.books[0].folderId, "", "移回未分類應正規化為空字串");
+
+    const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
+    assert(appSrc.includes('data-name-id="dlg-rn-name"'), "重命名資料夾對話框須具備 AI 選 Emoji 按鈕");
+    assert(appSrc.includes('"ai-folder-emoji"') && appSrc.includes('"ai-book-title"') && appSrc.includes('"ai-ch-title"'), "三支 AI 命名須納入 runWithBusyButton");
+    assert(appSrc.includes('closeModal("chapter-adjust-modal")'), "重切分確認送出後須自動關閉彈窗");
+    assert(appSrc.includes("bindLibraryDragToFolder"), "書櫃須具備長按拖曳進資料夾引擎");
+  });
+
+  await runTest("E21. v156 批次5通則：非連續章節共用索引、佇列實移數、跳號換章/進度條與跨裝置章節清空防呆", async () => {
+    const env = createEnv();
+    const { api, sandbox, getEl } = env;
+    sandbox.localStorage.setItem("xstudy_mute_toasts", "0");
+
+    // 1) 共用章節工具：非連續章節與空字串/越界不得退回 chapters[0] 誤配
+    const gapBook = {
+      id: "b_gap",
+      title: "跳號測試教材",
+      folderId: "f1",
+      updatedAt: 2000,
+      chapters: [
+        { index: 2, title: "第三單元微積分", status: "ready", postCount: 3 },
+        { index: 5, title: "第六單元線性代數", status: "pending", postCount: 0 }
+      ]
+    };
+    assert.strictEqual(api.findChapterByIdx(gapBook, 2).title, "第三單元微積分");
+    assert.strictEqual(api.findChapterByIdx(gapBook, 5).title, "第六單元線性代數");
+    assert.strictEqual(api.findChapterByIdx(gapBook, 0), null, "查不存在的 0 不得誤配回 chapters[0]");
+    assert.strictEqual(api.findChapterByIdx(gapBook, ""), null, "空字串不得轉 0 誤配");
+    assert.strictEqual(api.findChapterByIdx(gapBook, null), null);
+    assert.strictEqual(api.findChapterByIdx(gapBook, -1), null);
+    assert.strictEqual(api.getChapterIdx({ index: "", idx: "7" }, 1), 7, "index 為空字串時應退回有效 idx");
+    assert.strictEqual(api.getChapterIdx({ index: "", idx: "" }, 4), 4, "index 與 idx 皆空字串時應退回 fallbackIdx");
+
+    const nextFrom2 = api.getNextChapterInfo(gapBook, 2, false);
+    assert(nextFrom2 && nextFrom2.chIdx === 5 && nextFrom2.pos === 1, "index 2 的下一章應為 index 5");
+    assert.strictEqual(api.getNextChapterInfo(gapBook, 5, false), null, "非循環模式下末章後應回 null");
+    const wrapFrom5 = api.getNextChapterInfo(gapBook, 5, true);
+    assert(wrapFrom5 && wrapFrom5.chIdx === 2 && wrapFrom5.pos === 0, "循環模式下末章後應折返 index 2");
+
+    // 2) 中斷復原卡、頂部進度條、輪末分隔卡與下一章按鈕在跳號教材正確運作
+    api.state.books = [gapBook];
+    api.state.currentBookId = "b_gap";
+    api.state.selectedChapterIdx = 2;
+    api.state.customApiKey = "";
+
+    api.renderGenRecoveryCard("b_gap", 5, { label: "測試逾時", nextStep: "請重試" });
+    assert(getEl("scroll-sentinel").innerHTML.includes("第六單元線性代數"), "中斷復原卡須透過 findChapterByIdx 顯示跳號章節真實標題");
+
+    api.syncHeaderChapterUI(2);
+    assert.strictEqual(getEl("header-progress-fill").style.width, "50%", "跳號第 1/2 章頂部進度條應為 50% 而非 150%");
+    api.syncHeaderChapterUI(5);
+    assert.strictEqual(getEl("header-progress-fill").style.width, "100%", "跳號第 2/2 章頂部進度條應為 100% 而非 300%");
+
+    api.state.selectedChapterIdx = 2;
+    const divHtml2 = api.buildRoundDividerHTML(1, gapBook);
+    assert(divHtml2.includes('data-action="next-chapter"'), "停在跳號章節 index 2 時應顯示下一章按鈕");
+    api.state.selectedChapterIdx = 5;
+    const divHtml5 = api.buildRoundDividerHTML(1, gapBook);
+    assert(!divHtml5.includes('data-action="next-chapter"'), "停在末章 index 5 時不應顯示下一章按鈕");
+
+    api.state.selectedChapterIdx = 2;
+    await api.handleAction("next-chapter", { dataset: {} });
+    assert.strictEqual(api.state.selectedChapterIdx, 5, "點下一章應從跳號 index 2 精準切至 index 5");
+
+    // 3) queue-remove-item：現行真實入口，合法 qidx 精準移除 1 項，越界/空值不誤刪不拋錯
+    api.genQueue = [
+      { bookId: "b_gap", chapterIdx: 2 },
+      { bookId: "b_gap", chapterIdx: 5 }
+    ];
+    await api.handleAction("queue-remove-item", { dataset: { qidx: "0" } });
+    assert.strictEqual(api.genQueue.length, 1, "僅應移除 qidx=0 的 1 項");
+    assert.strictEqual(api.genQueue[0].chapterIdx, 5, "剩餘項目應為跳號章節 index 5");
+
+    await api.handleAction("queue-remove-item", { dataset: { qidx: "99" } });
+    await api.handleAction("queue-remove-item", { dataset: { qidx: "" } });
+    assert.strictEqual(api.genQueue.length, 1, "越界或空 qidx 不應誤刪佇列項目");
+    assert.strictEqual(api.genQueue[0].chapterIdx, 5, "越界移除後仍應保留 index 5");
+
+    // 4) 跨裝置同步防呆：雲端章節被異常清空為 []（即使 updatedAt 較新）仍必觸發防倒退熔斷
+    api.DriveSync.localBaseRev = 5;
+    const wipedReasons = api.detectSyncRegression({
+      syncRev: 6,
+      books: [{ id: "b_gap", title: "跳號測試教材", folderId: "f1", updatedAt: 9999, chapters: [] }]
+    });
+    assert(wipedReasons.some((r) => r.includes("章節清單將被清空")), "雲端章節異常清空為 [] 時必須攔截，實際：" + JSON.stringify(wipedReasons));
+
+    const mismatchReasons = api.detectSyncRegression({
+      syncRev: 4,
+      books: [{ id: "b_gap", title: "跳號測試教材", folderId: "f1", updatedAt: 1000, chapters: [{ index: 0 }] }]
+    });
+    assert(mismatchReasons.some((r) => r.includes("章節數與本機較新版本不符")), "本機較新且章節數不符時必須攔截");
+
+    // 5) 靜態通則：核心函式不得回退為裸 book.chapters[chIdx] 或危險後備
+    const sliceFn = (sig) => {
+      const s = appSrc.indexOf(sig);
+      assert(s >= 0, "找不到函式：" + sig);
+      const next = appSrc.slice(s + sig.length).match(/\n  (?:async )?function /);
+      return appSrc.slice(s, next ? s + sig.length + next.index : appSrc.length);
+    };
+    assert(!sliceFn("function findChapterByIdx(").includes("book.chapters[target]"), "findChapterByIdx 不得保留危險下標後備");
+    assert(sliceFn("function recordGenErrorLog(").includes("findChapterByIdx("), "recordGenErrorLog 須走 findChapterByIdx");
+    assert(sliceFn("function abortActiveGenTask(").includes("findChapterByIdx("), "abortActiveGenTask 須走 findChapterByIdx");
+    assert(sliceFn("function renderGenRecoveryCard(").includes("findChapterByIdx("), "renderGenRecoveryCard 須走 findChapterByIdx");
+    assert(sliceFn("function buildRoundDividerHTML(").includes("getNextChapterInfo("), "buildRoundDividerHTML 須走 getNextChapterInfo");
+    assert(sliceFn("async function prefetchNextChapterIfNeeded(").includes("getNextChapterInfo("), "prefetchNextChapterIfNeeded 須走 getNextChapterInfo");
+    assert(sliceFn("function syncHeaderChapterUI(").includes("findChapterPosByIdx("), "syncHeaderChapterUI 須走 findChapterPosByIdx");
+  });
+
+  await runTest("E22. v156 批次7通則：進度彈窗跳號、跨書data-book-id、無hash防誤蓋、覆蓋舊書停任務清殘留與暫存列表線性化", async () => {
+    const env = createEnv();
+    const { api, sandbox, getEl, deletedChapters, setConfirmResult, getConfirmCalls } = env;
+    sandbox.localStorage.setItem("xstudy_mute_toasts", "0");
+
+    // 1) openProgressModal + jump-progress-chapter + open-ch + gen-ch 跨書與跳號防呆
+    const gapBook = {
+      id: "b_gap",
+      title: "跳號進度教材",
+      folderId: "",
+      chapters: [
+        { index: 2, title: "單元甲", status: "ready", postCount: 1 },
+        { index: 5, title: "單元乙", status: "pending", postCount: 0 }
+      ]
+    };
+    const otherBook = {
+      id: "b_other",
+      title: "他書教材",
+      folderId: "",
+      chapters: [
+        { index: 2, title: "他書單元甲", status: "pending", postCount: 0 }
+      ]
+    };
+    api.state.books = [gapBook, otherBook];
+    api.state.currentBookId = "b_gap";
+    api.state.selectedChapterIdx = 5;
+    api.openProgressModal();
+    const pmHtml = getEl("progress-modal-body").innerHTML;
+    assert(pmHtml.includes("第 2 / 2 章"), "跳號末章進度文字應為第 2 / 2 章而非第 6 / 2 章");
+    assert(pmHtml.includes("width:100%"), "跳號末章進度條寬度應封頂為 100% 而非 300%");
+    assert(pmHtml.includes('data-book-id="b_gap" data-ch="2"'), "進度彈窗項目須帶真實 data-book-id 與非連續 data-ch");
+    assert(pmHtml.includes('active-progress" data-action="jump-progress-chapter" data-book-id="b_gap" data-ch="5"'), "目前跳號章節須正確標記 active-progress");
+
+    await api.handleAction("jump-progress-chapter", { dataset: { bookId: "b_gap", ch: "2" } });
+    assert.strictEqual(api.state.selectedChapterIdx, 2, "jump-progress-chapter 須成功切到跳號章節 2");
+    const rsAfterJump = api.loadReadingState();
+    assert.strictEqual(rsAfterJump.activeBookId, "b_gap");
+    assert.strictEqual(rsAfterJump.activeChapterIdx, 2, "jump-progress-chapter 須同步更新閱讀進度錨點");
+
+    await api.handleAction("jump-progress-chapter", { dataset: { bookId: "b_other", ch: "2" } });
+    assert.strictEqual(api.state.currentBookId, "b_other", "帶 data-book-id 跳轉須切至目標書");
+
+    await api.handleAction("open-ch", { dataset: { bookId: "b_missing", ch: "2" } });
+    assert.strictEqual(api.state.currentBookId, "b_other", "open-ch 查無指定書時不得靜默切書");
+
+    await api.handleAction("open-ch", { dataset: { bookId: "b_gap", ch: "99" } });
+    assert.strictEqual(api.state.currentBookId, "b_gap");
+    assert.strictEqual(api.state.selectedChapterIdx, 2, "open-ch 遇失效章節號應安全退回首章真實 index 2");
+
+    api.genQueue = [];
+    await api.handleAction("gen-ch", { dataset: { bookId: "b_missing", ch: "2" } });
+    assert.strictEqual(api.genQueue.length, 0, "gen-ch 查無指定書時不得誤排隊到目前書");
+
+    // 2) merge-staged-ch 越界保護與合併後重編索引（清除殘留 idx）
+    api.stagedUploads = [{
+      fileName: "合併測試.pdf",
+      contentHash: "",
+      imageMode: "none",
+      pageImages: {},
+      pages: [{ pageNum: 1 }, { pageNum: 2 }, { pageNum: 3 }],
+      chapters: [
+        { index: 0, idx: 99, title: "A", startPage: 1, endPage: 1, rawText: "aaa" },
+        { index: 2, idx: 88, title: "B", startPage: 2, endPage: 2, rawText: "bbb" },
+        { index: 5, idx: 77, title: "C", startPage: 3, endPage: 3, rawText: "ccc" }
+      ]
+    }];
+    await api.handleAction("merge-staged-ch", { dataset: { sidx: "0", cidx: "9" } });
+    assert.strictEqual(api.stagedUploads[0].chapters.length, 3, "merge-staged-ch 越界 cidx 須忽略");
+    await api.handleAction("merge-staged-ch", { dataset: { sidx: "0", cidx: "1" } });
+    const mergedChs = api.stagedUploads[0].chapters;
+    assert.strictEqual(mergedChs.length, 2, "合併後應剩 2 章");
+    assert.strictEqual(mergedChs[0].endPage, 2);
+    assert.strictEqual(mergedChs[0].rawText, "aaa\n\nbbb");
+    assert.strictEqual(mergedChs[0].index, 0);
+    assert.strictEqual(mergedChs[1].index, 1);
+    assert.strictEqual(mergedChs[0].idx, undefined, "合併重編索引須清除舊 idx 避免讀到過期編號");
+    assert.strictEqual(mergedChs[1].idx, undefined);
+
+    // 3) 無 contentHash 不得誤判重複覆蓋；renderStagedUploads 須去除裝飾 Emoji
+    const noHashBook = {
+      id: "b_nohash",
+      title: "無Hash舊教材",
+      contentHash: "",
+      folderId: "",
+      chapters: [{ index: 0, title: "舊章", status: "ready", postCount: 1 }]
+    };
+    api.state.books = [noHashBook];
+    api.stagedUploads = [{
+      fileName: "無Hash新教材.pdf",
+      contentHash: "",
+      imageMode: "none",
+      pageImages: undefined,
+      chapters: [{ index: 0, title: "新章", startPage: 1, endPage: 1, rawText: "hello" }]
+    }];
+    api.renderStagedUploads();
+    const stagedHtmlNoHash = getEl("upload-staged-area").innerHTML;
+    assert(!stagedHtmlNoHash.includes("書庫已存在相同內容的教材"), "空 contentHash 不得顯示重複教材警告");
+    assert(!stagedHtmlNoHash.includes("🖼️"), "renderStagedUploads UI 文案不得殘留裝飾性 Emoji");
+
+    let releaseBgGen = null;
+    api.setMockGenerate(() => new Promise((resolve) => { releaseBgGen = resolve; }));
+    setConfirmResult(true);
+    const confirmsBeforeNoHash = getConfirmCalls();
+    await api.commitStagedUploads();
+    assert.strictEqual(getConfirmCalls(), confirmsBeforeNoHash, "雙方無 contentHash 時 commitStagedUploads 不得彈出覆蓋確認窗");
+    assert.strictEqual(api.state.books.length, 2, "無 contentHash 匯入應另存新教材而非抹掉既有教材");
+    assert(api.state.books.some((b) => b.id === "b_nohash"), "既有無 hash 教材須完整保留");
+    api.activeGenTask = null;
+    api.genQueue = [];
+    if (releaseBgGen) releaseBgGen({ skipped: true, reason: "SKIPPED" });
+
+    // 4) 同 contentHash 覆蓋舊書：必先停任務、清舊章節快取/IDB/統計/閱讀錨點（嚴格 __ 與 :: 前綴防誤傷相似書）
+    const oldDupBook = {
+      id: "book_dup",
+      title: "舊版重複書",
+      contentHash: "hash_same_7b",
+      folderId: "",
+      chapters: [
+        { index: 0, title: "舊0", status: "ready", postCount: 1 },
+        { index: 1, title: "舊1", status: "ready", postCount: 1 },
+        { index: 2, title: "舊2", status: "ready", postCount: 1 }
+      ]
+    };
+    const siblingBook = {
+      id: "book_dup_2",
+      title: "相似前綴書",
+      contentHash: "hash_other_7b",
+      folderId: "",
+      chapters: [{ index: 0, title: "鄰0", status: "ready", postCount: 1 }]
+    };
+    api.state.books = [oldDupBook, siblingBook];
+    api.state.currentBookId = "book_dup";
+    api.state.selectedChapterIdx = 2;
+    api.chapterCache["book_dup__2"] = { rawText: "old2", posts: [{ id: "p_old2" }] };
+    api.chapterCache["book_dup__99"] = { rawText: "ghost99", posts: [] };
+    api.chapterCache["book_dup_2__0"] = { rawText: "sib0", posts: [{ id: "p_sib" }] };
+    await api.PersistentDB.setChapter("book_dup__2", { rawText: "old2", posts: [] });
+    await api.PersistentDB.setChapter("book_dup__99", { rawText: "ghost99", posts: [] });
+    await api.PersistentDB.setChapter("book_dup_2__0", { rawText: "sib0", posts: [] });
+    api.state.chapterStats = {
+      "book_dup__2": { rounds: 3, answered: 5, correct: 4 },
+      "book_dup_2__0": { rounds: 2, answered: 1, correct: 1 }
+    };
+    api.saveReadingState({
+      updatedAt: 500,
+      activeBookId: "book_dup",
+      activeChapterIdx: 2,
+      chapters: {
+        "book_dup::2": { postId: "p_old2", chIdx: 2 },
+        "book_dup_2::0": { postId: "p_sib", chIdx: 0 }
+      }
+    });
+    api.genFailedTasks = [
+      { bookId: "book_dup", chapterIdx: 1 },
+      { bookId: "book_dup_2", chapterIdx: 0 }
+    ];
+    let aborted = false;
+    api.activeGenTask = { bookId: "book_dup", chapterIdx: 0 };
+    api.activeGenAbortCtrl = { abort() { aborted = true; } };
+    api.genQueue = [
+      { bookId: "book_dup", chapterIdx: 1 },
+      { bookId: "book_dup_2", chapterIdx: 0 }
+    ];
+    deletedChapters.length = 0;
+
+    api.stagedUploads = [{
+      fileName: "新版覆蓋書.pdf",
+      contentHash: "hash_same_7b",
+      imageMode: "none",
+      pageImages: null,
+      chapters: [{ index: 0, title: "新0", startPage: 1, endPage: 2, rawText: "new text" }]
+    }];
+    api.renderStagedUploads();
+    assert(getEl("upload-staged-area").innerHTML.includes("書庫已存在相同內容的教材"), "相同非空 contentHash 須顯示重複教材警告");
+
+    setConfirmResult(true);
+    await api.commitStagedUploads();
+    assert.strictEqual(aborted, true, "覆蓋舊書前必須中止該書進行中的生成任務");
+    assert.strictEqual(api.chapterCache["book_dup__2"], undefined, "覆蓋後須清除舊書多餘章節快取");
+    assert.strictEqual(api.chapterCache["book_dup__99"], undefined, "覆蓋後須清除舊書殘留幽靈快取鍵");
+    assert(api.chapterCache["book_dup_2__0"] !== undefined, "覆蓋 book_dup 不得誤傷相似前綴 book_dup_2 快取");
+    assert(deletedChapters.includes("book_dup__2") && deletedChapters.includes("book_dup__99"), "覆蓋後須同步刪除 IndexedDB 舊章節");
+    assert(!deletedChapters.includes("book_dup_2__0"), "覆蓋 book_dup 不得誤刪 IndexedDB 中 book_dup_2 章節");
+    assert.strictEqual(api.state.chapterStats["book_dup__2"], undefined, "覆蓋後須清除舊書章節統計");
+    assert(api.state.chapterStats["book_dup_2__0"] !== undefined, "覆蓋後不得誤傷相似前綴書統計");
+    const rsAfterOverwrite = api.loadReadingState();
+    assert.strictEqual(rsAfterOverwrite.chapters["book_dup::2"], undefined, "覆蓋後須清除舊書閱讀進度錨點");
+    assert(rsAfterOverwrite.chapters["book_dup_2::0"] !== undefined, "覆蓋後不得誤傷相似前綴書閱讀錨點");
+    assert(api.genFailedTasks.length === 1 && api.genFailedTasks[0].bookId === "book_dup_2", "覆蓋後須清掉舊書失敗清單但保留他書");
+    assert.strictEqual(api.state.selectedChapterIdx, 0, "覆蓋後若原閱讀章節號失效應回退至新書首章 index 0");
+
+    api.activeGenTask = null;
+    api.genQueue = [];
+    if (releaseBgGen) releaseBgGen({ skipped: true, reason: "SKIPPED" });
+
+    // 5) 靜態通則：renderStagedUploads 線性 Map、章節列補齊 data-book-id、各動作收斂共用查找工具
+    const sliceFn = (sig) => {
+      const s = appSrc.indexOf(sig);
+      assert(s >= 0, "找不到函式：" + sig);
+      const next = appSrc.slice(s + sig.length).match(/\n  (?:async )?function /);
+      return appSrc.slice(s, next ? s + sig.length + next.index : appSrc.length);
+    };
+    const usSrc = fs.readFileSync(path.join(ROOT, "js/upload_staged.js"), "utf8");
+    const rsuStart = usSrc.indexOf("function renderStagedUploads(");
+    const rsuNext = usSrc.slice(rsuStart + 30).match(/\n  (?:async )?function /);
+    const rsuBody = usSrc.slice(rsuStart, rsuNext ? rsuStart + 30 + rsuNext.index : usSrc.length);
+    assert(rsuBody.includes("new Map()") && !rsuBody.includes("state.books.find("), "renderStagedUploads 須使用 Map 線性比對 contentHash");
+    assert(!rsuBody.includes("🖼️"), "renderStagedUploads 不得含裝飾性 Emoji");
+    assert(appSrc.includes('data-action="gen-ch" data-book-id="'), "章節列 gen-ch 按鈕須帶 data-book-id");
+    assert(appSrc.includes('data-action="open-ch" data-book-id="'), "章節列 open-ch 按鈕須帶 data-book-id");
+
+    const sliceAction = (name) => {
+      const marker = '"' + name + '": ';
+      const s = appSrc.indexOf(marker);
+      assert(s >= 0, "找不到 action：" + name);
+      const next = appSrc.slice(s + marker.length).match(/\n\s{4}"[a-z0-9-]+": /);
+      return appSrc.slice(s, next ? s + marker.length + next.index : s + 1200);
+    };
+    assert(sliceAction("jump-progress-chapter").includes("findChapterPosByIdx("), "jump-progress-chapter 須走 findChapterPosByIdx");
+    assert(sliceAction("gen-ch").includes("findChapterByIdx("), "gen-ch 須走 findChapterByIdx");
+    assert(sliceAction("reset-ch-rounds").includes("findChapterByIdx("), "reset-ch-rounds 須走 findChapterByIdx");
+    assert(sliceAction("ai-ch-title").includes("findChapterByIdx("), "ai-ch-title 須走 findChapterByIdx");
+    assert(sliceAction("confirm-rename-ch").includes("findChapterByIdx("), "confirm-rename-ch 須走 findChapterByIdx");
+  });
+
+  await runTest("E23. 10fe37b 防線：跳號開機還原、快速章節列與 renderStagedUploads 重入／清殘留保護", async () => {
+    // 1) buildQuickChapterBarHTML 跳號教材：option value / selected / chapterStats key / next-chapter disabled
+    {
+      const { api, cleanupTimers } = createEnv();
+      try {
+        const gapBook = {
+          id: "book_gap_e23",
+          title: "跳號導覽書",
+          chapters: [
+            { index: 2, title: "跳號第二章", startPage: 1, endPage: 2 },
+            { index: 5, title: "跳號第五章", startPage: 3, endPage: 4 }
+          ]
+        };
+        api.state.books = [gapBook];
+        api.state.currentBookId = gapBook.id;
+        api.state.chapterStats = {
+          "book_gap_e23__5": { rounds: 3 }
+        };
+
+        // 1A) 停在首章 index: 2 -> value="2" selected、第五章顯示已滑3輪、next-chapter 可點
+        api.state.selectedChapterIdx = 2;
+        const htmlAt2 = api.buildQuickChapterBarHTML(gapBook);
+        assert(htmlAt2.includes('<option value="2" selected>'), "停在跳號章 2 時 option value 須為 2 且 selected");
+        assert(htmlAt2.includes('<option value="5">2. 跳號第五章 (已滑3輪)</option>'), "章節統計須以真實 cIdx=5 查 chapterStats");
+        assert(!htmlAt2.includes('<option value="0"') && !htmlAt2.includes('<option value="1"'), "跳號書快速導覽列不得混用陣列位置 0/1");
+        assert(!htmlAt2.includes('data-action="next-chapter" disabled'), "跳號首章(index 2) 仍有下一章(index 5)，不可 disabled");
+
+        // 1B) 停在末章 index: 5 -> value="5" selected、next-chapter 必須 disabled
+        api.state.selectedChapterIdx = 5;
+        const htmlAt5 = api.buildQuickChapterBarHTML(gapBook);
+        assert(htmlAt5.includes('<option value="5" selected>'), "停在跳號末章 5 時 option value 須為 5 且 selected");
+        assert(htmlAt5.includes('data-action="next-chapter" disabled'), "跳號末章(index 5) 無下一章，必須 disabled");
+
+        // 1C) 停在全部章節 -1 -> option value="-1" selected、next-chapter 不可 disabled
+        api.state.selectedChapterIdx = -1;
+        const htmlAtAll = api.buildQuickChapterBarHTML(gapBook);
+        assert(htmlAtAll.includes('<option value="-1" selected>'), "全部章節模式須選中 -1");
+        assert(!htmlAtAll.includes('data-action="next-chapter" disabled'), "全部章節模式且有章節時 next-chapter 不可 disabled");
+      } finally {
+        cleanupTimers();
+      }
+    }
+
+    // 2) renderStagedUploads 重入防護、安全 blur()、迴圈上限與 commitStagedUploads 清空殘留 DOM
+    {
+      const { api, getEl, sandbox, cleanupTimers } = createEnv();
+      try {
+        const area = getEl("upload-staged-area");
+        const btns = getEl("upload-action-btns");
+        let innerWrites = 0;
+        let _areaHtml = "";
+        Object.defineProperty(area, "innerHTML", {
+          configurable: true,
+          get() { return _areaHtml; },
+          set(v) { innerWrites++; _areaHtml = String(v); }
+        });
+
+        api.stagedUploads = [{
+          fileName: "重入測試A",
+          contentHash: "hash_e23_a",
+          imageMode: "none",
+          pageImages: {},
+          pages: [{ pageNum: 1, text: "page 1" }],
+          chapters: [{ index: 0, title: "Ch1", startPage: 1, endPage: 1, rawText: "page 1" }]
+        }];
+
+        // 2A) 模擬 blur() 同步修改資料並重入呼叫 renderStagedUploads()
+        let blurCalls = 0;
+        let writesDuringReentry = -1;
+        const fakeInput = {
+          blur() {
+            blurCalls++;
+            sandbox.document.activeElement = null;
+            api.stagedUploads[0].fileName = "重入更新B";
+            api.renderStagedUploads();
+            writesDuringReentry = innerWrites;
+          }
+        };
+        sandbox.document.activeElement = fakeInput;
+        area.contains = (el) => el === fakeInput;
+
+        api.renderStagedUploads();
+        assert.strictEqual(blurCalls, 1, "area 包含焦點元素時須先執行安全 blur()");
+        assert.strictEqual(writesDuringReentry, 0, "重入呼叫 renderStagedUploads 須排隊不可在 blur 當下搶寫 innerHTML");
+        assert(area.innerHTML.includes("重入更新B"), "排隊補繪後最終 DOM 須呈現更新後的檔名");
+        assert(!area.classList.contains("hidden") && !btns.classList.contains("hidden"), "有暫存檔時暫存區與按鈕列須顯示");
+
+        // 2B) 惡意不失焦持續重入：須受 _rsuLoop < 4 上限安全中止且 finally 釋放鎖
+        let stormCalls = 0;
+        const stormInput = {
+          blur() {
+            stormCalls++;
+            api.renderStagedUploads();
+          }
+        };
+        sandbox.document.activeElement = stormInput;
+        area.contains = (el) => el === stormInput;
+        api.renderStagedUploads();
+        assert(stormCalls > 1 && stormCalls <= 5, "持續重入須由迴圈上限安全終止，實際: " + stormCalls);
+
+        // 驗證鎖已於 finally 釋放：清空 activeElement 後再次呼叫可正常更新
+        sandbox.document.activeElement = null;
+        api.stagedUploads[0].fileName = "解鎖驗證C";
+        api.renderStagedUploads();
+        assert(area.innerHTML.includes("解鎖驗證C"), "迴圈中止後 finally 須釋放重入鎖，後續渲染正常");
+
+        // 2C) 空暫存清單須清空 area.innerHTML 並加上 hidden
+        api.stagedUploads = [];
+        api.renderStagedUploads();
+        assert.strictEqual(area.innerHTML, "", "stagedUploads 為空時須清空 upload-staged-area innerHTML");
+        assert(area.classList.contains("hidden") && btns.classList.contains("hidden"), "stagedUploads 為空時須隱藏暫存區與按鈕列");
+
+        // 2D) commitStagedUploads 完成後須同步呼叫 renderStagedUploads() 清除殘留 DOM
+        api.setMockGenerate(() => new Promise(() => {}));
+        api.stagedUploads = [{
+          fileName: "送出清空驗證",
+          contentHash: "hash_e23_commit",
+          imageMode: "none",
+          pageImages: {},
+          pages: [{ pageNum: 1, text: "commit text" }],
+          chapters: [{ index: 0, title: "新章", startPage: 1, endPage: 1, rawText: "commit text" }]
+        }];
+        api.renderStagedUploads();
+        assert(area.innerHTML.includes("送出清空驗證"), "送出前暫存卡片須存在");
+        await api.commitStagedUploads();
+        assert.strictEqual(api.stagedUploads.length, 0, "commitStagedUploads 完成後 stagedUploads 須清空");
+        assert.strictEqual(area.innerHTML, "", "commitStagedUploads 完成後不得殘留舊卡片 DOM");
+        assert(area.classList.contains("hidden"), "commitStagedUploads 完成後暫存區須隱藏");
+        api.activeGenTask = null;
+        api.genQueue = [];
+      } finally {
+        cleanupTimers();
+      }
+    }
+
+    // 3) 開機還原（動態觸發 DOMContentLoaded）：驗證跳號 profile_v3、readingState 與失效號回退
+    const makeBootGapBook = () => ({
+      id: "book_gap_boot",
+      title: "開機跳號教材",
+      chapters: [
+        { index: 2, title: "Ch2", startPage: 1, endPage: 2 },
+        { index: 5, title: "Ch5", startPage: 3, endPage: 4 }
+      ]
+    });
+
+    // 3A) profile_v3 帶合法跳號 selectedChapterIdx: 5（無 readingState）
+    {
+      const { api, idbMap, triggerWindowEvent, cleanupTimers } = createEnv();
+      try {
+        idbMap.set("profile_v3", {
+          currentBookId: "book_gap_boot",
+          selectedChapterIdx: 5,
+          books: [makeBootGapBook()]
+        });
+        await triggerWindowEvent("DOMContentLoaded");
+        assert.strictEqual(api.state.currentBookId, "book_gap_boot", "3A 開機須還原跳號書 currentBookId");
+        assert.strictEqual(api.state.selectedChapterIdx, 5, "3A 開機須還原 profile_v3 的合法跳號 selectedChapterIdx=5");
+      } finally {
+        cleanupTimers();
+      }
+    }
+
+    // 3B) readingState 帶合法跳號 activeChapterIdx: 5（突破舊版 < chapters.length 誤殺）
+    {
+      const { api, idbMap, triggerWindowEvent, cleanupTimers } = createEnv();
+      try {
+        idbMap.set("profile_v3", {
+          currentBookId: "book_gap_boot",
+          selectedChapterIdx: 2,
+          books: [makeBootGapBook()]
+        });
+        api.saveReadingState({
+          activeBookId: "book_gap_boot",
+          activeChapterIdx: 5,
+          chapters: {}
+        });
+        await triggerWindowEvent("DOMContentLoaded");
+        assert.strictEqual(api.state.currentBookId, "book_gap_boot", "3B 開機須選中 readingState 的跳號書");
+        assert.strictEqual(api.state.selectedChapterIdx, 5, "3B 開機須還原 readingState 的合法跳號 activeChapterIdx=5");
+      } finally {
+        cleanupTimers();
+      }
+    }
+
+    // 3C) profile_v3 與 readingState 皆帶不存在的章節號（99 / 0）-> 須回退至首章真實編號 2
+    {
+      const { api, idbMap, triggerWindowEvent, cleanupTimers } = createEnv();
+      try {
+        idbMap.set("profile_v3", {
+          currentBookId: "book_gap_boot",
+          selectedChapterIdx: 99,
+          books: [makeBootGapBook()]
+        });
+        api.saveReadingState({
+          activeBookId: "book_gap_boot",
+          activeChapterIdx: 0,
+          chapters: {}
+        });
+        await triggerWindowEvent("DOMContentLoaded");
+        assert.strictEqual(api.state.currentBookId, "book_gap_boot", "3C 開機須選中跳號書");
+        assert.strictEqual(api.state.selectedChapterIdx, 2, "3C 失效章節號(99/0) 開機須自動回退至首章真實編號 2");
+      } finally {
+        cleanupTimers();
+      }
+    }
+  });
+};

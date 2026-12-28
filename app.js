@@ -1691,10 +1691,7 @@
   let lastGenStoppedAt = 0;
 
   function redactGenSecret(str) {
-    if (!str) return "";
-    return String(str)
-      .replace(/AIza[\w-]+/g, "***KEY***")
-      .replace(/key=[^&\s"']+/gi, "key=***KEY***");
+    return globalThis.XStudy.geminiClient.redactGenSecret(str);
   }
 
   function saveGenQueueSnapshot() {
@@ -2259,38 +2256,9 @@
   }, { passive: true });
 
   function classifyGenError(err, httpStatus) {
-    const msg = String((err && err.message) || err || "").toLowerCase();
-    const name = err && err.name;
-    const isAborted = name === "AbortError" || msg.includes("aborted") || genAbortRequested;
-    if (isAborted) {
-      return { code: "ABORTED", label: "已手動中止", nextStep: "任務已中止", retryable: false, pauseQueue: false };
-    }
-    const errCode = err && err.code;
-    if (errCode === "SKIPPED") {
-      return { code: "SKIPPED", label: "目錄或無需生成章節已略過", nextStep: "", retryable: false, pauseQueue: false, skipped: true };
-    }
-    if (errCode === "MISSING_CHAPTER_DATA") {
-      return { code: "MISSING_CHAPTER_DATA", label: "本章原文尚未同步到本機", nextStep: "已暫停佇列以保護後續章節；請確認網路並完成雲端同步後再點繼續", retryable: false, pauseQueue: true };
-    }
-    if (errCode === "EMPTY_SOURCE") {
-      return { code: "EMPTY_SOURCE", label: "本章無可讀取原文或生成為空", nextStep: "若為掃描圖檔教材，請確認已填入 Gemini API Key 後重試", retryable: false, pauseQueue: false };
-    }
-    if (httpStatus === 401 || httpStatus === 403 || msg.includes("api_key_invalid") || msg.includes("401") || msg.includes("403") || msg.includes("無效") || msg.includes("權限不足")) {
-      return { code: "AUTH_ERROR", label: "API 金鑰無效或無權限", nextStep: "請至設定頁檢查或重新填入 Gemini API Key，完成後可一鍵續跑", retryable: false, pauseQueue: true };
-    }
-    if (typeof navigator !== "undefined" && navigator.onLine === false || msg.includes("failed to fetch") || msg.includes("networkerror") || msg.includes("離線")) {
-      return { code: "OFFLINE", label: "裝置已離線", nextStep: "佇列已保留，待恢復網路連線後點擊繼續即可", retryable: false, pauseQueue: true };
-    }
-    if (httpStatus === 429 || msg.includes("429") || msg.includes("resource_exhausted") || msg.includes("rate limit") || msg.includes("過於頻繁")) {
-      return { code: "RATE_LIMIT", label: "觸發 API 頻率限制 (429)", nextStep: "已自動跳過本章並繼續後續章節；請稍候約 1 分鐘再重試失敗項", retryable: true, pauseQueue: false };
-    }
-    if (httpStatus === 500 || httpStatus === 502 || httpStatus === 503 || httpStatus === 504 || msg.includes("500") || msg.includes("502") || msg.includes("503") || msg.includes("504") || msg.includes("逾時") || msg.includes("timeout") || msg.includes("忙碌")) {
-      return { code: "SERVER_OR_TIMEOUT", label: "模型伺服器忙碌或逾時", nextStep: "模型暫時忙碌或回應逾時，已保留其他排隊章節；可直接重試或複製診斷報告", retryable: true, pauseQueue: false };
-    }
-    if (msg.includes("json") || msg.includes("parse") || msg.includes("格式") || msg.includes("回應為空")) {
-      return { code: "PARSE_ERR", label: "模型輸出格式異常", nextStep: "模型輸出格式異常，可直接點擊重試本章或複製診斷報告", retryable: true, pauseQueue: false };
-    }
-    return { code: "UNKNOWN", label: "生成發生異常", nextStep: "可點擊重試本章，或開啟診斷欄複製報告排查", retryable: false, pauseQueue: false };
+    return globalThis.XStudy.geminiClient.classifyGenError(err, httpStatus, {
+      genAbortRequested: genAbortRequested,
+    });
   }
 
   function recordGenErrorLog(task, book, info, retries, elapsedMs, rawMsg) {
@@ -2474,7 +2442,6 @@
   let pendingReturnTarget = null;
   let waitingAutoAppendTarget = null;
   const _prefetchedChKeys = new Set();
-  const queueSelectedKeys = new Set();
 
   function abortActiveGenTask() {
     if (!activeGenTask) {
@@ -2489,20 +2456,6 @@
       try { activeGenAbortCtrl.abort(); } catch (e) {}
     }
     showToast("已中止「" + bTitle + " - " + chTitle + "」，自動接手後續章節");
-  }
-
-  function removeSelectedQueueItems() {
-    if (queueSelectedKeys.size === 0) return;
-    const prevLen = genQueue.length;
-    genQueue = genQueue.filter(function (t) {
-      const k = t.bookId + "__" + t.chapterIdx;
-      return !queueSelectedKeys.has(k);
-    });
-    const removedCount = prevLen - genQueue.length;
-    queueSelectedKeys.clear();
-    saveGenQueueSnapshot();
-    refreshGenerationUI();
-    showToast(removedCount > 0 ? ("已移除所選 " + removedCount + " 項章節") : "所選章節已不在排隊清單中");
   }
 
   function renderGenRecoveryCard(bookId, chIdx, errInfo) {
@@ -3810,404 +3763,29 @@
   }
 
   // =========================================================================
-  // 8. Gemini API 呼叫（含指數退避重試）
+  // 8. Gemini API 呼叫（已抽出至 js/gemini_client.js）
   // =========================================================================
-  async function callGeminiJSON(parts, schema, imageParts, opts) {
-    opts = opts || {};
-    const apiKey = (
-      state.customApiKey ||
-      localStorage.getItem("xstudy_gemini_api_key") ||
-      ""
-    ).trim();
-    if (!apiKey) {
-      var noKeyErr = new Error("尚未設定 Gemini API Key，請先至設定填入");
-      noKeyErr.noRetry = true;
-      throw noKeyErr;
-    }
-    const url =
-      "https://generativelanguage.googleapis.com/v1beta/models/" +
-      encodeURIComponent(
-        (
-          state.customModel ||
-          localStorage.getItem("xstudy_gemini_model") ||
-          "gemini-3.8-flash"
-        ).trim() || "gemini-3.8-flash",
-      ) +
-      ":generateContent?key=" +
-      apiKey;
-    const contentParts = Array.isArray(parts)
-      ? parts.slice()
-      : [{ text: String(parts) }];
-
-    if (Array.isArray(imageParts)) {
-      imageParts.forEach(function (img) {
-        if (!img || !img.dataUrl) return;
-        var partsArr = String(img.dataUrl).match(/^data:(image\/[a-zA-Z0-9\+\.-]+);base64,(.+)$/);
-        if (partsArr && partsArr.length === 3) {
-          var mimeType = partsArr[1];
-          var data = partsArr[2];
-          if (img.label) {
-            contentParts.push({ text: String(img.label) });
-          }
-          contentParts.push({
-            inlineData: {
-              mimeType: mimeType,
-              data: data
-            }
-          });
-        }
-      });
-    }
-
-    const payload = {
-      contents: [{ role: "user", parts: contentParts }],
-      generationConfig: {
-        responseMimeType: "application/json",
-        responseSchema: schema,
-        maxOutputTokens: 16384,
+  function getGeminiClientDeps() {
+    return {
+      getApiKey: function () {
+        return state.customApiKey || localStorage.getItem("xstudy_gemini_api_key") || "";
+      },
+      getModel: function () {
+        return state.customModel || localStorage.getItem("xstudy_gemini_model") || "gemini-3.8-flash";
       },
     };
-    let delay = 1000;
-    const maxAttempts = opts.noInternalRetry ? 1 : 4;
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const controller = new AbortController();
-      if (opts.signal) {
-        if (opts.signal.aborted) controller.abort();
-        else opts.signal.addEventListener("abort", function () {
-          controller.abort();
-        }, { once: true });
-      }
-      let timedOut = false;
-      const timeoutId = setTimeout(function () {
-        timedOut = true;
-        controller.abort();
-      }, 120000);
-      try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
+  }
 
-        if (!res.ok) {
-          var errMsg = "HTTP " + res.status;
-          try {
-            var errBody = await res.json();
-            if (errBody && errBody.error && errBody.error.message)
-              errMsg += ": " + errBody.error.message;
-          } catch (e) {}
-          var httpErr = new Error(errMsg);
-          httpErr.status = res.status;
-          httpErr.rawMessage = errMsg;
-          if (res.status === 429) {
-            httpErr.isRateLimit = true;
-            httpErr.message = "API 請求過於頻繁（429 限流），請稍候幾秒後再試";
-          } else if (res.status === 401 || res.status === 403) {
-            httpErr.noRetry = true;
-            httpErr.message = "API Key 無效或權限不足（HTTP " + res.status + "），請至設定檢查";
-          } else {
-            httpErr.noRetry =
-              res.status === 400 || res.status === 401 || res.status === 403;
-          }
-          throw httpErr;
-        }
-        const data = await res.json();
-        const txt =
-          data &&
-          data.candidates &&
-          data.candidates[0] &&
-          data.candidates[0].content &&
-          data.candidates[0].content.parts &&
-          data.candidates[0].content.parts[0] &&
-          data.candidates[0].content.parts[0].text;
-        if (!txt) throw new Error("AI 回應為空");
-        return JSON.parse(txt);
-      } catch (err) {
-        clearTimeout(timeoutId);
-        if (opts.signal && opts.signal.aborted) {
-          throw err;
-        }
-        if (timedOut) {
-          err = new Error("AI 回應逾時（超過 120 秒），模型處理較慢可重試");
-          err.status = 504;
-          err.rawMessage = err.message;
-        } else if (err && err.name === "AbortError") {
-          err = new Error("AI 回應逾時，請檢查網路後重試");
-          err.status = 504;
-        }
-        if (/Failed to fetch|NetworkError/i.test(String(err && err.message)) && !timedOut) {
-          err = new Error("網路連線異常，無法連上 Gemini API，請檢查網路狀態");
-          err.status = 503;
-        }
-        if (opts.noInternalRetry || attempt === maxAttempts - 1 || err.noRetry) throw err;
-        let waitTime = delay;
-        if (err.isRateLimit) {
-          waitTime = 3000 * Math.pow(2, attempt);
-        }
-        await new Promise(function (r) {
-          setTimeout(r, waitTime);
-        });
-        if (!err.isRateLimit) {
-          delay *= 2;
-        }
-      } finally {
-        clearTimeout(timeoutId);
-      }
-    }
+  async function callGeminiJSON(parts, schema, imageParts, opts) {
+    return globalThis.XStudy.geminiClient.callGeminiJSON(parts, schema, imageParts, opts, getGeminiClientDeps());
   }
 
   function extractCompletedArrayObjects(rawJson, arrayKey, startIndex) {
-    const results = [];
-    if (!rawJson) return results;
-    const keyPattern = '"' + (arrayKey || "posts") + '"';
-    const keyIdx = rawJson.indexOf(keyPattern);
-    if (keyIdx === -1) return results;
-    const bracketIdx = rawJson.indexOf('[', keyIdx);
-    if (bracketIdx === -1) return results;
-
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    let objStart = -1;
-    let itemIndex = 0;
-
-    for (let i = bracketIdx + 1; i < rawJson.length; i++) {
-      const char = rawJson[i];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (char === '\\' && inString) {
-        escaped = true;
-        continue;
-      }
-      if (char === '"') {
-        inString = !inString;
-        continue;
-      }
-      if (!inString) {
-        if (char === '{') {
-          if (depth === 0) {
-            objStart = i;
-          }
-          depth++;
-        } else if (char === '}') {
-          depth--;
-          if (depth === 0 && objStart !== -1) {
-            const subStr = rawJson.substring(objStart, i + 1);
-            if (itemIndex >= startIndex) {
-              try {
-                const parsed = JSON.parse(subStr);
-                results.push(parsed);
-              } catch (e) {}
-            }
-            itemIndex++;
-            objStart = -1;
-          }
-        } else if (char === ']') {
-          if (depth === 0) {
-            break;
-          }
-        }
-      }
-    }
-    return results;
+    return globalThis.XStudy.geminiClient.extractCompletedArrayObjects(rawJson, arrayKey, startIndex);
   }
 
   async function callGeminiPostsStream(parts, schema, imageParts, opts) {
-    opts = opts || {};
-    const apiKey = (
-      state.customApiKey ||
-      localStorage.getItem("xstudy_gemini_api_key") ||
-      ""
-    ).trim();
-    if (!apiKey) {
-      var noKeyErr = new Error("尚未設定 Gemini API Key，請先至設定填入");
-      noKeyErr.noRetry = true;
-      throw noKeyErr;
-    }
-    const model = (
-      state.customModel ||
-      localStorage.getItem("xstudy_gemini_model") ||
-      "gemini-3.8-flash"
-    ).trim() || "gemini-3.8-flash";
-    const url =
-      "https://generativelanguage.googleapis.com/v1beta/models/" +
-      encodeURIComponent(model) +
-      ":streamGenerateContent?alt=sse&key=" +
-      apiKey;
-
-    const contentParts = Array.isArray(parts)
-      ? parts.slice()
-      : [{ text: String(parts) }];
-
-    if (Array.isArray(imageParts)) {
-      imageParts.forEach(function (img) {
-        if (!img || !img.dataUrl) return;
-        var partsArr = String(img.dataUrl).match(/^data:(image\/[a-zA-Z0-9\+\.-]+);base64,(.+)$/);
-        if (partsArr && partsArr.length === 3) {
-          var mimeType = partsArr[1];
-          var data = partsArr[2];
-          if (img.label) {
-            contentParts.push({ text: String(img.label) });
-          }
-          contentParts.push({
-            inlineData: {
-              mimeType: mimeType,
-              data: data
-            }
-          });
-        }
-      });
-    }
-
-    const payload = {
-      contents: [{ role: "user", parts: contentParts }],
-      generationConfig: {
-        responseMimeType: "application/json",
-        responseSchema: schema,
-        maxOutputTokens: 16384,
-      },
-    };
-
-    let delay = 1000;
-    const maxAttempts = opts.noInternalRetry ? 1 : 4;
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const controller = new AbortController();
-      if (opts.signal) {
-        if (opts.signal.aborted) controller.abort();
-        else opts.signal.addEventListener("abort", function () {
-          controller.abort();
-        }, { once: true });
-      }
-      let timedOut = false;
-      const timeoutId = setTimeout(function () {
-        timedOut = true;
-        controller.abort();
-      }, 120000);
-
-      try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-
-        if (!res.ok) {
-          var errMsg = "HTTP " + res.status;
-          try {
-            var errBody = await res.json();
-            if (errBody && errBody.error && errBody.error.message)
-              errMsg += ": " + errBody.error.message;
-          } catch (e) {}
-          var httpErr = new Error(errMsg);
-          httpErr.status = res.status;
-          httpErr.rawMessage = errMsg;
-          if (res.status === 429) {
-            httpErr.isRateLimit = true;
-            httpErr.message = "API 請求過於頻繁（429 限流），請稍候幾秒後再試";
-          } else if (res.status === 401 || res.status === 403) {
-            httpErr.noRetry = true;
-            httpErr.message = "API Key 無效或權限不足（HTTP " + res.status + "），請至設定檢查";
-          } else {
-            httpErr.noRetry =
-              res.status === 400 || res.status === 401 || res.status === 403;
-          }
-          throw httpErr;
-        }
-
-        if (!res.body || typeof res.body.getReader !== "function") {
-          return callGeminiJSON(parts, schema, imageParts, opts);
-        }
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder("utf-8", { stream: true });
-        let accText = "";
-        let emittedCount = 0;
-        let buffer = "";
-        const collectedPosts = [];
-
-        try {
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split("\n");
-            buffer = lines.pop();
-            for (let i = 0; i < lines.length; i++) {
-              const line = lines[i].trim();
-              if (line.startsWith("data:")) {
-                const dataStr = line.substring(5).trim();
-                if (dataStr === "[DONE]") continue;
-                try {
-                  const chunkObj = JSON.parse(dataStr);
-                  const textPart = chunkObj && chunkObj.candidates && chunkObj.candidates[0] &&
-                    chunkObj.candidates[0].content && chunkObj.candidates[0].content.parts &&
-                    chunkObj.candidates[0].content.parts[0] && chunkObj.candidates[0].content.parts[0].text;
-                  if (textPart) {
-                    accText += textPart;
-                    const extracted = extractCompletedArrayObjects(accText, "posts", emittedCount);
-                    for (let j = 0; j < extracted.length; j++) {
-                      const postObj = extracted[j];
-                      collectedPosts.push(postObj);
-                      emittedCount++;
-                      if (typeof opts.onPost === "function") {
-                        opts.onPost(postObj, emittedCount - 1);
-                      }
-                    }
-                  }
-                } catch (e) {}
-              }
-            }
-          }
-        } finally {
-          clearTimeout(timeoutId);
-        }
-
-        try {
-          return JSON.parse(accText);
-        } catch (e) {
-          if (collectedPosts.length > 0) {
-            return { posts: collectedPosts };
-          }
-          throw e;
-        }
-      } catch (err) {
-        clearTimeout(timeoutId);
-        if (opts.signal && opts.signal.aborted) {
-          throw err;
-        }
-        if (timedOut) {
-          err = new Error("AI 回應逾時（超過 120 秒），模型處理較慢可重試");
-          err.status = 504;
-          err.rawMessage = err.message;
-        } else if (err && err.name === "AbortError") {
-          err = new Error("AI 回應逾時，請檢查網路後重試");
-          err.status = 504;
-        }
-        if (/Failed to fetch|NetworkError/i.test(String(err && err.message)) && !timedOut) {
-          err = new Error("網路連線異常，無法連上 Gemini API，請檢查網路狀態");
-          err.status = 503;
-        }
-        if (opts.noInternalRetry || attempt === maxAttempts - 1 || err.noRetry) throw err;
-        let waitTime = delay;
-        if (err.isRateLimit) {
-          waitTime = 3000 * Math.pow(2, attempt);
-        }
-        await new Promise(function (r) {
-          setTimeout(r, waitTime);
-        });
-        if (!err.isRateLimit) {
-          delay *= 2;
-        }
-      } finally {
-        clearTimeout(timeoutId);
-      }
-    }
+    return globalThis.XStudy.geminiClient.callGeminiPostsStream(parts, schema, imageParts, opts, getGeminiClientDeps());
   }
 
   // =========================================================================
@@ -4508,60 +4086,28 @@
     });
   }
 
-  function createReelsInlineHTML(post, idx) {
-    const q = (post.quizzes || [])[0];
-    if (!q) return "";
-    const rid = "reels_" + post.id + "_" + idx + "_" + Date.now();
-    const qr = state.quizResults && state.quizResults[post.id];
-    const prevOi = qr && qr.answers && qr.answers["0"] !== undefined ? Number(qr.answers["0"]) : NaN;
-    const hasAns = !isNaN(prevOi);
-    const ans = parseAnswerIndex(q.ans);
+  function getQuizReelsDeps() {
+    return {
+      getState: function () { return state; },
+      getPostsForCurrentBook: getPostsForCurrentBook,
+      getCurrentBook: getCurrentBook,
+      getChapterCache: function () { return chapterCache; },
+      findPostMeta: findPostMeta,
+      chKey: chKey,
+      escapeHtml: escapeHtml,
+      renderHighlightText: renderHighlightText,
+      renderMaskedKeywords: renderMaskedKeywords,
+      openModal: openModal,
+      showToast: showToast,
+      updateHeader: updateHeader,
+      persistIndexOnly: persistIndexOnly,
+      renderFeed: renderFeed,
+      recordQuizAnswer: recordQuizAnswer,
+    };
+  }
 
-    return [
-      '<div class="reels-card" id="' + rid + '">',
-      '  <div class="reels-badge">隨堂測驗・' +
-        escapeHtml(post.chapter || "考點") +
-        "</div>",
-      '  <p class="reels-q quiz-q-text">' + renderHighlightText(q.q) + "</p>",
-      "  <div>",
-      q.opts
-        .map(function (o, oi) {
-          const isOptCorrect = (oi === ans);
-          const isOptPrev = (oi === prevOi);
-          let optClass = "reels-opt quiz-opt-btn";
-          let btnDisabled = "";
-          if (hasAns) {
-            btnDisabled = " disabled";
-            if (isOptCorrect) {
-              optClass += " correct";
-            } else if (isOptPrev) {
-              optClass += " wrong";
-            } else {
-              optClass += " answered";
-            }
-          }
-          return (
-            '<button class="' + optClass + '" data-action="reels-answer" data-reels-card="' +
-            rid +
-            '" data-post-id="' +
-            escapeHtml(post.id) +
-            '" data-oi="' +
-            oi +
-            '" data-ans="' +
-            q.ans +
-            '" data-exp="' +
-            escapeHtml(q.exp || "") +
-            '" type="button"' + btnDisabled + '>' +
-            '<span class="opt-label">' + String.fromCharCode(65 + oi) + '.</span>' +
-            '<span class="opt-text">' + renderHighlightText(o) + '</span>' +
-            "</button>"
-          );
-        })
-        .join(""),
-      "  </div>",
-      '  <div class="reels-exp quiz-exp-box' + (hasAns ? '' : ' hidden') + '">' + (hasAns ? "<b>解析：</b>" + renderHighlightText(q.exp || "無特別解析") : "") + '</div>',
-      "</div>",
-    ].join("");
+  function createReelsInlineHTML(post, idx) {
+    return globalThis.XStudy.quizReels.createReelsInlineHTML(post, idx, getQuizReelsDeps());
   }
 
   function bumpChapterRound(bookId, chIdx) {
@@ -6161,229 +5707,28 @@
     return labels[g] || labels[2];
   }
 
-  let isRenderingStagedUploads = false;
-  let stagedRenderQueued = false;
+  function getUploadStagedDeps() {
+    return {
+      getStagedUploads: function () { return stagedUploads; },
+      getState: function () { return state; },
+      escapeHtml: escapeHtml,
+      getActiveDensityCfg: function () {
+        return GEN_DENSITY_PRESETS[normalizeGenDensity(state.genDensity)];
+      },
+      showToast: showToast,
+    };
+  }
 
   function renderStagedUploads() {
-    if (isRenderingStagedUploads) {
-      stagedRenderQueued = true;
-      return;
-    }
-    isRenderingStagedUploads = true;
-    try {
-      let _rsuLoop = 0;
-      do {
-        stagedRenderQueued = false;
-        const area = document.getElementById("upload-staged-area");
-        const btns = document.getElementById("upload-action-btns");
-        if (!area || !btns) return;
-        if (
-          document.activeElement &&
-          typeof area.contains === "function" &&
-          area.contains(document.activeElement) &&
-          typeof document.activeElement.blur === "function"
-        ) {
-          document.activeElement.blur();
-        }
-        if (!stagedUploads.length) {
-          area.innerHTML = "";
-          area.classList.add("hidden");
-          btns.classList.add("hidden");
-          continue;
-        }
-        area.classList.remove("hidden");
-        btns.classList.remove("hidden");
-
-    const bookByHash = new Map();
-    (state.books || []).forEach(function (b) {
-      if (b && b.contentHash && !bookByHash.has(b.contentHash)) {
-        bookByHash.set(b.contentHash, b);
-      }
-    });
-    const multiStaged = stagedUploads.length > 1;
-    const activeDensityCfg = GEN_DENSITY_PRESETS[normalizeGenDensity(state.genDensity)];
-    const gripIcon = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="3.5" r="1.2"/><circle cx="11" cy="3.5" r="1.2"/><circle cx="5" cy="8" r="1.2"/><circle cx="11" cy="8" r="1.2"/><circle cx="5" cy="12.5" r="1.2"/><circle cx="11" cy="12.5" r="1.2"/></svg>';
-    const orderHintHtml = multiStaged
-      ? '<div class="staged-order-hint">清單第 1 本將自動作為<b>優先閱讀</b>教材；拖曳左側把手或點「置頂優先」可調整順序。</div>'
-      : "";
-    area.innerHTML = orderHintHtml + stagedUploads
-      .map(function (item, sIdx) {
-        const dupBook = item.contentHash ? (bookByHash.get(item.contentHash) || null) : null;
-        const currentFolderId = item.folderId || "";
-        let folderOptions = '<option value="">未分類</option>';
-        (state.folders || []).forEach(function (f) {
-          folderOptions +=
-            '<option value="' +
-            escapeHtml(f.id) +
-            '" ' +
-            (f.id === currentFolderId ? "selected" : "") +
-            ">" +
-            escapeHtml(f.icon + " " + f.name) +
-            "</option>";
-        });
-        const imgCount = Object.keys(item.pageImages || {}).length;
-        const isPriority = sIdx === 0;
-        const isExpanded = item._expanded !== undefined ? !!item._expanded : stagedUploads.length <= 1;
-        const maxExactCh = Math.max(1, (item.pages && item.pages.length) || item.chapters.length || 1);
-        const dragHandleHtml = multiStaged
-          ? '<span class="staged-drag-handle" data-drag-sidx="' + sIdx + '" title="拖曳調整順序" aria-label="拖曳調整順序">' + gripIcon + '</span>'
-          : "";
-        const priorityBtnHtml = isPriority
-          ? '<span class="staged-priority-badge" data-staged-priority="1">優先閱讀</span>'
-          : '<button type="button" data-action="staged-move-top" data-sidx="' + sIdx + '" style="border:1px solid var(--xblue); background:transparent; color:var(--xblue); border-radius:999px; padding:2px 8px; font-size:11.5px; font-weight:700; cursor:pointer;">置頂優先</button>';
-        const detailsHtml = !isExpanded ? "" : [
-          dupBook
-            ? '  <div style="font-size:12px; padding:6px 10px; border-radius:10px; background:var(--amber-soft); color:#b45309; font-weight:700; margin-top:8px;">書庫已存在相同內容的教材「' +
-              escapeHtml(dupBook.title) +
-              "」，儲存時將詢問覆蓋或另存</div>"
-            : "",
-          '  <div style="display:flex; align-items:center; gap:8px; margin:8px 0;">',
-          '    <span style="font-size:11.5px; color:var(--text-muted); white-space:nowrap;">存入資料夾：</span>',
-          '    <select class="select-box" style="flex:1; min-height:32px; padding:2px 8px; font-size:12.5px;" data-action="change-staged-folder" data-sidx="' + sIdx + '">',
-          folderOptions,
-          '    </select>',
-          '    <button type="button" class="btn btn-ghost" style="padding:4px 8px; font-size:11.5px; color:var(--xblue); white-space:nowrap;" data-action="inline-new-folder" data-sidx="' + sIdx + '">+ 新增資料夾</button>',
-          '  </div>',
-          '  <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:4px;">圖片模式: ' + escapeHtml(item.imageMode) + ' | 已擷取高畫質圖表: ' + imgCount + ' 張</div>',
-          '  <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:6px;">目前生文密度：<b style="color:var(--xblue);">' + escapeHtml(activeDensityCfg.label) + '</b>（存入後自動依預設密度生文；有填 API Key 時將由背景 AI 語意切章與命名）</div>',
-          '  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin:6px 0 6px;">',
-          '    <span style="font-size:11.5px; color:var(--text-muted);">手動指定章數（選填，1–' + maxExactCh + '）：</span>',
-          '    <div style="display:flex; align-items:center; gap:6px;">',
-          '      <input type="number" min="1" max="' + maxExactCh + '" value="' + item.chapters.length + '" data-action="change-staged-chapter-count" data-sidx="' + sIdx + '" class="input-box" style="width:72px; min-height:30px; padding:2px 8px; font-size:12.5px; text-align:center;" />',
-          '      <span style="font-size:11.5px; color:var(--text-muted);">章</span>',
-          '    </div>',
-          '  </div>',
-          '  <div style="font-size:11.5px; color:var(--text-muted);">可直接在下方微調章節名稱，或將過短章節向上合併：</div>',
-          '  <div style="display:flex; flex-direction:column; gap:6px;">',
-          item.chapters
-            .map(function (ch, cIdx) {
-              return (
-                '<div class="ch-preview-item">' +
-                '<span class="pill pill-sync" style="flex-shrink:0;">P.' +
-                ch.startPage +
-                "-" +
-                ch.endPage +
-                "</span>" +
-                '<input class="input-box" style="min-height:32px; padding:4px 8px; font-size:12.5px;" data-action="edit-staged-ch" data-sidx="' +
-                sIdx +
-                '" data-cidx="' +
-                cIdx +
-                '" value="' +
-                escapeHtml(ch.title) +
-                '" />' +
-                (cIdx > 0
-                  ? '<button type="button" class="btn btn-ghost" style="padding:2px 6px; font-size:11px; color:var(--xblue);" data-action="merge-staged-ch" data-sidx="' +
-                    sIdx +
-                    '" data-cidx="' +
-                    cIdx +
-                    '">併入前章</button>'
-                  : "") +
-                "</div>"
-              );
-            })
-            .join(""),
-          "  </div>",
-        ].join("");
-        return [
-          '<div class="step-card" data-staged-card="' + sIdx + '">',
-          '  <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">',
-          dragHandleHtml,
-          '    <button type="button" data-action="toggle-staged-expand" data-sidx="' + sIdx + '" style="flex:1; min-width:0; display:flex; align-items:center; gap:6px; background:transparent; border:none; padding:0; text-align:left; cursor:pointer; color:var(--text-1); font-weight:800; font-size:14px;">',
-          '      <span style="font-size:11px; color:var(--text-muted); flex-shrink:0;">' + (isExpanded ? "▾" : "▸") + "</span>",
-          '      <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escapeHtml(item.fileName) + "</span>",
-          '      <span style="font-size:11.5px; font-weight:700; color:var(--xblue); flex-shrink:0;">（' + item.chapters.length + ' 章）</span>',
-          "    </button>",
-          '    <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">',
-          priorityBtnHtml,
-          '      <button type="button" data-action="rm-staged" data-sidx="' +
-            sIdx +
-            '" style="color:var(--rose); font-size:12px; font-weight:800;">移除</button>',
-          "    </div>",
-          "  </div>",
-          detailsHtml,
-          "</div>",
-        ].join("");
-      })
-      .join("");
-      } while (stagedRenderQueued && _rsuLoop++ < 4);
-      bindStagedDragHandlers(document.getElementById("upload-staged-area"));
-    } finally {
-      isRenderingStagedUploads = false;
-      stagedRenderQueued = false;
-    }
+    return globalThis.XStudy.uploadStaged.renderStagedUploads(getUploadStagedDeps());
   }
 
   function reorderStagedUploads(fromIdx, toIdx) {
-    const f = parseInt(fromIdx, 10);
-    const t = parseInt(toIdx, 10);
-    if (isNaN(f) || isNaN(t) || f === t) return false;
-    if (f < 0 || f >= stagedUploads.length || t < 0 || t >= stagedUploads.length) return false;
-    const moved = stagedUploads.splice(f, 1)[0];
-    stagedUploads.splice(t, 0, moved);
-    renderStagedUploads();
-    if (t === 0 && moved) {
-      showToast("已將「" + (moved.fileName || "教材") + "」設為優先閱讀");
-    }
-    return true;
+    return globalThis.XStudy.uploadStaged.reorderStagedUploads(fromIdx, toIdx, getUploadStagedDeps());
   }
 
   function bindStagedDragHandlers(area) {
-    if (!area || area._stagedDragBound || typeof document === "undefined") return;
-    area._stagedDragBound = true;
-    let dragFrom = -1;
-    let dragTarget = -1;
-    let dragCardEl = null;
-
-    function clearDragVisuals() {
-      area.querySelectorAll(".staged-dragging, .staged-drop-target").forEach(function (el) {
-        el.classList.remove("staged-dragging", "staged-drop-target");
-      });
-    }
-
-    area.addEventListener("pointerdown", function (e) {
-      const handle = e.target && e.target.closest ? e.target.closest(".staged-drag-handle") : null;
-      if (!handle) return;
-      const idx = parseInt(handle.dataset.dragSidx, 10);
-      if (isNaN(idx) || stagedUploads.length < 2) return;
-      e.preventDefault();
-      dragFrom = idx;
-      dragTarget = idx;
-      dragCardEl = handle.closest(".step-card");
-      if (dragCardEl) dragCardEl.classList.add("staged-dragging");
-
-      function onMove(ev) {
-        if (dragFrom < 0) return;
-        const under = document.elementFromPoint ? document.elementFromPoint(ev.clientX, ev.clientY) : null;
-        const card = under && under.closest ? under.closest("#upload-staged-area .step-card[data-staged-card]") : null;
-        area.querySelectorAll(".staged-drop-target").forEach(function (el) { el.classList.remove("staged-drop-target"); });
-        if (card) {
-          const tIdx = parseInt(card.getAttribute("data-staged-card"), 10);
-          if (!isNaN(tIdx)) {
-            dragTarget = tIdx;
-            if (tIdx !== dragFrom) card.classList.add("staged-drop-target");
-          }
-        }
-      }
-
-      function onEnd() {
-        document.removeEventListener("pointermove", onMove);
-        document.removeEventListener("pointerup", onEnd);
-        document.removeEventListener("pointercancel", onEnd);
-        const f = dragFrom;
-        const t = dragTarget;
-        dragFrom = -1;
-        dragTarget = -1;
-        dragCardEl = null;
-        clearDragVisuals();
-        if (f >= 0 && t >= 0 && f !== t) {
-          reorderStagedUploads(f, t);
-        }
-      }
-
-      document.addEventListener("pointermove", onMove);
-      document.addEventListener("pointerup", onEnd);
-      document.addEventListener("pointercancel", onEnd);
-    });
+    return globalThis.XStudy.uploadStaged.bindStagedDragHandlers(area, getUploadStagedDeps());
   }
 
   /**
@@ -7598,558 +6943,32 @@
   let _lastAutoPullTime = 0;
 
   function openLightbox(postId, imgGuide, fallbackSrc, triggerBtn, pageNum) {
-    let p = null;
-    const posts = getPostsForCurrentBook();
-    if (posts && posts.length > 0) {
-      p = posts.find(function (x) {
-        return x.id === postId;
-      });
-    }
-    if (!p && typeof chapterCache === "object" && chapterCache !== null) {
-      const chKeys = Object.keys(chapterCache);
-      for (let i = 0; i < chKeys.length; i++) {
-        const cachedCh = chapterCache[chKeys[i]];
-        if (cachedCh && Array.isArray(cachedCh.posts)) {
-          const found = cachedCh.posts.find(function (x) {
-            return x.id === postId;
-          });
-          if (found) {
-            p = found;
-            break;
-          }
-        }
-      }
-    }
-    const imgUrl = (p && getPostImage(p, pageNum)) || fallbackSrc || "";
-    if (!imgUrl) return;
-
-    if (p) {
-      currentLightboxPostId = p.id;
-    } else {
-      currentLightboxPostId = postId || "";
-    }
-
-    const img = document.getElementById("lb-img");
-    const stage = document.querySelector(".lightbox-stage");
-
-    if (stage) {
-      stage._lb = { scale: 1, tx: 0, ty: 0 };
-    }
-
-    if (img) {
-      img.src = imgUrl;
-      img.draggable = false;
-      img.style.width = "100%";
-      img.style.transition = "none";
-      img.style.transform = "translate3d(0px, 0px, 0) scale(1)";
-      img.style.opacity = "1";
-      img.style.cursor = "";
-    }
-
-    if (stage) {
-      stage.scrollTop = 0;
-      stage.scrollLeft = 0;
-      stage.style.alignItems = "center";
-      stage.style.justifyContent = "center";
-
-      if (!stage._v118Bound && img) {
-        let lastTapTime = 0;
-        let lastTapX = 0;
-        let lastTapY = 0;
-        let downX = 0;
-        let downY = 0;
-        let downTime = 0;
-        let startX = 0;
-        let startY = 0;
-        let startTx = 0;
-        let startTy = 0;
-        let startDist = 0;
-        let startScale = 1;
-        let startMidX = 0;
-        let startMidY = 0;
-        let moved = false;
-        let isSwipingClose = false;
-        let lastDx = 0;
-        let lastTouchEndTime = 0;
-        let mode = "none";
-
-        function clampPan() {
-          const maxX = Math.max(0, (img.offsetWidth * stage._lb.scale - stage.clientWidth) / 2);
-          const maxY = Math.max(0, (img.offsetHeight * stage._lb.scale - stage.clientHeight) / 2);
-          stage._lb.tx = Math.max(-maxX, Math.min(maxX, stage._lb.tx));
-          stage._lb.ty = Math.max(-maxY, Math.min(maxY, stage._lb.ty));
-        }
-
-        function applyImgTransform(animate) {
-          img.style.transition = animate ? "transform 0.2s ease, opacity 0.2s ease" : "none";
-          img.style.transform = "translate3d(" + stage._lb.tx + "px, " + stage._lb.ty + "px, 0) scale(" + stage._lb.scale + ")";
-        }
-
-        stage.addEventListener("touchstart", function (e) {
-          if (e.touches.length >= 2) {
-            mode = "pinch";
-            const t1 = e.touches[0];
-            const t2 = e.touches[1];
-            startDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
-            startScale = stage._lb.scale;
-            startTx = stage._lb.tx;
-            startTy = stage._lb.ty;
-            startMidX = (t1.clientX + t2.clientX) / 2;
-            startMidY = (t1.clientY + t2.clientY) / 2;
-            lastTapTime = 0;
-            isSwipingClose = false;
-          } else if (e.touches.length === 1) {
-            const t = e.touches[0];
-            downX = t.clientX;
-            downY = t.clientY;
-            downTime = Date.now();
-            startTx = stage._lb.tx;
-            startTy = stage._lb.ty;
-            moved = false;
-            isSwipingClose = false;
-            lastDx = 0;
-            mode = stage._lb.scale > 1.02 ? "pan" : "swipe";
-          }
-        }, { passive: false });
-
-        stage.addEventListener("touchmove", function (e) {
-          e.preventDefault();
-          if (e.touches.length >= 2) {
-            if (mode !== "pinch") {
-              mode = "pinch";
-              const t1 = e.touches[0];
-              const t2 = e.touches[1];
-              startDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
-              startScale = stage._lb.scale;
-              startTx = stage._lb.tx;
-              startTy = stage._lb.ty;
-              startMidX = (t1.clientX + t2.clientX) / 2;
-              startMidY = (t1.clientY + t2.clientY) / 2;
-            } else {
-              const t1 = e.touches[0];
-              const t2 = e.touches[1];
-              const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
-              const midX = (t1.clientX + t2.clientX) / 2;
-              const midY = (t1.clientY + t2.clientY) / 2;
-              stage._lb.scale = Math.max(1, Math.min(10, startScale * (dist / startDist)));
-              if (stage._lb.scale <= 1.02) {
-                stage._lb.scale = 1;
-                stage._lb.tx = 0;
-                stage._lb.ty = 0;
-              } else {
-                stage._lb.tx = startTx + (midX - startMidX);
-                stage._lb.ty = startTy + (midY - startMidY);
-                clampPan();
-              }
-              applyImgTransform(false);
-            }
-          } else if (e.touches.length === 1 && mode !== "pinch") {
-            const t = e.touches[0];
-            const dx = t.clientX - downX;
-            const dy = t.clientY - downY;
-            lastDx = dx;
-            if (Math.hypot(dx, dy) > 10) {
-              moved = true;
-            }
-            if (mode === "pan") {
-              stage._lb.tx = startTx + dx;
-              stage._lb.ty = startTy + dy;
-              clampPan();
-              applyImgTransform(false);
-            } else if (mode === "swipe") {
-              if (Math.abs(dx) > Math.abs(dy) * 1.25 && Math.abs(dx) > 14) {
-                isSwipingClose = true;
-              }
-              if (isSwipingClose) {
-                img.style.transition = "none";
-                img.style.transform = "translate3d(" + dx + "px, 0px, 0) scale(1)";
-                const absDx = Math.abs(dx);
-                const op = Math.max(0.3, 1 - (absDx / (stage.clientWidth || 400)) * 0.7);
-                img.style.opacity = op;
-              }
-            }
-          }
-        }, { passive: false });
-
-        stage.addEventListener("touchend", function (e) {
-          lastTouchEndTime = Date.now();
-          if (e.touches.length > 0) {
-            mode = "none";
-            return;
-          }
-          if (mode === "pinch") {
-            if (stage._lb.scale < 1.06) {
-              stage._lb.scale = 1;
-              stage._lb.tx = 0;
-              stage._lb.ty = 0;
-              applyImgTransform(true);
-            }
-          } else if (isSwipingClose) {
-            const dt = Math.max(Date.now() - downTime, 1);
-            if (Math.abs(lastDx) >= 110 || (Math.abs(lastDx) >= 58 && Math.abs(lastDx) / dt >= 0.48)) {
-              const dir = lastDx > 0 ? 1 : -1;
-              img.style.transition = "transform 0.18s ease, opacity 0.18s ease";
-              img.style.transform = "translate3d(" + (dir * (stage.clientWidth || 400)) + "px, 0px, 0) scale(1)";
-              img.style.opacity = "0";
-              setTimeout(function () {
-                closeModal("lightbox-modal");
-                stage._lb = { scale: 1, tx: 0, ty: 0 };
-                img.style.transform = "";
-                img.style.opacity = "1";
-                img.style.transition = "";
-              }, 180);
-            } else {
-              applyImgTransform(true);
-              img.style.opacity = "1";
-            }
-          } else if (!moved && mode !== "none") {
-            if (e.target === stage) {
-              closeModal("lightbox-modal");
-            } else {
-              const t = e.changedTouches[0] || e.touches[0];
-              const cx = t ? t.clientX : downX;
-              const cy = t ? t.clientY : downY;
-              const now = Date.now();
-              const dt = now - lastTapTime;
-              const dist = Math.hypot(cx - lastTapX, cy - lastTapY);
-              if (dt >= 40 && dt <= 380 && dist < 48) {
-                e.preventDefault();
-                lastTapTime = 0;
-                closeModal("lightbox-modal");
-              } else {
-                lastTapTime = now;
-                lastTapX = cx;
-                lastTapY = cy;
-              }
-            }
-          }
-          mode = "none";
-        }, { passive: false });
-
-        stage.addEventListener("touchcancel", function (e) {
-          lastTouchEndTime = Date.now();
-          mode = "none";
-          applyImgTransform(true);
-          img.style.opacity = "1";
-        }, { passive: false });
-
-        stage.addEventListener("wheel", function (e) {
-          e.preventDefault();
-          const factor = e.ctrlKey ? (1 - e.deltaY * 0.01) : (e.deltaY < 0 ? 1.15 : 0.88);
-          const oldScale = stage._lb.scale;
-          let newScale = Math.max(1, Math.min(10, oldScale * factor));
-          if (newScale <= 1.02) {
-            newScale = 1;
-            stage._lb.tx = 0;
-            stage._lb.ty = 0;
-          } else {
-            stage._lb.scale = newScale;
-            clampPan();
-          }
-          stage._lb.scale = newScale;
-          img.style.cursor = stage._lb.scale > 1.02 ? "grab" : "";
-          applyImgTransform(false);
-        }, { passive: false });
-
-        let mousePanning = false;
-        let mouseMoved = false;
-        let mouseDownX = 0;
-        let mouseDownY = 0;
-        let mouseStartTx = 0;
-        let mouseStartTy = 0;
-        let suppressStageClick = false;
-
-        img.addEventListener("dragstart", function (e) {
-          e.preventDefault();
-        });
-
-        stage.addEventListener("mousedown", function (e) {
-          suppressStageClick = false;
-          if (e.button !== 0) return;
-          if (Date.now() - lastTouchEndTime < 450) return;
-          if (stage._lb.scale <= 1.02) return;
-          if (e.target !== img && e.target !== stage) return;
-          e.preventDefault();
-          mousePanning = true;
-          mouseMoved = false;
-          mouseDownX = e.clientX;
-          mouseDownY = e.clientY;
-          mouseStartTx = stage._lb.tx;
-          mouseStartTy = stage._lb.ty;
-          img.style.cursor = "grabbing";
-        });
-
-        window.addEventListener("mousemove", function (e) {
-          if (!mousePanning) return;
-          const dx = e.clientX - mouseDownX;
-          const dy = e.clientY - mouseDownY;
-          if (Math.hypot(dx, dy) > 4) mouseMoved = true;
-          stage._lb.tx = mouseStartTx + dx;
-          stage._lb.ty = mouseStartTy + dy;
-          clampPan();
-          applyImgTransform(false);
-        });
-
-        function endMousePan() {
-          if (!mousePanning) return;
-          mousePanning = false;
-          img.style.cursor = stage._lb.scale > 1.02 ? "grab" : "";
-          if (mouseMoved) suppressStageClick = true;
-        }
-        window.addEventListener("mouseup", endMousePan);
-        window.addEventListener("blur", endMousePan);
-
-        img.addEventListener("dblclick", function (e) {
-          e.preventDefault();
-          closeModal("lightbox-modal");
-        });
-
-        stage.addEventListener("click", function (e) {
-          if (suppressStageClick) {
-            suppressStageClick = false;
-            return;
-          }
-          if (Date.now() - lastTouchEndTime < 450) return;
-          if (e.target === stage) {
-            closeModal("lightbox-modal");
-          }
-        });
-
-        stage._v118Bound = true;
-      }
-    }
-
-    const guideHandle = document.getElementById("lb-guide-handle");
-    const guidePanel = document.getElementById("lightbox-guide-panel");
-    const guideEl = document.getElementById("lightbox-img-guide");
-
-    if (guidePanel) {
-      guidePanel.classList.remove("collapsed");
-    }
-
-    let captionText = (p && p.imageCaption) || "";
-    if (!captionText && triggerBtn) {
-      const mediaCard = triggerBtn.closest(".media-card");
-      const mediaCapEl = mediaCard && mediaCard.querySelector(".media-caption");
-      if (mediaCapEl) captionText = mediaCapEl.textContent.trim();
-    }
-    const cleanCaption = String(captionText || "").trim();
-
-    const topBar = document.querySelector(".lightbox-top");
-    if (topBar) {
-      if (cleanCaption) {
-        topBar.style.display = "flex";
-        const cap = document.getElementById("lb-caption");
-        if (cap) cap.innerHTML = renderHighlightText(cleanCaption);
-      } else {
-        topBar.style.display = "none";
-        const cap = document.getElementById("lb-caption");
-        if (cap) cap.innerHTML = "";
-      }
-    }
-
-    const activeGuide = imgGuide || (p ? splitImgGuide(p.text).guide : "");
-    const cleanGuide = String(activeGuide || "").replace(/^\s*(?:🖼️\s*)?(?:這張原文怎麼看\s*[:：]?\s*)/, "").trim();
-    if (guidePanel && guideEl) {
-      if (cleanGuide) {
-        guideEl.innerHTML = renderHighlightText(cleanGuide);
-        guidePanel.style.display = "";
-      } else {
-        guideEl.innerHTML = "";
-        guidePanel.style.display = "none";
-      }
-    }
-
-    if (guideHandle && guidePanel && !guideHandle._v118Bound) {
-      let startY = 0;
-      let startX = 0;
-      let pDown = false;
-      let pMoved = false;
-
-      guideHandle.addEventListener("pointerdown", function (e) {
-        e.stopPropagation();
-        startY = e.clientY;
-        startX = e.clientX;
-        pDown = true;
-        pMoved = false;
-        try { guideHandle.setPointerCapture(e.pointerId); } catch (err) {}
-      });
-
-      guideHandle.addEventListener("pointermove", function (e) {
-        if (!pDown) return;
-        e.stopPropagation();
-        const dy = e.clientY - startY;
-        const dx = e.clientX - startX;
-        if (Math.hypot(dx, dy) > 8) {
-          pMoved = true;
-        }
-      });
-
-      const handlePointerEnd = function (e) {
-        if (!pDown) return;
-        e.stopPropagation();
-        pDown = false;
-        const dy = e.clientY - startY;
-        const dx = e.clientX - startX;
-        try { guideHandle.releasePointerCapture(e.pointerId); } catch (err) {}
-
-        if (!pMoved || Math.hypot(dx, dy) <= 8) {
-          guidePanel.classList.toggle("collapsed");
-        } else if (dy > 20) {
-          guidePanel.classList.add("collapsed");
-        } else if (dy < -20) {
-          guidePanel.classList.remove("collapsed");
-        }
-      };
-
-      guideHandle.addEventListener("pointerup", handlePointerEnd);
-      guideHandle.addEventListener("pointercancel", handlePointerEnd);
-      guideHandle._v118Bound = true;
-    }
-
-    openModal("lightbox-modal");
+    return globalThis.XStudy.lightbox.openLightbox(postId, imgGuide, fallbackSrc, triggerBtn, pageNum, {
+      getPostsForCurrentBook: getPostsForCurrentBook,
+      getChapterCache: function () { return chapterCache; },
+      getPostImage: getPostImage,
+      setCurrentLightboxPostId: function (id) { currentLightboxPostId = id; },
+      closeModal: closeModal,
+      openModal: openModal,
+      renderHighlightText: renderHighlightText,
+      splitImgGuide: splitImgGuide,
+    });
   }
 
   function toggleLightboxGuide() {
-    const guideEl = document.getElementById("lightbox-img-guide");
-    if (!guideEl) return;
-    const isHidden = guideEl.style.display === "none";
-    guideEl.style.display = isHidden ? "block" : "none";
+    return globalThis.XStudy.lightbox.toggleLightboxGuide();
   }
 
   function openQuizModal(postId) {
-    let post = getPostsForCurrentBook().find(function (p) {
-      return p.id === postId;
-    });
-    if (!post) {
-      post = findPostMeta(postId);
-    }
-    if (!post || !Array.isArray(post.quizzes) || !post.quizzes.length) {
-      showToast("此重點尚未包含測驗題目");
-      return;
-    }
-    const body = document.getElementById("quiz-modal-body");
-    if (!body) return;
-
-    const qr = state.quizResults && state.quizResults[post.id];
-
-    const html = post.quizzes
-      .map(function (qz, qi) {
-        const prevOi = qr && qr.answers && qr.answers[String(qi)] !== undefined ? Number(qr.answers[String(qi)]) : NaN;
-        const hasAns = !isNaN(prevOi);
-        const ans = parseAnswerIndex(qz.ans);
-
-        return [
-          '<div class="quiz-question-item" style="margin-bottom:20px;">',
-          '  <div class="quiz-q-text">Q' +
-            (qi + 1) +
-            ". " +
-            renderHighlightText(
-              state.maskKeywords
-                ? renderMaskedKeywords(qz.q)
-                : qz.q
-            ) +
-            "</div>",
-          '  <div style="display:flex; flex-direction:column; gap:8px;">',
-          qz.opts
-            .map(function (opt, oi) {
-              const isOptCorrect = (oi === ans);
-              const isOptPrev = (oi === prevOi);
-              let optClass = "quiz-opt-btn";
-              let btnDisabled = "";
-              if (hasAns) {
-                btnDisabled = " disabled";
-                if (isOptCorrect) {
-                  optClass += " correct";
-                } else if (isOptPrev) {
-                  optClass += " wrong";
-                } else {
-                  optClass += " answered";
-                }
-              }
-              return (
-                '<button class="' + optClass + '" data-action="quiz-answer" data-post-id="' +
-                escapeHtml(post.id) +
-                '" data-qi="' +
-                qi +
-                '" data-oi="' +
-                oi +
-                '" data-ans="' +
-                qz.ans +
-                '" type="button"' + btnDisabled + '>' +
-                '<span class="opt-label">' + String.fromCharCode(65 + oi) + '.</span>' +
-                '<span class="opt-text">' + renderHighlightText(opt) + '</span>' +
-                "</button>"
-              );
-            })
-            .join(""),
-          "  </div>",
-          '  <div id="quiz-exp-' +
-            escapeHtml(post.id) +
-            "-" +
-            qi +
-            '" class="quiz-exp-box' + (hasAns ? '' : ' hidden') + '" style="margin-top:12px;">',
-          "    <b>解析：</b>" + renderHighlightText(qz.exp || "無特別解析"),
-          "  </div>",
-          "</div>",
-        ].join("");
-      })
-      .join("");
-
-    body.innerHTML = html;
-    openModal("quiz-modal");
+    return globalThis.XStudy.quizReels.openQuizModal(postId, getQuizReelsDeps());
   }
 
   function parseAnswerIndex(ansRaw) {
-    let ans = parseInt(ansRaw, 10);
-    if (isNaN(ans) && typeof ansRaw === "string" && ansRaw.length > 0) {
-      const upper = ansRaw.trim().toUpperCase();
-      if (upper === "A") ans = 0;
-      else if (upper === "B") ans = 1;
-      else if (upper === "C") ans = 2;
-      else if (upper === "D") ans = 3;
-      else if (upper === "E") ans = 4;
-    }
-    return isNaN(ans) ? 0 : ans;
+    return globalThis.XStudy.quizReels.parseAnswerIndex(ansRaw);
   }
 
   function handleQuizAnswer(postId, qi, oi, btn) {
-    if (btn && btn.disabled) return;
-    const container = btn.closest(".quiz-question-item") || btn.closest(".step-card") || btn.closest("#quiz-modal-body") || btn.closest(".modal-box");
-    if (!container) return;
-    const qzBtns = container.querySelectorAll("[data-action='quiz-answer']");
-    qzBtns.forEach(function (b) {
-      b.disabled = true;
-      b.style.background = "";
-      b.style.borderColor = "";
-      b.style.color = "";
-      b.style.fontWeight = "";
-    });
-
-    const ans = parseAnswerIndex(btn.dataset.ans);
-    const isCorrect = oi === ans;
-
-    qzBtns.forEach(function (b) {
-      b.classList.add("answered");
-      const bOi = parseInt(b.dataset.oi, 10);
-      if (bOi === ans) {
-        b.classList.remove("answered");
-        b.classList.add("correct");
-      }
-    });
-
-    if (!isCorrect) {
-      btn.classList.remove("answered");
-      btn.classList.add("wrong");
-    } else {
-      btn.classList.remove("answered");
-      btn.classList.add("correct");
-    }
-
-    const expEl = document.getElementById("quiz-exp-" + postId + "-" + qi);
-    if (expEl) expEl.classList.remove("hidden");
-
-    recordQuizAnswer(postId, isCorrect, qi, oi);
+    return globalThis.XStudy.quizReels.handleQuizAnswer(postId, qi, oi, btn, getQuizReelsDeps());
   }
 
   function renderMaskedKeywords(text) {
@@ -8185,96 +7004,19 @@
   }
 
   function updateReelsModalUI() {
-    const tag = document.getElementById("reels-general-tag");
-    const box = document.getElementById("reels-general-status-box");
-    const modalBox = document.getElementById("reels-current-status-box");
-    const modeLabel =
-      state.pushMode === "gate"
-        ? "強制鎖定"
-        : state.pushMode === "off"
-          ? "僅留言區"
-          : "穿插推題";
-    const desc =
-      state.pushMode === "gate"
-        ? "時間軸每滑過 <b>" +
-          state.pushFreq +
-          " 篇</b>推文，將強制彈出全螢幕測驗，答對解鎖才可繼續瀏覽！"
-        : state.pushMode === "off"
-          ? "目前為純淨閱讀模式，時間軸不自動插播測驗，想刷題請點推文下方測驗按鈕。"
-          : "時間軸每滑過 <b>" +
-            state.pushFreq +
-            " 篇</b>推文，在資訊流中自動穿插一張 <b>隨堂測驗卡</b>，直接秒答！";
-
-    if (tag) tag.textContent = modeLabel + " · 每 " + state.pushFreq + " 篇";
-    if (box) box.innerHTML = "<b>目前生效規則：</b>" + desc;
-    if (modalBox) modalBox.innerHTML = "<b>目前生效規則：</b>" + desc;
-    updateHeader();
+    return globalThis.XStudy.quizReels.updateReelsModalUI(getQuizReelsDeps());
   }
 
   function setPushMode(mode) {
-    state.pushMode = mode;
-    persistIndexOnly();
-    updateReelsModalUI();
-    renderFeed(true);
-    showToast(
-      "已切換推題模式為：" +
-        (mode === "gate"
-          ? "強制鎖定"
-          : mode === "off"
-            ? "僅留言區"
-            : "Reels 穿插推題"),
-    );
+    return globalThis.XStudy.quizReels.setPushMode(mode, getQuizReelsDeps());
   }
 
   function setPushFreq(freq) {
-    state.pushFreq = freq;
-    persistIndexOnly();
-    updateReelsModalUI();
-    showToast("推題頻率已設定為：每 " + freq + " 篇");
+    return globalThis.XStudy.quizReels.setPushFreq(freq, getQuizReelsDeps());
   }
 
   function handleReelsAnswer(btn) {
-    if (btn && btn.disabled) return;
-    const card = btn.closest(".reels-card");
-    if (!card) return;
-    const btns = card.querySelectorAll("[data-action='reels-answer']");
-    btns.forEach(function (b) {
-      b.disabled = true;
-      b.style.background = "";
-      b.style.borderColor = "";
-      b.style.color = "";
-      b.style.fontWeight = "";
-    });
-
-    const oi = parseInt(btn.dataset.oi, 10);
-    const ans = parseAnswerIndex(btn.dataset.ans);
-    const postId = btn.dataset.postId;
-    const exp = btn.dataset.exp || "無特別解析";
-    const isCorrect = oi === ans;
-
-    btns.forEach(function (b) {
-      b.classList.add("answered");
-      const bOi = parseInt(b.dataset.oi, 10);
-      if (bOi === ans) {
-        b.classList.remove("answered");
-        b.classList.add("correct");
-      }
-    });
-
-    if (!isCorrect) {
-      btn.classList.remove("answered");
-      btn.classList.add("wrong");
-    } else {
-      btn.classList.remove("answered");
-      btn.classList.add("correct");
-    }
-
-    const expEl = card.querySelector(".reels-exp");
-    if (expEl) {
-      expEl.innerHTML = "<b>解析：</b>" + renderHighlightText(exp);
-      expEl.classList.remove("hidden");
-    }
-    recordQuizAnswer(postId, isCorrect, 0, oi);
+    return globalThis.XStudy.quizReels.handleReelsAnswer(btn, getQuizReelsDeps());
   }
 
   function openProgressModal() {
@@ -8729,6 +7471,9 @@
     closeCustomDialog();
     window.__xstudyResetting = true;
     try {
+      if (globalThis.XStudy && globalThis.XStudy.runtime) {
+        globalThis.XStudy.runtime.resetAllTransient({ preserveResetting: true });
+      }
       if (typeof stopAllGeneration === "function") stopAllGeneration();
       if (typeof abortActiveResplit === "function") abortActiveResplit();
       if (_readingAnchorScrollTimer) { clearTimeout(_readingAnchorScrollTimer); _readingAnchorScrollTimer = null; }
@@ -8767,91 +7512,11 @@
   }
 
   function startRandomQuiz() {
-    const posts = getPostsForCurrentBook().filter(function (p) {
-      return Array.isArray(p.quizzes) && p.quizzes.length;
-    });
-    if (!posts.length) {
-      showToast("目前教材無可測驗題目，請切換其他章節或教材");
-      return;
-    }
-    const lucky = posts[Math.floor(Math.random() * posts.length)];
-    openQuizModal(lucky.id);
+    return globalThis.XStudy.quizReels.startRandomQuiz(getQuizReelsDeps());
   }
 
   function startSmartFillerQuiz() {
-    const curBook = getCurrentBook();
-    const curChIdx = state.selectedChapterIdx;
-    let candidates = [];
-
-    function getQuizPostsFromChapter(posts) {
-      if (!Array.isArray(posts)) return [];
-      return posts.filter(function (p) { return Array.isArray(p.quizzes) && p.quizzes.length > 0; });
-    }
-
-    // 分層 1：目前章節未通關
-    if (curBook && curBook.chapters) {
-      const kCur = chKey(curBook.id, curChIdx);
-      const cCur = chapterCache[kCur];
-      if (cCur && cCur.posts) {
-        getQuizPostsFromChapter(cCur.posts).forEach(function (p) {
-          const qr = state.quizResults && state.quizResults[p.id];
-          if (!qr || !qr.passed) candidates.push({ p: p });
-        });
-      }
-    }
-
-    // 分層 2：若為 0，收集本書其他已載入章節未通關
-    if (candidates.length === 0 && curBook && curBook.chapters) {
-      curBook.chapters.forEach(function (ch, idx) {
-        if (idx === curChIdx) return;
-        const k = chKey(curBook.id, idx);
-        const c = chapterCache[k];
-        if (c && c.posts) {
-          getQuizPostsFromChapter(c.posts).forEach(function (p) {
-            const qr = state.quizResults && state.quizResults[p.id];
-            if (!qr || !qr.passed) candidates.push({ p: p });
-          });
-        }
-      });
-    }
-
-    // 分層 3：若仍為 0，收集其他教材未通關
-    if (candidates.length === 0 && state.books) {
-      state.books.forEach(function (b) {
-        if (curBook && String(b.id) === String(curBook.id)) return;
-        if (!b.chapters) return;
-        b.chapters.forEach(function (ch, idx) {
-          const k = chKey(b.id, idx);
-          const c = chapterCache[k];
-          if (c && c.posts) {
-            getQuizPostsFromChapter(c.posts).forEach(function (p) {
-              const qr = state.quizResults && state.quizResults[p.id];
-              if (!qr || !qr.passed) candidates.push({ p: p });
-            });
-          }
-        });
-      });
-    }
-
-    // 分層 4：若仍為 0，退回全站任意有題貼文
-    if (candidates.length === 0) {
-      Object.keys(chapterCache).forEach(function (k) {
-        const c = chapterCache[k];
-        if (c && c.posts) {
-          getQuizPostsFromChapter(c.posts).forEach(function (p) {
-            candidates.push({ p: p });
-          });
-        }
-      });
-    }
-
-    if (candidates.length === 0) {
-      showToast("目前尚無可測驗題目，請等待生成完成");
-      return;
-    }
-
-    const lucky = candidates[Math.floor(Math.random() * candidates.length)].p;
-    openQuizModal(lucky.id);
+    return globalThis.XStudy.quizReels.startSmartFillerQuiz(getQuizReelsDeps());
   }
   window.startSmartFillerQuiz = startSmartFillerQuiz;
 
@@ -11893,13 +10558,6 @@
       openRenameChapterDialog(ds.bookId, parseInt(ds.ch, 10));
     
     },
-    "menu-gen-ch": function (btn, ds) {
-      closeChPopover();
-      closeCustomDialog();
-      const btnObj = { dataset: { bookId: ds.bookId, ch: ds.ch } };
-      handleAction("gen-ch", btnObj);
-    
-    },
     "menu-regen-density": function (btn, ds) {
       closeChPopover();
       openRegenDensityDialog(ds.bookId, parseInt(ds.ch, 10));
@@ -12175,6 +10833,9 @@
     
     },
     "lib-open": async function (btn, ds) {
+      if (globalThis.XStudy && globalThis.XStudy.runtime) {
+        globalThis.XStudy.runtime.resetOnBookSwitch();
+      }
       state.currentBookId = ds.bookId;
       selectDefaultChapterForCurrentBook();
       syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);

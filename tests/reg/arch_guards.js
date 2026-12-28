@@ -1,0 +1,385 @@
+"use strict";
+
+module.exports = async function run_arch_guards(h) {
+  const {
+    fs, path, vm, assert, ROOT,
+    htmlSrc, appSrc, swSrc, cssSrc, geminiMdSrc,
+    getOrderedModuleScriptsFromHtml, getAllFrontendSource,
+    createEnv, runTest,
+  } = h;
+
+  await runTest("C3. 三檔版號同步一致（app.js / index.html / sw.js）", async () => {
+    const { api, getEl } = createEnv();
+    const verNum = api.getSyncAppVerNum();
+    assert(appSrc.includes('var APP_VER = "v' + verNum + '"'), "app.js APP_VER 須與 getSyncAppVerNum() 一致");
+    assert.strictEqual(getEl("drawer-app-ver").textContent, "X-Study v" + verNum, "選單版號顯示須為 X-Study v" + verNum);
+    assert(htmlSrc.includes("styles.css?v=" + verNum), "index.html styles.css 版號須同步");
+    assert(htmlSrc.includes("app.js?v=" + verNum), "index.html app.js 版號須同步");
+    assert(swSrc.includes("// sw-v" + verNum), "sw.js 版號須同步");
+  });
+
+  await runTest("C4. GEMINI.md 已收錄第 6 節同步防呆與封版前雙問體檢護欄", async () => {
+    assert(geminiMdSrc.includes("## 6. 雙機同步防呆、永久回歸測試與協作護欄"));
+    assert(geminiMdSrc.includes("封版前雙問體檢"));
+    assert(geminiMdSrc.includes("tests/regression.js"));
+    assert(geminiMdSrc.includes("CONCEPTS.md"));
+    assert(fs.existsSync(path.join(ROOT, "CONCEPTS.md")), "須存在 CONCEPTS.md");
+  });
+
+  await runTest("D4. GEMINI.md 已收錄全面 Pre-Mortem 與複雜任務強制拆單護欄", async () => {
+    assert(geminiMdSrc.includes("全面事前壓力測試（Pre-Mortem）"));
+    assert(geminiMdSrc.includes("跨超過 2 個模組"));
+  });
+
+  await runTest("D8. GEMINI.md 含誠實與透明溝通底線 & CONCEPTS.md 達 14 條心法", async () => {
+    assert(geminiMdSrc.includes("誠實與透明溝通底線"), "GEMINI.md 須含誠實底線");
+    const conceptsSrc = fs.readFileSync(path.join(ROOT, "CONCEPTS.md"), "utf8");
+    assert(conceptsSrc.includes("13. **") && conceptsSrc.includes("14. **"), "CONCEPTS.md 須已收錄第 13、14 條心法");
+  });
+
+  await runTest("D12. GEMINI.md 已收錄封版後主動詢問補寫 .md 護欄 & CONCEPTS.md 達 16 條心法", async () => {
+    assert(geminiMdSrc.includes("封版後主動詢問補寫"), "GEMINI.md 須含封版後補寫 .md 護欄");
+    const conceptsSrc = fs.readFileSync(path.join(ROOT, "CONCEPTS.md"), "utf8");
+    assert(conceptsSrc.includes("15. **") && conceptsSrc.includes("16. **"));
+    assert(htmlSrc.includes('id="drive-health-box"'));
+  });
+
+  await runTest("E13. 見微知著通則：app.js 全檔僅允許單一 visibilitychange 監聽器且定時續期具防重入保護", async () => {
+    const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
+    const matches = appSrc.match(/addEventListener\(\s*["']visibilitychange["']/g) || [];
+    assert(matches.length === 1, "app.js 只能有 1 處 visibilitychange 監聽器，實際=" + matches.length);
+    assert(appSrc.includes("window._gdriveSilentRenewTimer"), "定時靜默續期應有防重入守衛 _gdriveSilentRenewTimer");
+  });
+
+  await runTest("E16. 共用按鈕生命週期引擎 runWithBusyButton：防連點、即時禁用改字、失敗必還原與 preserveTextOnFinish", async () => {
+    const env = createEnv();
+    const { api } = env;
+    const btn = { disabled: false, textContent: "立即上載", style: { opacity: "" } };
+    let releaseTask;
+    const p1 = api.runWithBusyButton("test-lock", { btn, busyLabel: "上載中...", showSeconds: true }, () => new Promise((res, rej) => {
+      releaseTask = () => rej(new Error("模擬網路斷線"));
+    }));
+    assert(btn.disabled === true && btn.style.opacity === "0.6", "執行中按鈕必須立即禁用並降透明度");
+    assert(btn.textContent === "上載中... 0s", "執行中按鈕應立即切換為帶秒數狀態字，實際=" + btn.textContent);
+
+    const dup = await api.runWithBusyButton("test-lock", { btn, busyLabel: "上載中..." }, async () => "should-not-run");
+    assert(dup && dup.busy === true, "同鎖連點必須被擋下並回傳 busy: true");
+
+    releaseTask();
+    let threw = false;
+    try { await p1; } catch (e) { threw = true; }
+    assert(threw === true, "內部錯誤應正常拋出供呼叫端處理");
+    assert(btn.disabled === false && btn.style.opacity === "" && btn.textContent === "立即上載", "即使失敗 finally 也必須 100% 還原按鈕狀態與原字");
+
+    // 驗證 preserveTextOnFinish（例如 drive-connect 登入後由 updateCloudSettingsUI 改字，finally 不得蓋回舊字）
+    const connBtn = { disabled: false, textContent: "登入 Google 同步", style: { opacity: "" } };
+    await api.runWithBusyButton("test-preserve", { btn: connBtn, busyLabel: "連線登入中...", preserveTextOnFinish: true }, async () => {
+      connBtn.textContent = "已連線 Google 雲端";
+    });
+    assert(connBtn.disabled === false && connBtn.textContent === "已連線 Google 雲端", "preserveTextOnFinish 為真時解鎖不得覆蓋新狀態文字");
+
+    // 驗證真實 handleDrivePush 在上載失敗時仍 100% 解鎖並還原按鈕
+    api.setGDriveLoggedIn(true);
+    env.setMockFetch(async () => { throw new Error("模擬離線"); });
+    const pushBtn = { disabled: false, textContent: "立即上載", style: { opacity: "" } };
+    await api.handleDrivePush(pushBtn);
+    assert(pushBtn.disabled === false && pushBtn.textContent === "立即上載", "handleDrivePush 失敗後按鈕須自動還原");
+  });
+
+  await runTest("E17. 見微知著通則：全站耗時與雲端操作函式皆必具備統一鎖定與 finally 還原防線", async () => {
+    const combinedSrc = getAllFrontendSource();
+    const lines = combinedSrc.split("\n");
+    const requiredProtected = [
+      "async function handleDriveConnect",
+      "async function handleDrivePush",
+      "async function handleDrivePull",
+      "async function archiveHtmlToDrive",
+      "async function exportJsonFull",
+      "async function exportJsonLite",
+      "function handleImportJsonFile",
+      "async function handleConfirmRestorePackage",
+      "async function restoreTimeMachineSnapshot",
+      "async function syncDriveReadmeFile",
+      "async function runDriveFolderHealthCheck",
+      "async function runDriveQuickCleanup",
+      "async function switchActiveDriveFolder",
+      "async function trashDuplicateDriveFolder",
+      "async function mergeAndTrashDuplicateDriveFolder",
+      "async function commitStagedUploads",
+      "async function auditChapterCoverage"
+    ];
+    for (const sig of requiredProtected) {
+      const start = lines.findIndex((l) => l.includes(sig));
+      assert(start !== -1, "找不到必查耗時函式: " + sig);
+      let depth = 0, started = false, end = start;
+      for (let i = start; i < lines.length; i++) {
+        for (const ch of lines[i]) {
+          if (ch === "{") { depth++; started = true; }
+          else if (ch === "}") depth--;
+        }
+        end = i;
+        if (started && depth === 0) break;
+      }
+      const body = lines.slice(start, end + 1).join("\n");
+      const hasEngine = body.includes("runWithBusyButton(") || body.includes("startDriveOpProgress(");
+      const hasManualGuard = body.includes("disabled =") && body.includes("finally");
+      assert(hasEngine || hasManualGuard, sig + " 缺少統一耗時按鈕生命週期防線（runWithBusyButton / startDriveOpProgress / disabled+finally）");
+    }
+  });
+
+  await runTest("E19. v156 斷層A/C/E通則：gen-ch跨書延遲覆蓋防呆、queue-clear-all防誤清、書櫃線性計數與零孤兒action", async () => {
+    const { api, getEl, setConfirmResult, getConfirmCalls } = createEnv();
+
+    // 1) gen-ch：跨書 ds.bookId + 延遲載入未進 chapterCache 但 ch.postCount > 0 必彈覆蓋確認
+    api.state.books = [
+      { id: "b1", title: "目前閱讀書", folderId: "", chapters: [{ index: 0, title: "B1第一章", postCount: 9, status: "ready" }] },
+      { id: "b2", title: "他書延遲章", folderId: "", chapters: [{ index: 0, title: "B2第一章", postCount: 5, status: "ready" }] },
+    ];
+    api.state.currentBookId = "b1";
+    const genTriggered = [];
+    api.setMockGenerate(async (book, chIdx) => {
+      genTriggered.push({ bookId: book.id, chIdx: Number(chIdx) });
+      return false;
+    });
+
+    setConfirmResult(false);
+    const c0 = getConfirmCalls();
+    await api.handleAction("gen-ch", { dataset: { bookId: "b2", ch: "0" } });
+    assert.strictEqual(getConfirmCalls(), c0 + 1, "未載入章節但 postCount>0 時，gen-ch 須跳覆蓋確認");
+    assert.strictEqual(api.state.books[1].chapters[0].postCount, 5, "取消覆蓋後不得清零目標章 postCount");
+    assert.strictEqual(api.state.books[1].chapters[0].status, "ready", "取消覆蓋後不得改動目標章 status");
+    assert.strictEqual(genTriggered.length + api.genQueue.length, 0, "取消覆蓋後不得入隊或觸發生成");
+
+    setConfirmResult(true);
+    await api.handleAction("gen-ch", { dataset: { bookId: "b2", ch: "0" } });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.strictEqual(getConfirmCalls(), c0 + 2, "確認覆蓋須記錄第二次 confirm");
+    assert.strictEqual(api.state.books[1].chapters[0].postCount, 0, "確認覆蓋後目標書 b2 的 postCount 應歸零");
+    assert.strictEqual(api.state.books[1].chapters[0].status, "pending", "確認覆蓋後目標書 b2 狀態應重置為 pending");
+    assert.strictEqual(api.state.books[0].chapters[0].postCount, 9, "不得誤改目前書 b1 的 postCount");
+    const hitB2 = genTriggered.some((x) => x.bookId === "b2" && x.chIdx === 0) || api.genQueue.some((x) => x.bookId === "b2" && x.chapterIdx === 0);
+    assert(hitB2, "確認覆蓋後須將 ds.bookId 指定的 b2 第 0 章送入生成佇列");
+
+    // 2) queue-clear-all：取消保留、確認清空、空佇列不彈窗
+    api.genQueue = [{ bookId: "b1", chapterIdx: 0 }, { bookId: "b2", chapterIdx: 0 }];
+    const qc0 = getConfirmCalls();
+    setConfirmResult(false);
+    await api.handleAction("queue-clear-all", { dataset: {} });
+    assert.strictEqual(getConfirmCalls(), qc0 + 1, "非空佇列清空須跳確認");
+    assert.strictEqual(api.genQueue.length, 2, "取消清空時佇列須完整保留");
+
+    setConfirmResult(true);
+    await api.handleAction("queue-clear-all", { dataset: {} });
+    assert.strictEqual(getConfirmCalls(), qc0 + 2, "同意清空須計入確認");
+    assert.strictEqual(api.genQueue.length, 0, "同意清空後佇列須歸零");
+
+    await api.handleAction("queue-clear-all", { dataset: {} });
+    assert.strictEqual(getConfirmCalls(), qc0 + 2, "空佇列再點清空不得彈出多餘確認窗");
+
+    // 3) renderLibraryView：失效 folderId 歸未分類、佇列計數精準、且靜態無巢狀全書/全佇列掃描
+    api.state.folders = [
+      { id: "f1", name: "生化", icon: "🧬" },
+      { id: "f2", name: "解剖", icon: "🦴" },
+    ];
+    api.state.books = [
+      { id: "b1", title: "酵素學", folderId: "f1", chapters: [{ index: 0, title: "C1", postCount: 0, status: "pending" }] },
+      { id: "b2", title: "未分類一", folderId: "", chapters: [] },
+      { id: "b3", title: "失效資料夾書", folderId: "f_deleted_ghost", chapters: [] },
+      { id: "b4", title: "頭頸解剖", folderId: "f2", chapters: [] },
+    ];
+    api.state.libFolderFilter = "all";
+    api.state.libStatusFilter = "all";
+    api.genQueue = [{ bookId: "b1", chapterIdx: 0 }, { bookId: "b1", chapterIdx: 1 }];
+    api.renderLibraryView();
+    const barHtml = getEl("lib-folder-bar").innerHTML;
+    const listHtml = getEl("library-list").innerHTML;
+    assert(barHtml.includes("全部教材 (4)"), "全部教材計數應為 4: " + barHtml);
+    assert(barHtml.includes("未分類 (2)"), "空值與失效 folderId 皆應歸未分類共 2 本: " + barHtml);
+    assert(barHtml.includes("生化 (1)") && barHtml.includes("解剖 (1)"), "自訂資料夾計數應精準為 1: " + barHtml);
+    assert(listHtml.includes("生成中"), "佇列中有任務的書卡須顯示生成中");
+
+    // 4) 靜態通則：renderLibraryView 線性 Map 與 index.html data-action 零孤兒
+    const libStart = appSrc.indexOf("function renderLibraryView()");
+    const nextFnMatch = appSrc.slice(libStart + 30).match(/\n  (?:async )?function /);
+    const libEnd = nextFnMatch ? libStart + 30 + nextFnMatch.index : appSrc.length;
+    const libBody = appSrc.slice(libStart, libEnd);
+    assert(libBody.includes("folderCounts") && libBody.includes("queueCountByBook"), "renderLibraryView 須使用線性計數 Map");
+    assert(!libBody.includes("genQueue.filter("), "renderLibraryView 不得在書卡迴圈內線性 filter genQueue");
+
+    const combinedSrc = getAllFrontendSource();
+    const htmlActions = [...new Set([...htmlSrc.matchAll(/data-action="([^"]+)"/g)].map((m) => m[1]))];
+    const orphanActions = htmlActions.filter((a) => !combinedSrc.includes('"' + a + '"') && !combinedSrc.includes("'" + a + "'"));
+    assert.deepStrictEqual(orphanActions, [], "index.html 出現未在前端模組或 app.js 處理的孤兒 data-action");
+  });
+
+  await runTest("E31. 無打包模組同步守門：index.html <script src=\"js/...\"> 須與磁碟檔案、sw.js 預快取及測試沙盒 100% 同步", async () => {
+    const htmlMods = getOrderedModuleScriptsFromHtml();
+    assert(htmlMods.includes("js/prompts.js"), "index.html 須載入 js/prompts.js");
+    const appScriptPos = htmlSrc.indexOf('<script src="app.js');
+    for (const mod of htmlMods) {
+      assert(fs.existsSync(path.join(ROOT, mod)), "index.html 載入的模組檔案不存在: " + mod);
+      const modPos = htmlSrc.indexOf(mod);
+      assert(modPos >= 0 && modPos < appScriptPos, mod + " 必須在 app.js 之前載入");
+    }
+
+    const swMatch = swSrc.match(/PRECACHE_ASSETS\s*=\s*\[([\s\S]*?)\]/);
+    assert(swMatch, "sw.js 須定義 PRECACHE_ASSETS 預快取清單");
+    const swAssets = [...swMatch[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1].split("?")[0].replace(/^\.\//, ""));
+    for (const mod of htmlMods) {
+      assert(swAssets.includes(mod), "sw.js PRECACHE_ASSETS 漏列模組: " + mod);
+    }
+
+    const diskMods = fs.existsSync(path.join(ROOT, "js"))
+      ? fs.readdirSync(path.join(ROOT, "js")).filter((f) => f.endsWith(".js")).map((f) => "js/" + f)
+      : [];
+    for (const dm of diskMods) {
+      assert(htmlMods.includes(dm), "js/ 目錄存在未於 index.html 載入的孤立模組: " + dm);
+    }
+
+    const env = createEnv();
+    assert(env.sandbox.XStudy && env.sandbox.XStudy.prompts, "createEnv 沙盒須成功載入 XStudy.prompts");
+    assert(env.sandbox.XStudy.pdfSplit, "createEnv 沙盒須成功載入 XStudy.pdfSplit");
+    const xp = env.sandbox.XStudy.prompts;
+    assert.strictEqual(xp.normalizeGenDensity("d4"), "D4", "XStudy.prompts.normalizeGenDensity 須正常正規化");
+    assert.strictEqual(xp.normalizeGenDensity("invalid"), "D3", "XStudy.prompts.normalizeGenDensity 無效值須退回 D3");
+    assert(xp.buildGenPostsSchema().required.includes("posts"), "buildGenPostsSchema 須回傳有效 Schema");
+    assert(xp.buildGenPostsPrompt({ title: "測試章", rawText: "內容", density: "D4" }).includes("D4"), "buildGenPostsPrompt 須包含密度設定");
+    assert(xp.buildAuditCoverageSchema().required.includes("missingDetails"), "buildAuditCoverageSchema 須含 missingDetails");
+    assert(xp.buildAiSplitSchema().required.includes("chapters"), "buildAiSplitSchema 須含 chapters");
+    assert(!appSrc.includes('shortLabel: "D1 詳解"'), "app.js 不得保留雙份 GEN_DENSITY_PRESETS 定義");
+
+    const xpdf = env.sandbox.XStudy.pdfSplit;
+    assert.strictEqual(xpdf.stripTocLines("第一章 .... 12\n正文內容"), "正文內容", "XStudy.pdfSplit.stripTocLines 須過濾目錄點線");
+    const mockPages4B = [
+      { pageNum: 1, text: "Ch.1 基礎\n第一頁內容足夠長度測試", lines: ["Ch.1 基礎", "第一頁內容足夠長度測試"] },
+      { pageNum: 2, text: "第二頁內容接續", lines: ["第二頁內容接續"] },
+      { pageNum: 3, text: "Ch.2 進階\n第三頁內容", lines: ["Ch.2 進階", "第三頁內容"] },
+    ];
+    const det4B = xpdf.detectChaptersFromPages(mockPages4B, [], 2);
+    assert(det4B.length >= 1 && det4B[0].rawText.includes("=== [PAGE 1] ==="), "XStudy.pdfSplit.detectChaptersFromPages 須正確切章並保留頁碼");
+    const ex4B = xpdf.splitPagesIntoExactChapters(mockPages4B, 2);
+    assert.strictEqual(ex4B.length, 2, "XStudy.pdfSplit.splitPagesIntoExactChapters 須精準切出 2 章");
+    assert.strictEqual(ex4B[0].startPage, 1, "首章起頁須為 1");
+    assert.strictEqual(ex4B[1].endPage, 3, "末章訖頁須為 3");
+
+    assert(env.sandbox.XStudy.postRender, "createEnv 沙盒須成功載入 XStudy.postRender");
+    const xpr = env.sandbox.XStudy.postRender;
+    assert.strictEqual(xpr.fixMathExpr("sqrt{x} + alpha"), "\\sqrt{x} + \\alpha", "fixMathExpr 須補齊根號與希臘字母反斜線");
+    const rendered4C = xpr.renderHighlightText("重點 $能量 E = mc^2$ <script>alert(1)</script> <strong>安全</strong>");
+    assert(rendered4C.includes("能量 E = mc^2"), "renderHighlightText 須保留含中文行內公式");
+    assert(!rendered4C.includes("<script>"), "renderHighlightText 須跳脫 XSS <script> 標籤");
+    assert(rendered4C.includes("<strong>安全</strong>"), "renderHighlightText 須保留白名單 <strong> 標籤");
+
+    const haStart = appSrc.indexOf("async function handleAction(action, btn)");
+    const haNext = appSrc.slice(haStart + 40).match(/\n  (?:async )?function /);
+    const haBody = appSrc.slice(haStart, haNext ? haStart + 40 + haNext.index : appSrc.length);
+    assert(appSrc.includes("ACTION_HANDLERS"), "app.js 須具備 ACTION_HANDLERS 分領域查表");
+    assert((haBody.match(/else if/g) || []).length === 0, "handleAction 主體不得再殘留 else if 條件鏈");
+
+    assert(env.sandbox.XStudy.queueUi, "createEnv 沙盒須成功載入 XStudy.queueUi");
+    const xq = env.sandbox.XStudy.queueUi;
+    assert.strictEqual(xq.formatDurationShort(65000), "約 1 分 5 秒", "formatDurationShort 須正確格式化分秒");
+    const est4E = xq.estimateWaitForTarget("b1", 1, {
+      books: [{ id: "b1", chapters: [{ index: 0 }, { index: 1 }] }],
+      activeGenTask: { bookId: "b1", chapterIdx: 0 },
+      genQueue: [{ bookId: "b1", chapterIdx: 1 }],
+      activeGenStartedAt: Date.now() - 2000,
+      estimateChapterMs: () => 20000,
+      getActiveModelId: () => "gemini-3.8-flash",
+      getModelDefaultStats: () => ({ firstPostMs: 6000, samples: 0 }),
+    });
+    assert(est4E.isQueuedTarget === true && est4E.aheadCount === 1 && est4E.fullRemainingMs > 0, "estimateWaitForTarget 須依 deps 正確計算排隊剩餘時間");
+
+    const expectedVer = String(env.api.getSyncAppVerNum());
+    const swVerMatch = swSrc.match(/^\/\/\s*sw-v(\d+)/m);
+    assert(swVerMatch && swVerMatch[1] === expectedVer, "sw.js sw-vXXX 版號須與 getSyncAppVerNum() 一致，預期 v" + expectedVer);
+    const verTargets = ["styles.css", "app.js", ...htmlMods];
+    for (const asset of verTargets) {
+      const escaped = asset.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const m = htmlSrc.match(new RegExp('(?:href|src)="' + escaped + '(?:\\?v=(\\d+))?"'));
+      assert(m, "index.html 找不到資源引用: " + asset);
+      assert.strictEqual(m[1], expectedVer, "index.html 資源 " + asset + " 版號須為 ?v=" + expectedVer + "，實際: " + (m[1] ? "?v=" + m[1] : "缺少 ?v="));
+    }
+
+    assert(env.sandbox.XStudy.geminiClient, "createEnv 沙盒須成功載入 XStudy.geminiClient");
+    const xg = env.sandbox.XStudy.geminiClient;
+    assert.strictEqual(xg.redactGenSecret("err key=AIzaSyTest123&x=1"), "err key=***KEY***&x=1", "redactGenSecret 須遮蔽 API Key");
+    const timeoutErr = xg.normalizeRequestError(new Error("abort"), true);
+    assert.strictEqual(timeoutErr.timedOut, true, "normalizeRequestError 逾時須標記 timedOut=true");
+    assert.strictEqual(timeoutErr.status, 504, "normalizeRequestError 逾時狀態碼須為 504");
+    assert.strictEqual(xg.classifyGenError(timeoutErr, 504).code, "SERVER_OR_TIMEOUT", "classifyGenError 須正確分類逾時");
+    assert.strictEqual(xg.classifyGenError({ code: "MISSING_CHAPTER_DATA" }).pauseQueue, true, "classifyGenError 缺原文須暫停佇列");
+    assert.strictEqual(xg.classifyGenError(new Error("HTTP 429"), 429).retryable, true, "classifyGenError 429 須標記可重試");
+
+    assert(env.sandbox.XStudy.lightbox, "createEnv 沙盒須成功載入 XStudy.lightbox");
+    const xlb = env.sandbox.XStudy.lightbox;
+    assert.strictEqual(xlb.clampPanValue(250, 120), 120, "clampPanValue 須限制正方向平移上限");
+    assert.strictEqual(xlb.clampPanValue(-250, 120), -120, "clampPanValue 須限制負方向平移上限");
+    assert.strictEqual(xlb.isZoomedScale(1.01), false, "isZoomedScale(1.01) 須視為未放大");
+    assert.strictEqual(xlb.isZoomedScale(1.5), true, "isZoomedScale(1.5) 須視為已放大");
+
+    assert(env.sandbox.XStudy.quizReels, "createEnv 沙盒須成功載入 XStudy.quizReels");
+    const xqr = env.sandbox.XStudy.quizReels;
+    assert.strictEqual(xqr.parseAnswerIndex("B"), 1, "parseAnswerIndex('B') 須回傳 1");
+    assert.strictEqual(xqr.parseAnswerIndex("2"), 2, "parseAnswerIndex('2') 須回傳 2");
+    assert.strictEqual(xqr.parseAnswerIndex("bad"), 0, "parseAnswerIndex 無效值須回傳 0");
+    const reelsHtml = xqr.createReelsInlineHTML(
+      { id: "p_t", chapter: "第一章", quizzes: [{ q: "題目", opts: ["甲", "乙"], ans: "B", exp: "詳解" }] },
+      0,
+      { getState: () => ({ quizResults: {} }), escapeHtml: (s) => s, renderHighlightText: (s) => s }
+    );
+    assert(reelsHtml.includes('data-action="reels-answer"') && reelsHtml.includes("第一章"), "createReelsInlineHTML 須渲染測驗選項與章節");
+
+    assert(env.sandbox.XStudy.uploadStaged, "createEnv 沙盒須成功載入 XStudy.uploadStaged");
+    const xus = env.sandbox.XStudy.uploadStaged;
+    const mockStaged = [{ fileName: "A.pdf" }, { fileName: "B.pdf" }, { fileName: "C.pdf" }];
+    let toastMsg = "";
+    assert.strictEqual(
+      xus.reorderStagedUploads(2, 0, { getStagedUploads: () => mockStaged, skipRender: true, showToast: (m) => { toastMsg = m; } }),
+      true,
+      "reorderStagedUploads 合法搬移須回傳 true"
+    );
+    assert.strictEqual(mockStaged[0].fileName, "C.pdf", "置頂後第 1 本須為 C.pdf");
+    assert(toastMsg.includes("優先閱讀"), "置頂後須提示優先閱讀");
+    assert.strictEqual(xus.reorderStagedUploads(0, 0, { getStagedUploads: () => mockStaged, skipRender: true }), false, "同索引搬移須回傳 false");
+    assert.strictEqual(xus.reorderStagedUploads(-1, 1, { getStagedUploads: () => mockStaged, skipRender: true }), false, "越界搬移須回傳 false");
+  });
+
+  await runTest("E32. 全域暫態集中管理守門：XStudy.runtime 雙向代理、resetOnBookSwitch 不清 bootGuards、resetAllTransient 清暫態保守衛", async () => {
+    const htmlMods = getOrderedModuleScriptsFromHtml();
+    assert.strictEqual(htmlMods[0], "js/runtime.js", "js/runtime.js 必須排在所有 js/*.js 第一位載入");
+
+    const env = createEnv();
+    const rt = env.sandbox.XStudy && env.sandbox.XStudy.runtime;
+    assert(rt, "createEnv 沙盒須成功載入 XStudy.runtime");
+    assert.strictEqual(rt.BOOT_GUARD_KEYS.length + rt.TRANSIENT_KEYS.length, 33, "runtime 須完整收斂 33 個全域鍵");
+
+    // 雙向同步驗證
+    env.sandbox._preserveScrollOnce = true;
+    assert.strictEqual(rt.transient._preserveScrollOnce, true, "寫入 window._preserveScrollOnce 須同步至 runtime.transient");
+    const mockSet = new Set(["d1"]);
+    rt.transient._deepGeneratingIds = mockSet;
+    assert.strictEqual(env.sandbox._deepGeneratingIds, mockSet, "寫入 runtime.transient._deepGeneratingIds 須同步回 window");
+
+    // bootGuards 保護驗證
+    env.sandbox._hasGlobalAutoScrollListener = true;
+    env.sandbox._lastRoundKey = "b1__0";
+    env.sandbox._userClickedGoToTop = true;
+    rt.resetOnBookSwitch();
+    assert.strictEqual(rt.transient._preserveScrollOnce, false, "resetOnBookSwitch 須清除 _preserveScrollOnce");
+    assert.strictEqual(rt.transient._lastRoundKey, null, "resetOnBookSwitch 須清除 _lastRoundKey");
+    assert.strictEqual(rt.transient._userClickedGoToTop, false, "resetOnBookSwitch 須清除 _userClickedGoToTop");
+    assert.strictEqual(env.sandbox._hasGlobalAutoScrollListener, true, "resetOnBookSwitch 絕不可清除 bootGuards._hasGlobalAutoScrollListener");
+    assert.strictEqual(env.sandbox._deepGeneratingIds, mockSet, "resetOnBookSwitch 不應誤清背景深讀集合 _deepGeneratingIds");
+
+    // resetAllTransient 驗證
+    env.sandbox.__xstudyResetting = true;
+    rt.resetAllTransient({ preserveResetting: true });
+    assert.strictEqual(env.sandbox.__xstudyResetting, true, "preserveResetting:true 須保留 __xstudyResetting");
+    assert.strictEqual(env.sandbox._deepGeneratingIds, undefined, "resetAllTransient 須清空 _deepGeneratingIds");
+    assert.strictEqual(env.sandbox._hasGlobalAutoScrollListener, true, "resetAllTransient 絕不可清除 bootGuards");
+    rt.resetAllTransient();
+    assert.strictEqual(env.sandbox.__xstudyResetting, false, "resetAllTransient 預設須歸零 __xstudyResetting");
+  });
+
+};

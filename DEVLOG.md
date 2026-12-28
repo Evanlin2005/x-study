@@ -2,6 +2,18 @@
 
 ## 2026-12-28｜階段 4A–4E 無打包拆檔與 v159 封版基準
 
+### 階段 5A–5D 第二輪清債與架構優化（維持 `v159`，未改 `DriveSync` / `PersistentDB`）
+- **測試全量通過：104/104**（`tests/regression.js` **61/61** 含 `E31` 與新增 `E32`、`tests/ui_stress.js` **16/16**、`tests/cloud_sync_stress.js` **15/15**、`tests/ui_quirks_stress.js` **12/12**）
+- **5A 工具鏈與殘留清理**：新增 `scripts/bump_version.js`（一鍵升版＋`--dry-run` 預覽，保留 `156` 舊版基準）；升級 `scripts/code_index.js --audit`（行數／函式數／Action 交叉體檢）；移除 `app.js` 殘留 `menu-gen-ch`、`removeSelectedQueueItems`、`queueSelectedKeys`，並更新 `E21` 改測現行 `queue-remove-item`。
+- **5B 第二輪子系統拆檔（`app.js` `15,552 → 14,213` 行，淨減 1,339 行）**：
+  - `js/runtime.js`（141 行，首位載入）：收斂 33 個 `window._*` 至 `XStudy.runtime.bootGuards`（13）與 `transient`（20），透明雙向代理並提供 `resetOnBookSwitch()` / `resetAllTransient()`（`E32` 守門）。
+  - `js/gemini_client.js`（358 行）：`redactGenSecret`、`classifyGenError`、`callGeminiJSON`、`callGeminiPostsStream` 與 `timedOut` 標記。
+  - `js/lightbox_gestures.js`（440 行）：燈箱縮放／平移／雙指／拖曳與 `toggleLightboxGuide`（同步更新 `D5` 讀新模組）。
+  - `js/quiz_reels.js`（403 行）：測驗彈窗、作答判定、Reels 穿插推題與隨機抽考。
+  - `js/upload_staged.js`（252 行）：多檔上傳暫存清單、置頂與拖曳排序，資料夾 `<option>` 預建消除巢狀迴圈（同步更新 `E22` 讀新模組）。
+  - 既有 4 支模組：`js/prompts.js`（311 行）、`js/pdf_split.js`（746 行）、`js/post_render.js`（470 行）、`js/queue_ui.js`（395 行）；**9 支 `js/*.js` 合計 3,516 行**。
+- **5D 回歸測試模組化**：`tests/regression.js` 瘦身為 29 行總控入口（支援 `--suite=` 與 `--verbose`），完整無損搬遷 61 題至 `tests/reg/`：`harness.js`（278）、`core_render.js`（703／12 題）、`sync_storage.js`（1,215／22 題）、`gen_queue.js`（688／16 題）、`arch_guards.js`（349／11 題）。
+
 ### 驗證基準
 - **測試全量通過：103/103**（`tests/regression.js` 60/60 含 `E31`、`tests/ui_stress.js` 16/16、`tests/cloud_sync_stress.js` 15/15、`tests/ui_quirks_stress.js` 12/12）
 - **舊資料／舊教材相容聲明**：維持 `schemaVersion: 6`，既有本機與雲端教材可直接讀取無須重匯；既有已生成章節維持原樣，欲體驗新密度引擎可單章點擊換密度重寫。

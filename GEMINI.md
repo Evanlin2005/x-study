@@ -33,9 +33,11 @@
 - **檔案職責**：
   - `index.html`（DOM 骨架與版號查詢參數）
   - `styles.css`（1A 視覺、縮放封頂與 KaTeX 排版）
-  - `app.js`（核心邏輯，破萬行一律局部搜尋讀取）
+  - `js/runtime.js`、`js/prompts.js`、`js/gemini_client.js`、`js/pdf_split.js`、`js/post_render.js`、`js/lightbox_gestures.js`、`js/quiz_reels.js`、`js/upload_staged.js`、`js/queue_ui.js`（9 支無打包 IIFE 模組，依序掛載於 `globalThis.XStudy`，`js/runtime.js` 須居首位）
+  - `app.js`（核心邏輯，14,213 行，一律局部搜尋讀取）
   - `sw.js`（PWA 快取與 HTML `no-cache` 策略）
-  - `tests/regression.js`、`tests/cloud_sync_stress.js`、`tests/ui_quirks_stress.js`、`tests/fake_gdrive.js`（永久回歸、雲端同步與介面邊界壓測、假雲端；`fake_gdrive.js` 支援 `PATCH ?uploadType=media` 與 `faults.writeFailByName` 注入 `503`；`tests/.*_passed.json` 續跑快取已納入 `.gitignore`）
+  - `scripts/bump_version.js`（一鍵升版工具，支援 `--dry-run`）、`scripts/code_index.js`（索引與 `--audit` 交叉體檢）
+  - `tests/regression.js`（輕量總控，支援 `--suite=`）＋ `tests/reg/{harness,core_render,sync_storage,gen_queue,arch_guards}.js`、`tests/cloud_sync_stress.js`、`tests/ui_quirks_stress.js`、`tests/fake_gdrive.js`（永久回歸、雲端同步與介面邊界壓測、假雲端；`fake_gdrive.js` 支援 `PATCH ?uploadType=media` 與 `faults.writeFailByName` 注入 `503`；`tests/.*_passed.json` 續跑快取已納入 `.gitignore`）
 - **`PersistentDB`（IndexedDB）核心鍵**：`profile_v3`、`books_v3`、`folders_v5`、`custom_api_key`
 - **`localStorage` 核心鍵**：`xstudy_reading_state_v1`（單章與跨裝置閱讀錨點）、`xstudy_eta_stats_v1`（分模型 ETA 統計）、`xstudy_gemini_api_key`、`xstudy_gemini_model`、`xstudy_auto_next_ch`、`xstudy_pending_index_sync`、`xstudy_post_feedbacks`、`gasAutoSync`（`autoSync` 開關持久化）
 
@@ -93,14 +95,14 @@
 ## 系統性風險雷達（Top 5 斷層帶，持續滾動更新）
 - **斷層 A（無防呆高危批次與自動排隊｜v156 部分收斂）**：已封死「全部生成／清空佇列」確認防呆、`gen-ch` 延遲載入跨書防覆蓋與非連續章節共用索引（E11/E19/E21）；持續巡檢其餘章節與上傳批次動作。
 - **斷層 B（跨裝置分檔同步分裂｜v158 強化）**：已補齊 `PersistentDB.clearAll`＋`__xstudyResetting` 防復活、雲端空章節 `[]` 防倒退熔斷（E20/E21）、`autoSync` 全路徑尊重、`_dirtySeq`／`_delSeq` 雙佇列序號條件清除、`hasPending`（含健檢第 6 項與合併安全鎖）納入 `deletedBooks`、`load_all` 圖片失敗不升版不洗圖、被動停留 `localOnly`（`S0–S14` 15/15 鎖定）；持續關注真實 Google Drive 限流、多機 `rev` 衝突、實機 OAuth 續期與 `autoCheckRemoteOnBoot` 取消讚/書籤的逐筆判定。
-- **斷層 C（單檔大程式碼耦合｜v159 改善）**：`v159` 已完成首輪無打包拆檔（4 支 `js/*.js`＋`ACTION_HANDLERS` 查表＋`E31` 模組與版號同步守門），`app.js` 仍維持手動列舉清單（如分頁陣列），持續以自動掃描與 E12/E19 零孤兒 action 通則測試守門。
+- **斷層 C（單檔大程式碼耦合｜v159 5A–5D 大幅收斂）**：已完成兩輪無打包拆檔（9 支 `js/*.js`＋`ACTION_HANDLERS` 查表＋`js/runtime.js` 收斂 33 個全域變數＋`tests/reg/` 模組化＋`E31`/`E32` 守門），`app.js` 由 `15,552 → 14,213` 行；持續以 `code_index.js --audit` 與 E12/E19 零孤兒 action 通則測試守門。
 - **斷層 D（耗時按鈕缺乏統一生命週期｜v154 已收斂）**：全站 15 支雲端／備份／時光機耗時函式已全面納入 `runWithBusyButton`／`startDriveOpProgress` 與 E17 通則測試守門；未來新增任何耗時按鈕須持續接入共用引擎並補入清單。
-- **斷層 E（長佇列與大教材效能邊界｜v156 強化中）**：書櫃與雙佇列面板已完成線性化與 50 筆上限渲染（E10/E19/E20）；待續查 `renderStagedUploads` 與大檔上傳／重切分邊界。
+- **斷層 E（長佇列與大教材效能邊界｜v159 5B-4 強化）**：書櫃與雙佇列面板已完成線性化與 50 筆上限渲染（E10/E19/E20），`js/upload_staged.js`（`renderStagedUploads`）已完成 `Map` 線性查重、資料夾 `<option>` 預建消除巢狀迴圈與單次拖曳監聽綁定；後續持續關注大檔上傳／重切分邊界。
 
 ## 8. 現行版本基準與跨視窗接手速查（v159）
 - **目前版本與基準**：`v159`（前版 `v158`；`v157` 程式為 `973d38d`／文件 `fb4defd`；`schemaVersion: 6`，與 `app.js` 內的 `APP_VERSION = "v6.0"` 為不同用途，勿混淆）。
-- **版本號全同步點**：升版須同時更新 `index.html`（`styles.css?v=159`、`js/prompts.js?v=159`、`js/pdf_split.js?v=159`、`js/post_render.js?v=159`、`js/queue_ui.js?v=159`、`app.js?v=159`）、`app.js`（`var APP_VER = "v159";`、`getSyncAppVerNum()` 回傳 `159`）、`sw.js`（`// sw-v159`、`caches.open("xstudy-v159")`），並將高版本鎖測試（`tests/cloud_sync_stress.js` `S13`、`tests/ui_quirks_stress.js` `Q11`）改測「新版 +1」（現行 `160`）；`tests/cloud_sync_stress.js` 預設假資料與 `tests/regression.js` 刻意維持 `156`，用來驗證舊版相容讀取。全站資源 `?v=` 與 `sw-vXXX` 一致性由 `E31` 永久守門。
-- **v159 已鎖定測試基線（103/103 全綠燈）**：`npm test`（`regression.js`）**60/60**（含 `E31`）、`npm run test:ui`（`ui_stress.js` 手機＋平板雙視窗）**16/16**、`npm run test:sync`（`cloud_sync_stress.js --all`）**15/15**（`S0–S14`）、`npm run test:quirks`（`ui_quirks_stress.js --all`）**12/12**（`Q1–Q12`）。
+- **版本號全同步點**：使用 `node scripts/bump_version.js <新整數版號>`（支援 `--dry-run`），自動同步更新 `index.html`（`styles.css?v=159`、全部 9 支 `js/*.js?v=159`、`app.js?v=159`）、`app.js`（`var APP_VER = "v159";`、`getSyncAppVerNum()` 回傳 `159`）、`sw.js`（`// sw-v159`、`caches.open("xstudy-v159")`），並將高版本鎖測試（`tests/cloud_sync_stress.js` `S13`、`tests/ui_quirks_stress.js` `Q11`）改測「新版 +1」（現行 `160`）；`tests/cloud_sync_stress.js` 預設假資料與 `tests/reg/` 刻意維持 `156`，用來驗證舊版相容讀取。全站資源 `?v=` 與 `sw-vXXX` 一致性由 `E31` 永久守門。
+- **v159 已鎖定測試基線（104/104 全綠燈）**：`npm test`（`regression.js`＋`tests/reg/`）**61/61**（含 `E31`/`E32`）、`npm run test:ui`（`ui_stress.js` 手機＋平板雙視窗）**16/16**、`npm run test:sync`（`cloud_sync_stress.js --all`）**15/15**（`S0–S14`）、`npm run test:quirks`（`ui_quirks_stress.js --all`）**12/12**（`Q1–Q12`）。
 - **`autoSync` 全路徑護欄**：關閉 `autoSync` 時嚴禁任何背景路徑呼叫 `flush()`，且須保留待傳佇列並誠實顯示 `local`（不可亮已同步綠燈）。已收口：`initDriveSyncFromStorage`（還原 `gasAutoSync`／`cfg.autoSync`）、3 處 1500ms debounce timer、`autoCheckRemoteOnBoot`、`DriveSync.flush()` `finally` 續傳、`handleDrivePush()` `finally` 續傳與 `flushOnLeave`（`visibilitychange -> hidden`）。
 - **同步佇列與圖片檔不變量（`S0`/`S9`/`S12`）**：
   - `dirtyBooks`／`deletedBooks` 存布林值 `true`，並搭配平行序號表（`_dirtySeq`／`_delSeq`）；`DriveSync.flush()` 與 `handleDrivePush()` 須快照 `startDirtySeq`／`startDelSeq`，收尾皆只清除序號未變項目，防止上傳／刪除飛出期間新異動被誤清，也防止連續刪書遇 `503` 遺漏續刪。雲端健檢第 6 項與跨資料夾合併安全鎖的 `hasPending` 亦須納入 `deletedBooks`；`autoCheckRemoteOnBoot` 續傳 `flush()` 前改顯示 `"syncing"`。
