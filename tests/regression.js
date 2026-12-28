@@ -199,7 +199,7 @@ function createEnv() {
       deleteBookCompletely, deleteFolderById, confirmResetAll, renderGenQueuePanel, loadReadingState, saveReadingState,
       applyRestoredPayload, detectSyncRegression, saveTimeMachineSnapshot,
       loadTimeMachineSnapshots, restoreTimeMachineSnapshot, renderTimeMachineUI,
-      buildSettingsIndex, getSyncAppVerNum, updateHeader, renderFeed, renderLibraryView, checkForAppUpdate, setGenDensity, normalizeGenDensity, getPostImages, getPostImage, createTweetHTML, sanitizePosts, generateChapterPosts, showAppUpdateBanner, dismissAppUpdateBanner, applyAppUpdate, estimateChapterMs, estimateWaitForTarget, buildDriveReadmeText, syncDriveReadmeFile, runDriveFolderHealthCheck, runDriveQuickCleanup, switchActiveDriveFolder, trashDuplicateDriveFolder, mergeAndTrashDuplicateDriveFolder, pickBestDuplicateFile, get activeGenStartedAt() { return activeGenStartedAt; }, set activeGenStartedAt(v) { activeGenStartedAt = v; }, get activeGenFirstPostEmitted() { return activeGenFirstPostEmitted; }, set activeGenFirstPostEmitted(v) { activeGenFirstPostEmitted = v; },
+      buildSettingsIndex, getSyncAppVerNum, updateHeader, renderFeed, renderLibraryView, checkForAppUpdate, setGenDensity, normalizeGenDensity, getPostImages, getPostImage, createTweetHTML, sanitizePosts, generateChapterPosts, auditChapterCoverage, openCoverageAuditDialog, openRegenDensityDialog, renderChaptersTab, showAppUpdateBanner, dismissAppUpdateBanner, applyAppUpdate, estimateChapterMs, estimateWaitForTarget, buildDriveReadmeText, syncDriveReadmeFile, runDriveFolderHealthCheck, runDriveQuickCleanup, switchActiveDriveFolder, trashDuplicateDriveFolder, mergeAndTrashDuplicateDriveFolder, pickBestDuplicateFile, get activeGenStartedAt() { return activeGenStartedAt; }, set activeGenStartedAt(v) { activeGenStartedAt = v; }, get activeGenFirstPostEmitted() { return activeGenFirstPostEmitted; }, set activeGenFirstPostEmitted(v) { activeGenFirstPostEmitted = v; },
       setGDriveLoggedIn(ok) {
         gdriveAccessToken = ok ? "tok_test" : "";
         gdriveTokenExpiresAt = ok ? Date.now() + 3600000 : 0;
@@ -1264,7 +1264,8 @@ function createEnv() {
       "async function switchActiveDriveFolder",
       "async function trashDuplicateDriveFolder",
       "async function mergeAndTrashDuplicateDriveFolder",
-      "async function commitStagedUploads"
+      "async function commitStagedUploads",
+      "async function auditChapterCoverage"
     ];
     for (const sig of requiredProtected) {
       const start = lines.findIndex((l) => l.includes(sig));
@@ -2684,6 +2685,91 @@ function createEnv() {
       assert.strictEqual(api.state.books[0].chapters[0].genDensity, "D4", "章節 metadata 須更新為 D4");
       assert.strictEqual(api.state.books[0].chapters[0].omittedCount, 1, "章節須記錄主動略過項目數");
       assert.deepStrictEqual(api.chapterCache[bid + "__0"].omittedNotes, ["略過次要例題 3.2 推導"], "chapterCache 須持久化 omittedNotes");
+    } finally {
+      env.cleanupTimers();
+    }
+  });
+
+  await runTest("E28. 批次2：章節頁密度標籤、全5檔附圖覆蓋率體檢與遺漏明細、單章換密度重寫", async () => {
+    const env = createEnv();
+    const { api, getEl } = env;
+    try {
+      const bid = "b_cov";
+      api.state.books = [{
+        id: bid, title: "生化共筆", folderId: "",
+        chapters: [
+          { index: 0, title: "Ch1 酵素動力學", status: "ready", postCount: 1, genDensity: "D3", omittedCount: 0, startPage: 1, endPage: 2 },
+          { index: 1, title: "Ch2 舊版相容章", status: "ready", postCount: 1, startPage: 3, endPage: 3 }
+        ]
+      }];
+      api.state.currentBookId = bid;
+      api.state.activeTab = "chapters";
+      api.state.customApiKey = "test_key_e28";
+      api.chapterCache[bid + "__0"] = {
+        rawText: "=== [PAGE 1] ===\nKm 與 Vmax 定義及競爭型抑制劑斜率變化\n=== [PAGE 2] ===\n非競爭型抑制劑不影響 Km 但降低 Vmax",
+        posts: [{ id: "p1", author: "精析", text: "競爭型抑制提高表觀 Km 不變 Vmax", sourcePage: 1, threads: [{ text: "雙倒數圖交於 Y 軸" }] }],
+        pageImages: { 1: "data:image/jpeg;base64,FAKEIMG1", 2: "data:image/jpeg;base64,FAKEIMG2" },
+        genDensity: "D3",
+        omittedNotes: ["略過雙底物機制細節"]
+      };
+      api.chapterCache[bid + "__1"] = {
+        rawText: "=== [PAGE 3] ===\n舊章節內容",
+        posts: [{ id: "p2", author: "舊推文", text: "舊章節內容測試文字長度達標", sourcePage: 3, threads: [] }],
+        pageImages: {}
+      };
+
+      // 1) 渲染章節頁：顯示 D3 精煉標籤、覆蓋率體檢按鈕，且舊章無 genDensity 不報錯
+      api.renderChaptersTab();
+      const chHtmlBefore = getEl("feed-container").innerHTML;
+      assert(chHtmlBefore.includes("D3 精煉"), "章節卡須顯示當初生成密度標籤 D3 精煉");
+      assert(chHtmlBefore.includes('data-action="audit-ch-coverage"'), "未體檢已生成章節須顯示覆蓋率體檢按鈕");
+      assert(chHtmlBefore.includes("Ch2 舊版相容章"), "無 genDensity 之舊章節須平順相容渲染");
+
+      // 2) 附圖覆蓋率體檢：驗證有送出頁圖、落盤百分比與遺漏明細、不含 (x/y) 分數
+      let capturedImageParts = null;
+      api.setMockCallGemini(async (_prompt, _schema, imgParts) => {
+        capturedImageParts = imgParts;
+        return {
+          coveragePercent: 92,
+          summary: "核心抑制型態皆已涵蓋，僅漏掉一項次要圖表條件。",
+          missingDetails: [{ page: "P.2", topic: "非競爭型抑制圖交點", detail: "未提及 Lineweaver-Burk 雙倒數圖交於 X 軸" }]
+        };
+      });
+      const auditRes = await api.auditChapterCoverage(bid, 0, null);
+      assert(auditRes && auditRes.percent === 92, "體檢須回傳並寫入 92%");
+      assert(Array.isArray(capturedImageParts) && capturedImageParts.length === 2, "體檢須附帶該章 2 張頁圖送審");
+      assert.strictEqual(api.state.books[0].chapters[0].coveragePercent, 92, "章節 metadata 須持久化 coveragePercent");
+
+      const chHtmlAfter = getEl("feed-container").innerHTML;
+      assert(chHtmlAfter.includes("覆蓋 92%"), "體檢後章節卡須顯示 覆蓋 92% 徽章");
+      assert(!chHtmlAfter.includes("(17/18)") && !/覆蓋 92%\s*\(\d+\/\d+\)/.test(chHtmlAfter), "不得顯示 (x/y) 分數");
+
+      const dlgHtml = getEl("custom-dialog-box").innerHTML;
+      assert(dlgHtml.includes("Lineweaver-Burk") && dlgHtml.includes("略過雙底物機制細節"), "體檢明細窗須顯示未提及細節與主動略過項目");
+
+      // 3) 體檢失敗不洗掉既有貼文與舊體檢紀錄
+      api.setMockCallGemini(async () => { throw new Error("HTTP 503"); });
+      const failRes = await api.auditChapterCoverage(bid, 0, null);
+      assert.strictEqual(failRes, null, "體檢失敗須回 null 不崩潰");
+      assert.strictEqual(api.chapterCache[bid + "__0"].posts.length, 1, "體檢失敗不得洗掉既有貼文");
+      assert.strictEqual(api.state.books[0].chapters[0].coveragePercent, 92, "體檢失敗不得洗掉既有覆蓋率結果");
+
+      // 4) 單章換密度重寫：選擇 D1 確認後立即經佇列派發 density=D1 給 generateChapterPosts，不改全域預設
+      const origDensity = api.state.genDensity;
+      let passedChIdx = -1;
+      let passedOpts = null;
+      api.setMockGenerate(async (_b, idx, opts) => {
+        passedChIdx = idx;
+        passedOpts = opts;
+        return true;
+      });
+      api.handleAction("menu-regen-density", { dataset: { bookId: bid, ch: "0" } });
+      api.handleAction("pick-regen-density", { dataset: { density: "D1" } });
+      api.handleAction("confirm-regen-density", { dataset: { bookId: bid, ch: "0" } });
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(api.state.genDensity, origDensity, "單章換密度重寫不得改變全域預設密度");
+      assert.strictEqual(passedChIdx, 0, "佇列須派發正確章節索引 0");
+      assert(passedOpts && passedOpts.density === "D1", "processGenQueue 須將指定密度 D1 傳遞給 generateChapterPosts");
     } finally {
       env.cleanupTimers();
     }

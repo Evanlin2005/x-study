@@ -6084,16 +6084,40 @@
           }
 
           const statsTxt = getChapterStatsText(book, ch, _chMapIdx);
+          const chDensityCode = ch.genDensity || (cache && cache.genDensity) || "";
+          const chDensityCfg = chDensityCode && GEN_DENSITY_PRESETS[chDensityCode] ? GEN_DENSITY_PRESETS[chDensityCode] : null;
+          const chOmittedCount = typeof ch.omittedCount === "number"
+            ? ch.omittedCount
+            : (cache && Array.isArray(cache.omittedNotes) ? cache.omittedNotes.length : 0);
+          const chCovPct = typeof ch.coveragePercent === "number"
+            ? ch.coveragePercent
+            : (cache && cache.coverageAudit && typeof cache.coverageAudit.percent === "number" ? cache.coverageAudit.percent : null);
+          const metaPills = [];
+          if (isReady && chDensityCfg) {
+            metaPills.push('<span class="ch-meta-pill">' + escapeHtml(chDensityCfg.shortLabel) + '</span>');
+          }
+          if (isReady) {
+            if (chCovPct !== null) {
+              metaPills.push('<button type="button" class="ch-meta-pill ch-meta-pill-btn ch-meta-pill-cov" data-action="view-ch-coverage" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + chIdx + '">覆蓋 ' + Math.round(chCovPct) + '%</button>');
+            } else {
+              metaPills.push('<button type="button" class="ch-meta-pill ch-meta-pill-btn" data-action="audit-ch-coverage" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + chIdx + '">覆蓋率體檢</button>');
+            }
+            if (chOmittedCount > 0) {
+              metaPills.push('<button type="button" class="ch-meta-pill ch-meta-pill-btn" data-action="view-ch-omitted" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + chIdx + '">略過 ' + chOmittedCount + ' 項</button>');
+            }
+          }
+          const chMetaPillsHTML = metaPills.length ? ('<div class="ch-meta-pills">' + metaPills.join("") + '</div>') : "";
           const chRowActionsHTML = '<div class="chapter-row-actions">' + chActionBtnHTML + '</div>';
           return (
             '<div class="book-card x-list-row' +
             (isCurrent ? " active-book" : "") +
             '" data-chapter-row="true" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + chIdx + '"' + (isCurrent ? ' data-active-chapter="true"' : '') + '><div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">' +
+            '<div style="flex:1; min-width:0;">' +
             (isReady
               ? '<div data-action="open-ch" data-book-id="' + escapeHtml(book.id) + '" data-ch="' +
                 chIdx +
-                '" style="cursor:pointer; flex:1; min-width:0;">'
-              : '<div style="flex:1; min-width:0;">') +
+                '" style="cursor:pointer;">'
+              : '<div>') +
             '<div style="font-weight:800; font-size:14.5px; display:flex; align-items:center; gap:6px;">' +
             escapeHtml(ch.title) +
             (isCurrent
@@ -6104,6 +6128,8 @@
               ? postCount + " 則推文" + statsTxt
               : "待生成" + statsTxt) +
             "</div></div>" +
+            chMetaPillsHTML +
+            "</div>" +
             chRowActionsHTML +
             "</div></div>"
           );
@@ -7793,7 +7819,7 @@
     if (!btn) return;
     const action = btn.getAttribute("data-action") || (btn.classList.contains("quiz-opt-btn") ? "quiz-answer" : "");
     if (!action) return;
-    if (action === "stop-gen" || action === "gen-ch" || action === "lib-gen" || action === "reels-answer" || action === "quiz-answer" || action === "reset-ch-rounds") {
+    if (action === "stop-gen" || action === "gen-ch" || action === "lib-gen" || action === "reels-answer" || action === "quiz-answer" || action === "reset-ch-rounds" || action === "audit-ch-coverage" || action === "view-ch-coverage" || action === "view-ch-omitted") {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -10133,13 +10159,17 @@
 
       if (hasPosts || isActive) return;
 
+      const taskDensity = opts.density ? normalizeGenDensity(opts.density) : undefined;
       if (existIdx >= 0) {
+        if (taskDensity) genQueue[existIdx].density = taskDensity;
         if (opts.priority) {
           const item = genQueue.splice(existIdx, 1)[0];
           prioritized.push(item);
         }
       } else {
-        toAdd.push({ bookId: b.id, chapterIdx: actualChIdx });
+        const qItem = { bookId: b.id, chapterIdx: actualChIdx };
+        if (taskDensity) qItem.density = taskDensity;
+        toAdd.push(qItem);
       }
     });
 
@@ -10168,6 +10198,250 @@
         showToast("已在排隊生成中或已生成完畢");
       }
     }
+  }
+
+  async function auditChapterCoverage(bookId, chIdx, btn) {
+    const numIdx = Number(chIdx);
+    const book = (state.books || []).find(function (b) { return String(b.id) === String(bookId); });
+    if (!book || isNaN(numIdx)) return null;
+    const ch = findChapterByIdx(book, numIdx);
+    if (!ch) return null;
+    return runWithBusyButton(
+      "audit-cov-" + book.id + "-" + numIdx,
+      {
+        btn: btn,
+        busyLabel: "體檢中...",
+        busyToast: "正在附圖核對本章覆蓋率，請稍候...",
+      },
+      async function () {
+        const apiKey = (state.customApiKey || localStorage.getItem("xstudy_gemini_api_key") || "").trim();
+        if (!apiKey) {
+          showToast("請先至設定填入 Gemini API Key 再進行覆蓋率體檢");
+          return null;
+        }
+        await ensureChapter(book.id, numIdx);
+        const k = chKey(book.id, numIdx);
+        const data = chapterCache[k];
+        if (!data || !Array.isArray(data.posts) || data.posts.length === 0) {
+          showToast("本章尚未生成貼文，無法進行覆蓋率體檢");
+          return null;
+        }
+        const rawText = stripTocLines(
+          String(data.rawText || "").replace(/^=== \[PAGE (\d+)\] ===/gm, "\n[第$1頁]\n")
+        );
+        const postsDigest = data.posts.map(function (p, pi) {
+          const ths = Array.isArray(p.threads) && p.threads.length
+            ? "\n  [延伸留言]: " + p.threads.map(function (t) { return String(t.text || ""); }).join(" / ")
+            : "";
+          return "【貼文 " + (pi + 1) + "（P." + (p.sourcePage || "?") + "）】\n" + String(p.text || "") + ths;
+        }).join("\n\n");
+
+        const imgPick = selectChapterImagePages(ch, data, rawText);
+        const candidatePages = imgPick.selected || [];
+        const scannedSet = new Set(Array.isArray(ch.scannedPages) ? ch.scannedPages.map(Number) : []);
+        const imageParts = [];
+        if (candidatePages.length > 0 && data.pageImages) {
+          const cnt = candidatePages.length;
+          const baseMaxW = cnt <= 8 ? 1600 : (cnt <= 16 ? 1500 : 1440);
+          const compressed = await Promise.all(candidatePages.map(async function (p) {
+            const srcUrl = data.pageImages[p] || data.pageImages[String(p)];
+            if (!srcUrl) return null;
+            const isSc = scannedSet.has(p);
+            let compUrl = srcUrl;
+            try {
+              if (typeof compressImageForAI === "function" && typeof Image !== "undefined") {
+                const c = await compressImageForAI(srcUrl, isSc ? Math.max(baseMaxW, 1600) : baseMaxW, isSc ? 0.88 : 0.85);
+                if (c) compUrl = c;
+              }
+            } catch (e) {}
+            return compUrl ? { label: "【教材原文 P." + p + " 頁面圖片】", dataUrl: compUrl } : null;
+          }));
+          compressed.forEach(function (it) { if (it) imageParts.push(it); });
+        }
+
+        const auditSchema = {
+          type: "OBJECT",
+          properties: {
+            coveragePercent: { type: "INTEGER" },
+            summary: { type: "STRING" },
+            missingDetails: {
+              type: "ARRAY",
+              items: {
+                type: "OBJECT",
+                properties: {
+                  page: { type: "STRING" },
+                  topic: { type: "STRING" },
+                  detail: { type: "STRING" }
+                },
+                required: ["topic", "detail"]
+              }
+            }
+          },
+          required: ["coveragePercent", "summary", "missingDetails"]
+        };
+
+        const title = ch.title || ("第 " + (numIdx + 1) + " 章");
+        const auditPrompt = [
+          "你是一位嚴謹但務實的醫科／理工教材品管審查員。",
+          "請比對下方「教材章節原文（含隨附頁圖）」與「已生成貼文（含延伸留言 threads）」，重點找出有哪些**實質重要細節沒有講到**（例如漏掉的概念、機制步驟、關鍵數值／配比、例外條件、圖表關鍵標註或限定詞）。",
+          "注意：若細節已完整寫在主文或延伸留言 threads 中，皆視為「已涵蓋」，不可誤報為遺漏；單純略過的寒暄與重複故事鋪陳也不算遺漏。",
+          "【章節名稱】：" + title,
+          "【使用密度】：" + (ch.genDensity || data.genDensity || "未記錄"),
+          candidatePages.length ? ("【已隨附頁面圖片】：第 " + candidatePages.join(", ") + " 頁") : "",
+          "【教材章節原文】：\n" + rawText.slice(0, 26000),
+          "",
+          "【已生成貼文與延伸留言】：\n" + postsDigest.slice(0, 26000),
+          "",
+          "請以繁體中文 JSON 回傳：",
+          "1. coveragePercent：0～100 的整數，代表整體實質考點覆蓋率（供讀者安心參考）。",
+          "2. summary：1～2 句白話總評，直講這章涵蓋得如何、主要漏在哪些類型。",
+          "3. missingDetails：條列所有確實未講到的實質細節（每項附 page 頁碼如 \"P.4\"、topic 主題短標題、detail 具體漏掉的內容）；若無明顯遺漏請回傳空陣列 []，嚴禁硬湊。"
+        ].filter(Boolean).join("\n\n");
+
+        try {
+          const res = await callGeminiJSON(auditPrompt, auditSchema, imageParts, { noInternalRetry: false });
+          const pctRaw = parseInt(res && res.coveragePercent, 10);
+          const percent = isNaN(pctRaw) ? 0 : Math.max(0, Math.min(100, pctRaw));
+          const missingDetails = Array.isArray(res && res.missingDetails)
+            ? res.missingDetails.map(function (m) {
+                if (!m) return null;
+                if (typeof m === "string") return { page: "", topic: "未涵蓋細節", detail: m.trim() };
+                const detail = String(m.detail || "").trim();
+                const topic = String(m.topic || "").trim();
+                if (!detail && !topic) return null;
+                return { page: String(m.page || "").trim(), topic: topic || "未涵蓋細節", detail: detail || topic };
+              }).filter(Boolean).slice(0, 40)
+            : [];
+          const auditObj = {
+            percent: percent,
+            summary: String((res && res.summary) || "").trim() || (missingDetails.length ? ("共抓出 " + missingDetails.length + " 項未講到的細節。") : "本章實質內容涵蓋完整，未發現明顯遺漏。"),
+            missingDetails: missingDetails,
+            checkedAt: Date.now(),
+            density: ch.genDensity || data.genDensity || "",
+            imageCount: imageParts.length,
+            skippedImages: (imgPick.skipped || []).length
+          };
+          data.coverageAudit = auditObj;
+          ch.coveragePercent = percent;
+          ch.coverageMissingCount = missingDetails.length;
+          await persistChapterAndBook(book, numIdx);
+          if (state.activeTab === "chapters") renderChaptersTab();
+          openCoverageAuditDialog(book.id, numIdx);
+          showToast("覆蓋率體檢完成：約 " + percent + "%（檢出 " + missingDetails.length + " 項未提及細節）");
+          return auditObj;
+        } catch (err) {
+          const info = classifyGenError(err, err && err.status);
+          showToast("覆蓋率體檢失敗：" + info.label);
+          return null;
+        }
+      }
+    );
+  }
+
+  async function openCoverageAuditDialog(bookId, chIdx) {
+    const numIdx = Number(chIdx);
+    const book = (state.books || []).find(function (b) { return String(b.id) === String(bookId); });
+    if (!book || isNaN(numIdx)) return;
+    const ch = findChapterByIdx(book, numIdx);
+    if (!ch) return;
+    await ensureChapter(book.id, numIdx);
+    const data = chapterCache[chKey(book.id, numIdx)] || {};
+    const audit = data.coverageAudit || null;
+    const omitted = Array.isArray(data.omittedNotes) ? data.omittedNotes : [];
+    const densityCode = ch.genDensity || data.genDensity || "";
+    const densityLabel = (densityCode && GEN_DENSITY_PRESETS[densityCode]) ? GEN_DENSITY_PRESETS[densityCode].label : "未記錄";
+    const title = ch.title || ("第 " + (numIdx + 1) + " 章");
+
+    let bodyHtml = "";
+    if (!audit) {
+      bodyHtml = '<div style="font-size:13px; color:var(--text-muted); padding:10px 0;">本章尚未執行過覆蓋率體檢。點擊下方按鈕將附帶頁圖核對原文與貼文，列出未講到的細節。</div>';
+    } else {
+      const missing = Array.isArray(audit.missingDetails) ? audit.missingDetails : [];
+      const imgNote = audit.imageCount > 0
+        ? ("已核對 " + audit.imageCount + " 張頁圖" + (audit.skippedImages > 0 ? ("；另有 " + audit.skippedImages + " 張超過單次 24 張上限未送圖") : ""))
+        : "純文字核對（本章無頁圖）";
+      bodyHtml = [
+        '<div style="display:flex; align-items:baseline; justify-content:space-between; gap:8px; padding:10px 12px; border-radius:12px; background:var(--xblue-soft); margin-bottom:10px;">',
+        '  <div><div style="font-size:11.5px; color:var(--text-muted); font-weight:700;">內容覆蓋率（安心參考）</div><div style="font-size:24px; font-weight:900; color:var(--xblue);">' + Math.round(audit.percent) + '%</div></div>',
+        '  <div style="text-align:right; font-size:11.5px; color:var(--text-muted);"><div>密度：' + escapeHtml(densityLabel) + '</div><div>' + escapeHtml(imgNote) + '</div></div>',
+        '</div>',
+        '<div style="font-size:13px; line-height:1.55; margin-bottom:12px;">' + escapeHtml(audit.summary || "") + '</div>',
+        '<div style="font-weight:800; font-size:13px; margin-bottom:6px;">未講到的細節明細（' + missing.length + ' 項）</div>',
+        missing.length === 0
+          ? '<div class="cov-detail-item" style="color:var(--text-muted);">未檢出明顯遺漏的實質細節。</div>'
+          : '<div style="display:flex; flex-direction:column; gap:6px; max-height:42vh; overflow-y:auto;">' + missing.map(function (m) {
+              return '<div class="cov-detail-item"><div style="font-weight:800; font-size:12.5px; margin-bottom:2px;">' +
+                (m.page ? '<span class="ch-meta-pill" style="margin-right:6px;">' + escapeHtml(m.page) + '</span>' : '') +
+                escapeHtml(m.topic || "細節") + '</div><div style="color:var(--text-muted);">' + escapeHtml(m.detail || "") + '</div></div>';
+            }).join("") + '</div>'
+      ].join("");
+    }
+    if (omitted.length > 0) {
+      bodyHtml += '<div style="font-weight:800; font-size:12.5px; margin:12px 0 6px; color:var(--text-muted);">生成時主動略過項目（' + omitted.length + ' 項）</div>' +
+        '<div style="display:flex; flex-direction:column; gap:4px; max-height:20vh; overflow-y:auto;">' +
+        omitted.map(function (s) {
+          return '<div style="font-size:12px; padding:6px 9px; border-radius:8px; border:1px dashed var(--border); color:var(--text-muted);">' + escapeHtml(s) + '</div>';
+        }).join("") + '</div>';
+    }
+
+    openCustomDialog([
+      '<div style="font-weight:800; font-size:15px; margin-bottom:4px;">覆蓋率體檢 · ' + escapeHtml(title) + '</div>',
+      bodyHtml,
+      '<div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">',
+      '  <button type="button" class="btn btn-ghost" data-action="close-ch-dialog">關閉</button>',
+      '  <button type="button" class="btn btn-primary" data-action="audit-ch-coverage" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + numIdx + '">' + (audit ? "重新體檢" : "開始體檢") + '</button>',
+      '</div>'
+    ].join(""));
+  }
+
+  async function openChapterOmittedDialog(bookId, chIdx) {
+    const numIdx = Number(chIdx);
+    const book = (state.books || []).find(function (b) { return String(b.id) === String(bookId); });
+    if (!book || isNaN(numIdx)) return;
+    const ch = findChapterByIdx(book, numIdx);
+    if (!ch) return;
+    await ensureChapter(book.id, numIdx);
+    const data = chapterCache[chKey(book.id, numIdx)] || {};
+    const omitted = Array.isArray(data.omittedNotes) ? data.omittedNotes : [];
+    const densityCode = ch.genDensity || data.genDensity || "";
+    const densityLabel = (densityCode && GEN_DENSITY_PRESETS[densityCode]) ? GEN_DENSITY_PRESETS[densityCode].label : "濃縮模式";
+    openCustomDialog([
+      '<div style="font-weight:800; font-size:15px; margin-bottom:4px;">主動略過清單 · ' + escapeHtml(ch.title || ("第 " + (numIdx + 1) + " 章")) + '</div>',
+      '<div style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">本章以「' + escapeHtml(densityLabel) + '」生成，以下為模型主動省略之次要項目：</div>',
+      omitted.length
+        ? '<div style="display:flex; flex-direction:column; gap:6px; max-height:46vh; overflow-y:auto;">' + omitted.map(function (s) {
+            return '<div class="cov-detail-item">' + escapeHtml(s) + '</div>';
+          }).join("") + '</div>'
+        : '<div class="cov-detail-item" style="color:var(--text-muted);">本章無記錄主動略過項目。</div>',
+      '<div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">',
+      '  <button type="button" class="btn btn-ghost" data-action="close-ch-dialog">關閉</button>',
+      '  <button type="button" class="btn btn-primary" data-action="audit-ch-coverage" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + numIdx + '">附圖覆蓋率體檢</button>',
+      '</div>'
+    ].join(""));
+  }
+
+  function openRegenDensityDialog(bookId, chIdx) {
+    const numIdx = Number(chIdx);
+    const book = (state.books || []).find(function (b) { return String(b.id) === String(bookId); });
+    if (!book || isNaN(numIdx)) return;
+    const ch = findChapterByIdx(book, numIdx);
+    if (!ch) return;
+    const initCode = normalizeGenDensity(ch.genDensity || state.genDensity);
+    window._pendingRegenDensity = initCode;
+    const btns = ["D1", "D2", "D3", "D4", "D5"].map(function (code) {
+      const cfg = GEN_DENSITY_PRESETS[code];
+      return '<button type="button" class="density-seg-btn' + (code === initCode ? ' active' : '') + '" data-action="pick-regen-density" data-density="' + code + '">' + escapeHtml(cfg.shortLabel) + '</button>';
+    }).join("");
+    openCustomDialog([
+      '<div style="font-weight:800; font-size:15px; margin-bottom:6px;">選擇密度重寫本章</div>',
+      '<div style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">章節：' + escapeHtml(ch.title || ("第 " + (numIdx + 1) + " 章")) + '（將清除本章舊貼文並以選定密度重新生成，不改變全域預設）</div>',
+      '<div class="density-seg-group" role="radiogroup">' + btns + '</div>',
+      '<div id="regen-density-desc" class="info-callout" style="font-size:12px; line-height:1.5; margin-top:8px;">' + escapeHtml(GEN_DENSITY_PRESETS[initCode].desc) + '</div>',
+      '<div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">',
+      '  <button type="button" class="btn btn-ghost" data-action="close-ch-dialog">取消</button>',
+      '  <button type="button" class="btn btn-primary" data-action="confirm-regen-density" data-book-id="' + escapeHtml(book.id) + '" data-ch="' + numIdx + '">開始重寫</button>',
+      '</div>'
+    ].join(""));
   }
 
   async function processGenQueue() {
@@ -10199,7 +10473,7 @@
           attemptStartMs = Date.now();
           activeGenStartedAt = attemptStartMs;
           try {
-            const ok = book ? await generateChapterPosts(book, task.chapterIdx, { silent: true, signal: activeGenAbortCtrl.signal, noInternalRetry: true, epoch: myEpoch }) : false;
+            const ok = book ? await generateChapterPosts(book, task.chapterIdx, { silent: true, signal: activeGenAbortCtrl.signal, noInternalRetry: true, epoch: myEpoch, density: task.density }) : false;
             if (ok) {
               success = true;
               break;
@@ -12673,10 +12947,16 @@
       const cycleIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>';
       const trashIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
 
+      const _chCache = chapterCache[statKey];
+      const _chReady = (_chCache && Array.isArray(_chCache.posts) && _chCache.posts.length > 0) || (ch.postCount || 0) > 0;
+      const checkIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>';
       let menuHtml = [
         '  <button class="x-menu-item" data-action="menu-rename-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + pencilIcon + ' 重新命名章節（含 AI）</button>',
-        '  <button class="x-menu-item" data-action="menu-gen-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + cycleIcon + ' 重寫本章</button>',
+        '  <button class="x-menu-item" data-action="menu-regen-density" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + cycleIcon + ' 換密度重寫（D1–D5）</button>',
       ];
+      if (_chReady) {
+        menuHtml.push('  <button class="x-menu-item" data-action="menu-audit-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + checkIcon + ' 覆蓋率體檢（含頁圖）</button>');
+      }
       if (hasRecord) {
         menuHtml.push('  <button class="x-menu-item danger" data-action="menu-reset-ch" data-book-id="' + escapeHtml(bookId) + '" data-ch="' + chIdx + '" type="button">' + trashIcon + ' 複習進度歸零</button>');
       }
@@ -12736,6 +13016,46 @@
       closeCustomDialog();
       const btnObj = { dataset: { bookId: ds.bookId, ch: ds.ch } };
       handleAction("gen-ch", btnObj);
+    } else if (action === "menu-regen-density") {
+      closeChPopover();
+      openRegenDensityDialog(ds.bookId, parseInt(ds.ch, 10));
+    } else if (action === "pick-regen-density") {
+      const code = normalizeGenDensity(ds.density);
+      window._pendingRegenDensity = code;
+      document.querySelectorAll('[data-action="pick-regen-density"]').forEach(function (b) {
+        b.classList.toggle("active", b.dataset && b.dataset.density === code);
+      });
+      const descEl = document.getElementById("regen-density-desc");
+      if (descEl) descEl.textContent = GEN_DENSITY_PRESETS[code].desc;
+    } else if (action === "confirm-regen-density") {
+      const bookId = ds.bookId;
+      const chIdx = parseInt(ds.ch, 10);
+      const chosen = normalizeGenDensity(window._pendingRegenDensity || state.genDensity);
+      const book = (state.books || []).find(function (b) { return String(b.id) === String(bookId); });
+      closeCustomDialog();
+      if (book && !isNaN(chIdx)) {
+        const ch = findChapterByIdx(book, chIdx);
+        const cache = chapterCache[chKey(book.id, chIdx)] || null;
+        if (cache) cache.posts = [];
+        if (ch) {
+          ch.postCount = 0;
+          if (ch.status === "ready") ch.status = "pending";
+        }
+        persistIndexOnly();
+        enqueueChapters(book.id, [chIdx], { force: true, priority: true, density: chosen });
+        showToast("已排入以「" + GEN_DENSITY_PRESETS[chosen].label + "」重寫本章");
+      }
+    } else if (action === "menu-audit-ch") {
+      closeChPopover();
+      auditChapterCoverage(ds.bookId, parseInt(ds.ch, 10), null);
+    } else if (action === "audit-ch-coverage") {
+      auditChapterCoverage(ds.bookId, parseInt(ds.ch, 10), btn);
+    } else if (action === "view-ch-coverage") {
+      openCoverageAuditDialog(ds.bookId, parseInt(ds.ch, 10));
+    } else if (action === "view-ch-omitted") {
+      openChapterOmittedDialog(ds.bookId, parseInt(ds.ch, 10));
+    } else if (action === "close-ch-dialog") {
+      closeCustomDialog();
     } else if (action === "menu-reset-ch") {
       closeChPopover();
       closeCustomDialog();
