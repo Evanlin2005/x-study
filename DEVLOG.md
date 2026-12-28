@@ -1,0 +1,41 @@
+# X-Study 開發歷程（DEVLOG）
+
+## 2026-12-28｜生成密度引擎、AI 語意切章與結構清債（批次 1–4 ＋ 階段 1–3）
+
+### 驗證基準
+- **測試全量通過：102/102**（`tests/regression.js` 59/59 含 E27–E30、`tests/ui_stress.js` 16/16、`tests/cloud_sync_stress.js` 15/15、`tests/ui_quirks_stress.js` 12/12）
+- **核心紅線零破壞**：未改動 `DriveSync` 核心同步邏輯，維持 `schemaVersion: 6` 與 1A 視覺規範（`--xblue`＋中性色、無紫色與裝飾性 Emoji）。
+
+### 一、新功能交付（批次 1–4）
+- **批次 1（D1–D5 內容密度引擎＋多圖貼文｜`E27`）**：
+  - 建立 D1–D5 生成密度檔位（預設 D3），Prompt 改為「不可動搖底線區＋依檔位整塊替換插槽」，以結構位（`quote` / `threads` / `omittedNotes`）約束濃縮與略過品質。
+  - 底層單圖 `sourcePage` 擴充支援多圖 `sourcePages`（單則最多 4 張），同步對齊燈箱取圖與 `autoPruneUnusedImages`。
+- **批次 2（章節覆蓋率體檢與單章換密度重寫｜`E28`）**：
+  - 章節頁新增生成密度標籤、附圖覆蓋率體檢（沿用 24 張上限並誠實標示略過張數，回報可核對的 `missingDetails` 與 `omittedNotes`，嚴禁硬湊）與遺漏明細彈窗。
+  - 支援單章換密度重寫（不改變全域預設），並補齊 `saveGenQueueSnapshot` / `resumeSavedGenQueue` 的 `density` 持久化。
+- **批次 3（上傳頁簡化與優先閱讀重排｜`E29` / `U7` / `U8`）**：
+  - 拔除上傳頁 1–5 字數滑桿與舊「設為優先」切換鈕，改為**清單第 1 本自動優先閱讀**，新增拖曳把手與「置頂優先」排序。
+- **批次 4（背景 AI 語意切章與掃描頁章名回寫｜`E30`）**：
+  - 匯入後於背景依序（優先第 1 本）執行 AI 語意切章與 20 字內乾淨命名；導入 `aiSplittingBookIds` 競態鎖、手動指定章數 `exactChapterCount` 保護、無 API Key／純掃描跳過，以及異常／漏頁安全退回本地切章（100% 原文與頁圖零遺漏）。
+  - 掃描頁或通用佔位章名在看圖生文時透過選填 `refinedTitle` 自動回寫 `ch.title`、`data.title` 與 `post.chapter`。
+
+### 二、結構清債與測試重構（階段 1–3）
+- **舊佇列彈窗合流（1A + 2A）**：
+  - 移除 `#gen-error-modal` 並統一導流至 `#settings-modal` 的 `#stab-queue`（補齊中止本章、失敗重試、複製診斷與清除紀錄）。
+  - 導入單一輕量 1 秒原地跳秒器 `syncSettingsQueueTicker()`，僅更新 `data-queue-live-sec` / `data-queue-live-eta` / `data-resplit-live-sec` 文字節點，不重繪容器以防打斷 340ms 長按拖曳；關窗／切分頁／任務結束立即停錶。
+  - 瘦身成效：`app.js` 淨減 266 行、`styles.css` -121 行、`index.html` -40 行；修復 `Q8` 舊選單選擇器（改點擊 `menu-regen-density`）。
+- **Playwright 共用測試工具**：
+  - 抽出 `tests/pw_helpers.js`（177 行），三支 Playwright 測試合計減少 289 行重複碼，維持 `.listen(0, "127.0.0.1")` 隨機空埠三軌平行執行。
+- **`styles.css` 死規則與 `!important` 整併**：
+  - 全倉交叉比對移除 A 類零引用死規則、向上合併 B 類後段重複補丁，刻意保留 50 處 C 類保護（`.hidden`、縮放與安全區定位、分頁亮藍態、KaTeX、書櫃拖曳）。
+  - 量化對比：總行數 `2268 → 2007`（-261 行）、全檔 `!important` `290 → 50`（-240）、`L1501+` `!important` `249 → 29`（-220）。
+
+### 三、已知遺留項目與下一階段路線（階段 4A–4E）
+- **待執行模組拆檔（無打包契約：`globalThis.XStudy`＋傳統 `<script>`，禁用 ESM）**：
+  - `4A`：升級 `scripts/code_index.js` 與 `E17`/`E19` 支援多檔與查表；新增 `E31` 守門確保 `index.html` ↔ `sw.js` ↔ 測試沙盒 100% 同步；抽出 `js/prompts.js`。
+  - `4B`：抽出 PDF 與切章純邏輯至 `js/pdf_split.js`。
+  - `4C`：抽出貼文格式化與渲染純函式至 `js/post_render.js`。
+  - `4D`：將 `app.js` 內千行 `handleAction` 條件鏈重構為分領域查表 `ACTION_HANDLERS`。
+  - `4E`：抽出佇列 ETA 與設定佇列 UI（含原地跳秒器）至 `js/queue_ui.js`，跑全量 `npm run test:all` 封版驗收。
+- **已知相容殘留**：`app.js` 的 `menu-gen-ch` 分支與 `removeSelectedQueueItems`／`queueSelectedKeys` 目前僅供舊測試 `E21` 維持相容，日後重構 `E21` 時可一併收斂。
+- **環境切換備忘**：主力開發環境已轉至 Antigravity，舊 Codespaces 串跑腳本（`scripts/run_tasks.sh` 與 `.task_logs/`）可清理移除。

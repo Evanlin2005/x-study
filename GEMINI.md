@@ -121,3 +121,6 @@
 6. **「1 查 1 改」與夾帶預讀工作流**：定位一律先查 `node scripts/code_index.js <關鍵字>`，禁止憑記憶猜錨點；本批驗證指令通過後，順手用 `&&` 夾帶印出下一批目標錨點，砍半來回輪次。
 7. **分級測試節奏**：單批施工只跑 `node --check app.js && npm test`（約 2 秒）並補該批專屬單測；僅在封版 `git push` 前跑一次 `npm run test:all`（3 套 Playwright 採隨機空埠平行併發）。
 8. **Node 沙盒與瀏覽器 API 邊界規範**：對非核心瀏覽器輔助（如圖片壓縮）保留 `typeof Image !== "undefined"` 安全退路；`tests/regression.js` 驗證 SSE 串流時顯式補掛 `sandbox.TextDecoder = TextDecoder`，驗證佇列立即派發時用 `setMockGenerate` 攔截實傳參數，不依賴排隊瞬間快照。
+9. **高頻狀態更新採「原地節點更新」，禁整塊重繪打斷互動**：如佇列每秒耗時與 ETA 跳秒（`syncSettingsQueueTicker`），僅在視窗與分頁可見且有進行中任務時啟動單一 `setInterval`，每秒只更新專屬 `data-*` 文字節點，嚴禁重繪整個列表 `innerHTML` 打斷長按拖曳或點擊，離開即 `clearInterval` 防洩漏。
+10. **CSS `!important` 整併紅線**：刪死規則前須全倉核對動態組字前綴（如 `media-grid-`、`staged-`）與第三方樣式（如 KaTeX）；凡壓制行內 `style`、`.hidden`、縮放安全區與拖曳狀態者必須保留，重複補丁改以正確層疊順序向上合併取代硬蓋。
+11. **無打包模組拆檔契約（`globalThis.XStudy`）**：靜態 PWA 拆檔一律採傳統 `<script>` 依序載入＋`globalThis.XStudy` 命名空間（禁用 ES Module），保持瀏覽器與 Node `vm` 沙盒零打包一致；所有拆出的 `js/*.js` 必須同步註冊於 `index.html` 與 `sw.js` 並由永久守門測試（`E31`）強制鎖死。
