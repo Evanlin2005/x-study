@@ -1,5 +1,26 @@
 # X-Study 開發歷程（DEVLOG）
 
+## 2026-12-28｜階段 4A–4E 無打包拆檔與 v159 封版基準
+
+### 驗證基準
+- **測試全量通過：103/103**（`tests/regression.js` 60/60 含 `E31`、`tests/ui_stress.js` 16/16、`tests/cloud_sync_stress.js` 15/15、`tests/ui_quirks_stress.js` 12/12）
+- **舊資料／舊教材相容聲明**：維持 `schemaVersion: 6`，既有本機與雲端教材可直接讀取無須重匯；既有已生成章節維持原樣，欲體驗新密度引擎可單章點擊換密度重寫。
+- **核心紅線零破壞**：未改動 `DriveSync` 核心同步邏輯，維持 `APP_VERSION = "v6.0"`、`schemaVersion: 6` 與 1A 視覺規範；`Q5` 併發逾時由 `3000ms` 放寬至 `6000ms`（不弱化任何座標／收起斷言）。
+
+### 模組結構與行數（無打包契約：`globalThis.XStudy`＋傳統 `<script>`）
+- `app.js`：**15,552 行**（`handleAction` 千行條件鏈已重構為分領域查表 `ACTION_HANDLERS`）
+- `js/prompts.js`：**311 行**（D1–D5 密度 Prompt、Schema 與附圖／切章 Prompt）
+- `js/pdf_split.js`：**746 行**（PDF 抽字、目錄過濾與切章純邏輯）
+- `js/post_render.js`：**470 行**（數學公式保護與貼文渲染純函式）
+- `js/queue_ui.js`：**395 行**（佇列 ETA 與設定佇列 UI，含原地跳秒器）
+- **永久守門 `E31`**：強制驗證 `index.html` `<script src="js/...">` 與磁碟檔案、`sw.js` `PRECACHE_ASSETS`、測試沙盒、`ACTION_HANDLERS` 及各資源 `?v=159` 與 `getSyncAppVerNum()`／`sw-v159` 100% 同步。
+
+### v159 版號同步
+- `index.html`：`styles.css?v=159`、`js/prompts.js?v=159`、`js/pdf_split.js?v=159`、`js/post_render.js?v=159`、`js/queue_ui.js?v=159`、`app.js?v=159`
+- `app.js`：`APP_VER = "v159"`、`getSyncAppVerNum()` 回傳 `159`
+- `sw.js`：`// sw-v159`、`caches.open("xstudy-v159")`
+- 高版本鎖測試：`S13` 與 `Q11` 升至 `160`（現行版號 +1）；舊版相容基準 `156` 維持不變。
+
 ## 2026-12-28｜生成密度引擎、AI 語意切章與結構清債（批次 1–4 ＋ 階段 1–3）
 
 ### 驗證基準

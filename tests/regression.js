@@ -3139,6 +3139,17 @@ function createEnv() {
       getModelDefaultStats: () => ({ firstPostMs: 6000, samples: 0 }),
     });
     assert(est4E.isQueuedTarget === true && est4E.aheadCount === 1 && est4E.fullRemainingMs > 0, "estimateWaitForTarget 須依 deps 正確計算排隊剩餘時間");
+
+    const expectedVer = String(env.api.getSyncAppVerNum());
+    const swVerMatch = swSrc.match(/^\/\/\s*sw-v(\d+)/m);
+    assert(swVerMatch && swVerMatch[1] === expectedVer, "sw.js sw-vXXX 版號須與 getSyncAppVerNum() 一致，預期 v" + expectedVer);
+    const verTargets = ["styles.css", "app.js", ...htmlMods];
+    for (const asset of verTargets) {
+      const escaped = asset.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const m = htmlSrc.match(new RegExp('(?:href|src)="' + escaped + '(?:\\?v=(\\d+))?"'));
+      assert(m, "index.html 找不到資源引用: " + asset);
+      assert.strictEqual(m[1], expectedVer, "index.html 資源 " + asset + " 版號須為 ?v=" + expectedVer + "，實際: " + (m[1] ? "?v=" + m[1] : "缺少 ?v="));
+    }
   });
 
   console.log(`\n=== 回歸驗收結果：${passed}/${passed + failed} 通過 ===`);
