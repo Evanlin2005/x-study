@@ -5917,160 +5917,6 @@
     });
   }
 
-  function copySyncPackage() {
-    const url =
-      DriveSync.cfg.url ||
-      (document.getElementById("drive-url-input") &&
-        document.getElementById("drive-url-input").value.trim()) ||
-      "";
-    const secret =
-      DriveSync.cfg.secret ||
-      (document.getElementById("drive-secret-input") &&
-        document.getElementById("drive-secret-input").value.trim()) ||
-      "xstudy-2026-secret";
-    const folder =
-      DriveSync.cfg.folderName ||
-      (document.getElementById("drive-folder-input") &&
-        document.getElementById("drive-folder-input").value.trim()) ||
-      "X-Study_推學教材庫";
-    if (!url) {
-      showToast("請先在下方填入 Web App 網址並連線後再複製連線包");
-      return;
-    }
-    const payload = JSON.stringify({ u: url, s: secret, f: folder });
-    const pkgStr = "XSTUDY_SYNC:" + btoa(unescape(encodeURIComponent(payload)));
-    copyText(pkgStr);
-    showToast("已複製一鍵連線包！換裝置直接貼上即可 3 秒同步");
-  }
-
-  function pasteSyncPackage() {
-    openCustomDialog(
-      [
-        '<div style="font-size:16px; font-weight:800;">貼上連線包快速還原</div>',
-        '<div style="font-size:12.5px; color:var(--text-muted); line-height:1.6;">請貼上從其他裝置複製的連線包（<code>XSTUDY_SYNC:...</code>）或直接貼上 Web App 網址：</div>',
-        '<textarea id="dlg-sync-pkg-input" class="input-box" style="min-height:90px; font-size:12px; font-family:monospace; resize:none;" placeholder="在此貼上 XSTUDY_SYNC:... 或 https://script.google.com/macros/s/.../exec"></textarea>',
-        '<div class="grid-2">',
-        '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
-        '  <button class="btn btn-emerald" data-action="confirm-restore-package" type="button">還原並拉取雲端</button>',
-        "</div>",
-      ].join(""),
-    );
-  }
-
-  async function handleConfirmRestorePackage(btn) {
-    const input = document.getElementById("dlg-sync-pkg-input");
-    const raw = (input && input.value.trim()) || "";
-    if (!raw) {
-      showToast("請輸入連線包字串或 Web App 網址");
-      return;
-    }
-    let u = "",
-      s = "xstudy-2026-secret",
-      f = "X-Study_推學教材庫";
-    if (raw.startsWith("XSTUDY_SYNC:")) {
-      try {
-        const decoded = decodeURIComponent(escape(atob(raw.slice(12))));
-        const obj = JSON.parse(decoded);
-        u = obj.u || "";
-        s = obj.s || s;
-        f = obj.f || f;
-      } catch (e) {
-        showToast("連線包格式錯誤，無法解析");
-        return;
-      }
-    } else if (raw.startsWith("https://script.google.com/")) {
-      u = raw;
-    } else {
-      showToast("未識別的連線包格式");
-      return;
-    }
-
-    const check = validateGasUrl(u);
-    if (!check.ok) {
-      showToast("" + check.reason.replace(/<[^>]+>/g, ""));
-      return;
-    }
-
-    if (!isGDriveLoggedIn()) {
-      showToast("請先登入 Google 帳號，再進行連線還原");
-      return { ok: false, authRequired: true };
-    }
-    if (drivePullInFlight || drivePushInFlight || DriveSync.inFlight) {
-      showToast("雲端同步進行中，請稍候...");
-      return { ok: false, busy: true };
-    }
-    return runWithBusyButton("confirm-restore-package", {
-      btn: btn,
-      selector: '[data-action="confirm-restore-package"]',
-      busyLabel: "還原拉取中...",
-      busyToast: "正在還原連線並拉取雲端，請稍候..."
-    }, async function () {
-      drivePullInFlight = true;
-      const prevCfg = Object.assign({}, DriveSync.cfg);
-      DriveSync.cfg.url = u;
-      DriveSync.cfg.secret = s;
-      DriveSync.cfg.folderName = f;
-      localStorage.setItem("gasUrl", u);
-      localStorage.setItem("gasSecret", s);
-      localStorage.setItem("gasFolder", f);
-      closeCustomDialog();
-      showToast("正在連線並拉取雲端教材庫...");
-      try {
-        const full = await DriveSync.call("load_all", { force: true });
-        const remoteIdx = full && full.index;
-        if (remoteIdx) {
-          const localVerNum = getSyncAppVerNum();
-          const remoteVerNum = Number(remoteIdx.lastWriterAppVerNum || 0);
-          const remoteSchema = Number(remoteIdx.schemaVersion || 0);
-          if ((remoteVerNum && remoteVerNum > localVerNum) || remoteSchema > 6) {
-            DriveSync.cloudVersionBlocked = true;
-            DriveSync.setStatus("local");
-            showToast("雲端資料由較新版本寫入，已鎖定上傳以防覆蓋，請重新整理網頁更新");
-            return { ok: false, versionBlocked: true };
-          }
-        }
-        DriveSync.cfg.connected = true;
-        await PersistentDB.setKV("drive_config", DriveSync.cfg);
-        updateCloudSettingsUI();
-        if (full && (full.index || full.books)) {
-          const applyRes = await applyRestoredPayload(full.index, full.books, full.legacyChapters, {
-            source: "manual-pull",
-            snapshotReason: "還原連線包前自動備份",
-            partialFailure: !!(full && full.partialFailure)
-          });
-          if (applyRes && applyRes.aborted) {
-            DriveSync.hydrated = false;
-            DriveSync.setStatus("local");
-            return { ok: false, aborted: true };
-          }
-          if (full && full.partialFailure) {
-            DriveSync.hydrated = false;
-            DriveSync.setStatus("local");
-            showToast("部分教材下載未完成，已保留待重試狀態");
-            return { ok: false, partialFailure: true };
-          }
-          const remoteRev = Number((full.index && full.index.syncRev) || 0);
-          if (remoteRev > 0) DriveSync.setLocalBaseRev(remoteRev);
-          DriveSync.hydrated = true;
-          DriveSync.setStatus("synced");
-          showToast("雲端連線與資料還原成功！已同步所有教材與進度");
-        } else {
-          DriveSync.hydrated = true;
-          DriveSync.setStatus("synced");
-          showToast("已成功連線至雲端硬碟！");
-        }
-        return { ok: true };
-      } catch (err) {
-        DriveSync.cfg = prevCfg;
-        DriveSync.setStatus("local");
-        showToast("連線或拉取失敗：" + err.message);
-        return { ok: false, error: err && err.message };
-      } finally {
-        drivePullInFlight = false;
-      }
-    });
-  }
-
   let drivePushInFlight = false;
   let drivePullInFlight = false;
 
@@ -9472,19 +9318,6 @@
       }
     
     },
-    "select-ch": function (btn, ds) {
-      state.selectedChapterIdx = parseInt(ds.ch, 10);
-      renderChapterBar();
-      renderFeed(true);
-      const curBook = getCurrentBook();
-      if (curBook && state.selectedChapterIdx >= 0) {
-        syncActiveChapterReadingState(curBook.id, state.selectedChapterIdx);
-        setTimeout(function () {
-          pregenNextChapterDeep(curBook.id, state.selectedChapterIdx);
-        }, 1500);
-      }
-    
-    },
     "slot-refresh": function (btn, ds) {
       const reel1 = document.getElementById("reel-1");
       const reel2 = document.getElementById("reel-2");
@@ -9614,12 +9447,6 @@
       openLightbox(ds.id, ds.imgGuide, fallbackSrc, btn, ds.page ? parseInt(ds.page, 10) : null);
     
     },
-    "toggle-lightbox-guide": function (btn, ds) { toggleLightboxGuide(); },
-    "lb-go-quiz": function (btn, ds) {
-      closeModal("lightbox-modal");
-      if (currentLightboxPostId) openQuizModal(currentLightboxPostId);
-    
-    },
     "toggle-fb": function (btn, ds) {
       const pid = ds && ds.id;
       if (!pid) return;
@@ -9694,16 +9521,6 @@
           }, 1500);
         } else showToast("已是本書最後一章");
       }
-    
-    },
-    "replay-chapter": function (btn, ds) {
-      const _b = getCurrentBook();
-      if (_b && state.selectedChapterIdx >= 0)
-        bumpChapterRound(_b.id, state.selectedChapterIdx);
-      renderedRounds++;
-      window._userClickedGoToTop = true;
-      renderFeed(true);
-      window.scrollTo({ top: 0, behavior: "smooth" });
     
     },
     "toggle-auto-next-ch": function (btn, ds) {
@@ -10263,52 +10080,6 @@
       renderLibraryView();
     
     },
-    "lib-status-filter": function (btn, ds) {
-      state.libStatusFilter = ds.status;
-      renderLibraryView();
-    
-    },
-    "lib-open": async function (btn, ds) {
-      await openBookById(ds.bookId);
-    },
-    "gen-first-and-swipe": async function (btn, ds) {
-      if (window._genRunning) {
-        showToast("正在生成中，請稍候...");
-        return;
-      }
-      const b = (state.books || []).find(function (x) {
-        return x.id === ds.bookId;
-      });
-      if (!b || !Array.isArray(b.chapters) || !b.chapters.length) {
-        showToast("此教材尚無章節資料");
-        return;
-      }
-      state.currentBookId = b.id;
-      selectDefaultChapterForCurrentBook();
-      state.view = "home";
-      state.activeTab = "recommend";
-      syncTabActiveUI();
-      closeModal("library-modal");
-      updateHeader();
-      renderChapterBar();
-      renderFeed(true);
-
-      const firstCh = b.chapters[0];
-      const chIdx =
-        firstCh.index !== undefined && firstCh.index !== null
-          ? firstCh.index
-          : firstCh.idx !== undefined && firstCh.idx !== null
-            ? firstCh.idx
-            : 0;
-
-      window._genRunning = true;
-      try {
-        await generateChapterPosts(b, chIdx, { btn: btn });
-      } finally {
-        window._genRunning = false;
-      }
-    
-    },
     "lib-gen": function (btn, ds) {
       const bookId = ds.bookId || (getCurrentBook() ? getCurrentBook().id : state.currentBookId);
       const b = state.books.find(function (x) {
@@ -10626,13 +10397,11 @@
       openDeleteBookDialog(ds.bookId);
     
     },
-    "open-move-book": function (btn, ds) { openMoveBookDialog(ds.bookId); },
     "confirm-move-book": function (btn, ds) {
       moveBookToFolder(ds.bookId, ds.fid);
       closeCustomDialog();
     
     },
-    "open-delete-book": function (btn, ds) { openDeleteBookDialog(ds.bookId); },
     "confirm-delete-book": async function (btn, ds) {
       await deleteBookCompletely(ds.bookId);
       renderLibraryView();
@@ -10775,9 +10544,7 @@
       }
     
     },
-    // shared: upload-commit-save, upload-commit-gen
     "upload-commit-save": function (btn, ds) { commitStagedUploads(btn); },
-    "upload-commit-gen": function (btn, ds) { return ACTION_HANDLERS["upload-commit-save"](btn, ds); },
     "pick-upload-files": function (btn, ds) {
       const input = document.createElement("input");
       input.type = "file";
@@ -10848,7 +10615,6 @@
       if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
     
     },
-    "open-settings-queue": function (btn, ds) { openModal("settings-modal"); switchStab("queue"); },
     "queue-move-top": function (btn, ds) {
       const qIdx = parseInt(ds.qidx, 10);
       if (!isNaN(qIdx) && qIdx > 0 && qIdx < genQueue.length) {
@@ -10950,7 +10716,6 @@
     "drive-folder-trash": function (btn, ds) { trashDuplicateDriveFolder(ds.folderId); },
     "drive-folder-merge-trash": function (btn, ds) { mergeAndTrashDuplicateDriveFolder(ds.folderId); },
     "close-drawer": function (btn, ds) { closeDrawer(); },
-    "open-modal": function (btn, ds) { openModal(ds.target); },
     "close-modal": function (btn, ds) { closeModal(ds.target); },
     "close-dialog": function (btn, ds) { closeCustomDialog(); },
     "open-settings": function (btn, ds) {
@@ -10960,12 +10725,6 @@
     
     },
     "open-faq": function (btn, ds) {
-      openModal("settings-modal");
-      switchStab("faq");
-      closeDrawer();
-    
-    },
-    "open-guide": function (btn, ds) {
       openModal("settings-modal");
       switchStab("faq");
       closeDrawer();
@@ -10991,9 +10750,6 @@
     "copy-gas": function (btn, ds) { copyGasCode(); },
     "toggle-gas": function (btn, ds) { toggleGasPreview(); },
     "drive-connect": function (btn, ds) { handleDriveConnect(btn); },
-    "copy-sync-package": function (btn, ds) { copySyncPackage(); },
-    "paste-sync-package": function (btn, ds) { pasteSyncPackage(); },
-    "confirm-restore-package": function (btn, ds) { handleConfirmRestorePackage(btn); },
     "drive-push": function (btn, ds) { handleDrivePush(btn); },
     "drive-pull": function (btn, ds) { handleDrivePull({ btn: btn }); },
     "create-tm-snapshot": async function (btn, ds) {

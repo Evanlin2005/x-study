@@ -1184,7 +1184,7 @@ module.exports = async function run_sync_storage(h) {
       }
     }
 
-    // 4) 單引號跳脫 & deleteGDriveFile 改移垃圾桶 & handleConfirmRestorePackage 守門
+    // 4) 單引號跳脫 & deleteGDriveFile 改移垃圾桶守門
     {
       const drive = createFakeGoogleDrive();
       const env = createEnv();
@@ -1200,13 +1200,6 @@ module.exports = async function run_sync_storage(h) {
         await env.api.deleteGDriveFile(fid, "book_a'b.json");
         assert.strictEqual(drive.listFiles(false).some((f) => f.name === "book_a'b.json"), false, "刪檔後不得留在非垃圾桶清單");
         assert.strictEqual(drive.listFiles(true).some((f) => f.name === "book_a'b.json" && f.trashed === true), true, "刪檔必須移至垃圾桶而非永久 DELETE");
-
-        env.api.setGDriveLoggedIn(false);
-        env.api.DriveSync.cfg.connected = false;
-        env.getEl("dlg-sync-pkg-input").value = "https://script.google.com/macros/s/test/exec";
-        const authRes = await env.api.handleConfirmRestorePackage();
-        assert.strictEqual(authRes && authRes.authRequired, true, "未登入還原連線包須提示登入並中止");
-        assert.strictEqual(env.api.DriveSync.cfg.connected, false, "未登入不得先寫死 connected=true");
       } finally {
         env.cleanupTimers();
       }

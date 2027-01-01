@@ -97,7 +97,6 @@ module.exports = async function run_arch_guards(h) {
       "async function exportJsonFull",
       "async function exportJsonLite",
       "function handleImportJsonFile",
-      "async function handleConfirmRestorePackage",
       "async function restoreTimeMachineSnapshot",
       "async function syncDriveReadmeFile",
       "async function runDriveFolderHealthCheck",
@@ -582,6 +581,93 @@ module.exports = async function run_arch_guards(h) {
       }
     }
     assert.deepStrictEqual(bareKeyChecks, [], "發現未統一改走 getEffectiveApiKey() 的裸 state.customApiKey 判空: " + bareKeyChecks.join(" | "));
+  });
+
+  await runTest("E45. 禁止 Playwright 測試在 page.evaluate 內偷點隱藏／未授權元素守門", async () => {
+    const targetFiles = [
+      "tests/ui_stress.js",
+      "tests/cloud_sync_stress.js",
+      "tests/ui_quirks_stress.js"
+    ];
+    const bannedActions = [
+      "copy-sync-package",
+      "paste-sync-package",
+      "confirm-restore-package"
+    ];
+    const MAX_ALLOW_DOM_CLICK = 9;
+    const ruleAHits = [];
+    const ruleBHits = [];
+    let allowCount = 0;
+
+    for (const rel of targetFiles) {
+      const fullPath = path.join(process.cwd(), rel);
+      const lines = fs.readFileSync(fullPath, "utf8").split(/\r?\n/);
+      let inEval = false;
+      let parenDepth = 0;
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const ln = i + 1;
+
+        for (const banned of bannedActions) {
+          if (line.includes(banned)) {
+            ruleAHits.push(rel + ":" + ln + " (" + banned + ") -> " + line.trim());
+          }
+        }
+
+        const hasAllow = /\/\/\s*allow-dom-click:\s*\S+/.test(line);
+        if (hasAllow) allowCount++;
+
+        const checkLineForClick = () => {
+          if (/\.click\s*\(/.test(line) && !hasAllow) {
+            ruleBHits.push(rel + ":" + ln + " -> " + line.trim());
+          }
+        };
+
+        const updateDepth = (text, startIdx) => {
+          let inStr = null;
+          for (let j = startIdx; j < text.length; j++) {
+            const ch = text[j];
+            if (inStr) {
+              if (ch === "\\") { j++; continue; }
+              if (ch === inStr) inStr = null;
+              continue;
+            }
+            if (ch === "/" && text[j + 1] === "/") break;
+            if (ch === "'" || ch === '"' || ch === "`") { inStr = ch; continue; }
+            if (ch === "(") parenDepth++;
+            else if (ch === ")") {
+              parenDepth--;
+              if (parenDepth <= 0) {
+                inEval = false;
+                parenDepth = 0;
+                break;
+              }
+            }
+          }
+        };
+
+        if (!inEval) {
+          const m = line.match(/\.evaluate\s*\(/);
+          if (m) {
+            inEval = true;
+            parenDepth = 0;
+            checkLineForClick();
+            updateDepth(line, m.index + m[0].length - 1);
+          }
+        } else {
+          checkLineForClick();
+          updateDepth(line, 0);
+        }
+      }
+    }
+
+    assert.deepStrictEqual(ruleAHits, [], "規則 A 違反（殘留舊連線包 action）: " + ruleAHits.join(" | "));
+    assert.deepStrictEqual(ruleBHits, [], "規則 B 違反（page.evaluate 內未標註 allow-dom-click 的 .click()）: " + ruleBHits.join(" | "));
+    assert(
+      allowCount <= MAX_ALLOW_DOM_CLICK,
+      "規則 C 違反（allow-dom-click 棘輪上限鎖超標）：實際=" + allowCount + "，上限=" + MAX_ALLOW_DOM_CLICK
+    );
   });
 
 };

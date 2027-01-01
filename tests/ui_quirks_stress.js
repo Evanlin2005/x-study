@@ -185,7 +185,7 @@ const CASES = [
           for (const id of list) {
             const el = document.getElementById(id);
             if (!el) throw new Error("找不到設定開關: " + id);
-            if (!el.checked) el.click();
+            if (!el.checked) el.click(); // allow-dom-click: Q1 批次切換三顆隱藏樣式 checkbox 設定開關
             r[id] = el.checked;
           }
           return r;
@@ -372,8 +372,8 @@ const CASES = [
           const lk = document.querySelector('button[data-action="like"][data-id="p_q4_a_0_0"]');
           const bm = document.querySelector('button[data-action="bookmark"][data-id="p_q4_a_0_0"]');
           if (!bm) throw new Error("找不到書籤按鈕");
-          if (lk) { lk.click(); lk.click(); lk.click(); }
-          bm.click(); bm.click(); bm.click();
+          if (lk) { lk.click(); lk.click(); lk.click(); } // allow-dom-click: Q4 模擬同一 tick 同步 3 連點愛心競態
+          bm.click(); bm.click(); bm.click(); // allow-dom-click: Q4 模擬同一 tick 同步 3 連點書籤競態
           return !!lk;
         });
         await page.waitForTimeout(500);
@@ -388,7 +388,7 @@ const CASES = [
         await page.waitForSelector('button[data-action="confirm-delete-book"][data-book-id="q4_b"]');
         await page.evaluate(() => {
           const b = document.querySelector('button[data-action="confirm-delete-book"][data-book-id="q4_b"]');
-          b.click(); b.click(); b.click();
+          b.click(); b.click(); b.click(); // allow-dom-click: Q4 模擬同一 tick 同步 3 連點確認刪書競態
         });
         await page.waitForTimeout(500);
         const snap2 = await readIdb(page);
@@ -399,7 +399,7 @@ const CASES = [
         await page.waitForSelector('#stab-cloud button[data-action="drive-push"]');
         await page.evaluate(() => {
           const b = document.querySelector('#stab-cloud button[data-action="drive-push"]');
-          b.click(); b.click(); b.click();
+          b.click(); b.click(); b.click(); // allow-dom-click: Q4 模擬同一 tick 同步 3 連點雲端上載防重入競態
         });
         await pollUntil(() => indexWrites >= 1, 8000, "首次上載寫入");
         await page.waitForTimeout(1500);
@@ -711,7 +711,7 @@ const CASES = [
           await page.evaluate(() => {
             const menuBtn = document.querySelector('#library-list [data-action="open-book-menu"][data-book-id="q9_b"]');
             const row = menuBtn && menuBtn.closest("[data-action], .lib-item, .book-card");
-            if (row && row !== menuBtn) row.click();
+            if (row && row !== menuBtn) row.click(); // allow-dom-click: Q9 書卡備援點擊退路（避開 open-book-menu）
           });
         }
         await page.waitForTimeout(300);
@@ -735,7 +735,7 @@ const CASES = [
           const clickBook = (id) => {
             const mb = document.querySelector(`#library-list [data-action="open-book-menu"][data-book-id="${id}"]`);
             const card = mb && (mb.closest('[data-action="select-book"]') || mb.closest(".lib-card, .book-card, .lib-item") || mb.parentElement.parentElement);
-            if (card) card.click();
+            if (card) card.click(); // allow-dom-click: Q9 60ms 極短間隔連切 B->A 書本競態測試
           };
           clickBook("q9_b");
           setTimeout(() => clickBook("q9_a"), 60);
@@ -1467,7 +1467,7 @@ const CASES = [
         // 驗證 JSON 輕量匯出結構包含 schemaVersion: 6、books 與 splitHabits
         await page.evaluate(() => {
           const btn = document.querySelector('[data-action="export-json-lite"]');
-          if (btn) btn.click();
+          if (btn) btn.click(); // allow-dom-click: Q18 觸發輕量 JSON 匯出以攔截 Blob 結構
         });
         await page.waitForFunction(() => window.__q18Blobs && window.__q18Blobs.length > 0, null, { timeout: 5000 });
         const blobJson = JSON.parse(await page.evaluate(() => window.__q18Blobs[window.__q18Blobs.length - 1]));
@@ -1697,7 +1697,7 @@ const CASES = [
         // (b) 開啟 Reels 推題設定彈窗驗證正常，並回資訊流對內嵌 Reels 測驗卡真實作答 1 題
         await page.evaluate(() => {
           const btn = document.querySelector('[data-action="open-reels"]');
-          if (btn) btn.click();
+          if (btn) btn.click(); // allow-dom-click: Q20 歷史開啟 Reels 彈窗入口測試
         });
         await page.waitForSelector("#reels-modal:not(.hidden)", { state: "visible", timeout: 4000 });
         await closeModalIfOpen(page, "reels-modal");
@@ -2180,7 +2180,20 @@ const CASES = [
         await page.waitForSelector('[data-action="open-settings"]', { timeout: 5000 });
         await page.locator('[data-action="open-settings"]').first().click();
 
-        // (a) 匯入合法 schemaVersion: 6 JSON 備份檔（含新教材與 splitHabits）
+        // (a) 先透過 #lib-import-input 匯入損毀／無效 JSON 備份檔：預設靜音下仍跳出明確錯誤 Toast 且既有書 q28_init 未被破壞
+        await page.setInputFiles("#lib-import-input", {
+          name: "q28_corrupt.json",
+          mimeType: "application/json",
+          buffer: Buffer.from("{not-valid-json", "utf8"),
+        });
+        await page.waitForFunction(() => {
+          const w = document.getElementById("toast-wrap");
+          return !!(w && w.textContent && /格式|錯誤|失敗|無效|損毀/.test(w.textContent));
+        }, null, { timeout: 5000 });
+        const afterCorrupt = await readIdb(page);
+        assert(afterCorrupt.books.some((b) => b.id === "q28_init"), "匯入損毀 JSON 後既有書 q28_init 不得被破壞");
+
+        // (b) 再匯入合法 schemaVersion: 6 JSON 備份檔（含新教材與 splitHabits），驗證成功 Toast、書櫃可見 q28_imp 並真實點擊開啟
         const backupObj = {
           schemaVersion: 6,
           exportedAt: Date.now(),
@@ -2210,28 +2223,9 @@ const CASES = [
           const w = document.getElementById("toast-wrap");
           return !!(w && w.textContent && (w.textContent.includes("還原") || w.textContent.includes("匯入")));
         }, null, { timeout: 5000 });
-
-        // (b) 連線包（按鈕位於歷史 display:none 區塊，透過 DOM click 驗證真實 handler）：未連線點複製給明確提示；貼上無效字串給清楚錯誤提示且不破壞資料
-        await page.locator('[data-action="switch-stab"][data-stab="cloud"]').click();
-        await page.evaluate(() => document.querySelector('[data-action="copy-sync-package"]')?.click());
-        await page.waitForFunction(() => {
-          const w = document.getElementById("toast-wrap");
-          return !!(w && w.textContent && w.textContent.includes("網址"));
-        }, null, { timeout: 3000 });
-
-        await page.evaluate(() => document.querySelector('[data-action="paste-sync-package"]')?.click());
-        await page.waitForSelector("#dlg-sync-pkg-input", { state: "visible", timeout: 4000 });
-        await page.locator("#dlg-sync-pkg-input").fill("INVALID_SYNC_STRING_123");
-        await page.locator('[data-action="confirm-restore-package"]').click();
-        await page.waitForFunction(() => {
-          const w = document.getElementById("toast-wrap");
-          return !!(w && w.textContent && /未識別|格式|無效|失敗|錯誤|網址/.test(w.textContent));
-        }, null, { timeout: 3000 });
-        await page.keyboard.press("Escape");
-        await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 3000 });
         await closeModalIfOpen(page, "settings-modal");
 
-        // 確認匯入的新教材出現在書櫃且可點開閱讀
+        // 確認匯入的新教材出現在書櫃且可真實點擊開啟閱讀
         await openLibrary(page);
         await page.waitForSelector('.book-card[data-book-id="q28_imp"]', { state: "visible", timeout: 5000 });
         await page.locator('#library-list .book-card[data-book-id="q28_imp"] > div').first().click();
