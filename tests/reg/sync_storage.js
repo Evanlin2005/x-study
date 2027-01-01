@@ -3,7 +3,7 @@
 module.exports = async function run_sync_storage(h) {
   const {
     fs, path, vm, assert, ROOT,
-    htmlSrc, appSrc, swSrc, cssSrc, geminiMdSrc,
+    htmlSrc, appSrc, swSrc, cssSrc, geminiMdSrc, refArchMdSrc,
     getOrderedModuleScriptsFromHtml, getAllFrontendSource,
     createEnv, runTest,
   } = h;
@@ -429,7 +429,8 @@ module.exports = async function run_sync_storage(h) {
     const swRes = await api.switchActiveDriveFolder("fld_2", { silent: true });
     assert(swRes.ok && swRes.activeFolderId === "fld_2", "應可安全改連至目標資料夾");
     assert(String(lsMap.get("xstudy_drive_preferred_folder_id") || "").includes("fld_2"), "偏好資料夾 ID 須持久化防重整跳回");
-    assert(geminiMdSrc.includes("每批全綠燈本機小 commit 紀律") && geminiMdSrc.includes("悲觀 ETA 1.35x 體驗原則") && geminiMdSrc.includes("大檔容量防呆規範"), "GEMINI.md 須收錄新補寫 3 條規則");
+    const docSrc = geminiMdSrc + "\n" + refArchMdSrc;
+    assert(docSrc.includes("每批全綠燈本機小 commit 紀律") && docSrc.includes("悲觀 ETA 1.35x 體驗原則") && docSrc.includes("大檔容量防呆規範"), "規則檔須收錄新補寫 3 條規則");
   });
 
   await runTest("E5. 健檢優先辨識真實總目錄 index.json，並正確讀出書單與 rev", async () => {
@@ -500,7 +501,8 @@ module.exports = async function run_sync_storage(h) {
     const [r1, r2] = await Promise.all([p1, p2]);
     assert(scanCalls === 1 && r1 === r2, "連按兩次只可執行一次掃描");
     assert(btn.disabled === false && btn.textContent === "開始健檢", "掃描結束按鈕須自動還原");
-    assert(geminiMdSrc.includes("網頁單輪改碼 150 行上限") && geminiMdSrc.includes("分檔架構時間戳盲點"), "GEMINI.md 須補齊 2 條新規則");
+    const docSrc = geminiMdSrc + "\n" + refArchMdSrc;
+    assert(docSrc.includes("網頁單輪改碼 150 行上限") && docSrc.includes("分檔架構時間戳盲點"), "規則檔須補齊 2 條新規則");
   });
 
   await runTest("E9. 一鍵清理執行中鎖定按鈕改字、顯示逐筆進度與防重入，結束自動還原", async () => {

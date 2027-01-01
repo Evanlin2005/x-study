@@ -3,7 +3,7 @@
 module.exports = async function run_arch_guards(h) {
   const {
     fs, path, vm, assert, ROOT,
-    htmlSrc, appSrc, swSrc, cssSrc, geminiMdSrc,
+    htmlSrc, appSrc, swSrc, cssSrc, geminiMdSrc, refArchMdSrc,
     getOrderedModuleScriptsFromHtml, getAllFrontendSource,
     createEnv, runTest,
   } = h;
@@ -18,27 +18,31 @@ module.exports = async function run_arch_guards(h) {
     assert(swSrc.includes("// sw-v" + verNum), "sw.js 版號須同步");
   });
 
-  await runTest("C4. GEMINI.md 已收錄第 6 節同步防呆與封版前雙問體檢護欄", async () => {
-    assert(geminiMdSrc.includes("## 6. 雙機同步防呆、永久回歸測試與協作護欄"));
-    assert(geminiMdSrc.includes("封版前雙問體檢"));
-    assert(geminiMdSrc.includes("tests/regression.js"));
+  await runTest("C4. GEMINI.md/REF_ARCH.md 已收錄同步防呆與封版前雙問體檢護欄", async () => {
+    const docSrc = geminiMdSrc + "\n" + refArchMdSrc;
+    assert(docSrc.includes("雙機同步防呆"));
+    assert(docSrc.includes("封版前雙問體檢"));
+    assert(docSrc.includes("tests/regression.js"));
     assert(geminiMdSrc.includes("CONCEPTS.md"));
     assert(fs.existsSync(path.join(ROOT, "CONCEPTS.md")), "須存在 CONCEPTS.md");
   });
 
-  await runTest("D4. GEMINI.md 已收錄全面 Pre-Mortem 與複雜任務強制拆單護欄", async () => {
-    assert(geminiMdSrc.includes("全面事前壓力測試（Pre-Mortem）"));
-    assert(geminiMdSrc.includes("跨超過 2 個模組"));
+  await runTest("D4. GEMINI.md/REF_ARCH.md 已收錄全面 Pre-Mortem 與複雜任務強制拆單護欄", async () => {
+    const docSrc = geminiMdSrc + "\n" + refArchMdSrc;
+    assert(docSrc.includes("全面事前壓力測試（Pre-Mortem）"));
+    assert(docSrc.includes("跨超過 2 個模組"));
   });
 
-  await runTest("D8. GEMINI.md 含誠實與透明溝通底線 & CONCEPTS.md 達 14 條心法", async () => {
-    assert(geminiMdSrc.includes("誠實與透明溝通底線"), "GEMINI.md 須含誠實底線");
+  await runTest("D8. GEMINI.md/REF_ARCH.md 含誠實與透明溝通底線 & CONCEPTS.md 達 14 條心法", async () => {
+    const docSrc = geminiMdSrc + "\n" + refArchMdSrc;
+    assert(docSrc.includes("誠實與透明溝通底線"), "文件須含誠實底線");
     const conceptsSrc = fs.readFileSync(path.join(ROOT, "CONCEPTS.md"), "utf8");
     assert(conceptsSrc.includes("13. **") && conceptsSrc.includes("14. **"), "CONCEPTS.md 須已收錄第 13、14 條心法");
   });
 
-  await runTest("D12. GEMINI.md 已收錄封版後主動詢問補寫 .md 護欄 & CONCEPTS.md 達 16 條心法", async () => {
-    assert(geminiMdSrc.includes("封版後主動詢問補寫"), "GEMINI.md 須含封版後補寫 .md 護欄");
+  await runTest("D12. GEMINI.md/REF_ARCH.md 已收錄封版後主動詢問補寫 .md 護欄 & CONCEPTS.md 達 16 條心法", async () => {
+    const docSrc = geminiMdSrc + "\n" + refArchMdSrc;
+    assert(docSrc.includes("封版後主動詢問補寫"), "文件須含封版後補寫 .md 護欄");
     const conceptsSrc = fs.readFileSync(path.join(ROOT, "CONCEPTS.md"), "utf8");
     assert(conceptsSrc.includes("15. **") && conceptsSrc.includes("16. **"));
     assert(htmlSrc.includes('id="drive-health-box"'));
@@ -668,6 +672,55 @@ module.exports = async function run_arch_guards(h) {
       allowCount <= MAX_ALLOW_DOM_CLICK,
       "規則 C 違反（allow-dom-click 棘輪上限鎖超標）：實際=" + allowCount + "，上限=" + MAX_ALLOW_DOM_CLICK
     );
+  });
+
+  await runTest("E46. 文件瘦身與行數防膨脹守門", async () => {
+    const geminiPath = path.join(ROOT, "GEMINI.md");
+    const refArchPath = path.join(ROOT, "REF_ARCH.md");
+    const conceptsPath = path.join(ROOT, "CONCEPTS.md");
+    const failures = [];
+
+    if (!fs.existsSync(geminiPath)) {
+      failures.push("缺少 GEMINI.md");
+    } else {
+      const gSrc = fs.readFileSync(geminiPath, "utf8");
+      const gLines = gSrc.split(/\r?\n/).length;
+      if (gLines > 80) {
+        failures.push("GEMINI.md 行數超標：" + gLines + " 行（上限 80）");
+      }
+      for (const anchor of ["Red-First", "REF_ARCH.md", "CONCEPTS.md", "v161", "npm run verify"]) {
+        if (!gSrc.includes(anchor)) {
+          failures.push("GEMINI.md 缺少關鍵錨點: " + anchor);
+        }
+      }
+    }
+
+    if (!fs.existsSync(refArchPath)) {
+      failures.push("缺少 REF_ARCH.md");
+    } else {
+      const rSrc = fs.readFileSync(refArchPath, "utf8");
+      const rLines = rSrc.split(/\r?\n/).length;
+      if (rLines < 40) {
+        failures.push("REF_ARCH.md 行數過短：" + rLines + " 行（下限 40）");
+      }
+      for (const anchor of ["renderHighlightText", "autoSync", "baselineY = 80", "120000ms", "10,000,000", "Top 5"]) {
+        if (!rSrc.includes(anchor)) {
+          failures.push("REF_ARCH.md 缺少關鍵紅線錨點: " + anchor);
+        }
+      }
+    }
+
+    if (!fs.existsSync(conceptsPath)) {
+      failures.push("缺少 CONCEPTS.md");
+    } else {
+      const cSrc = fs.readFileSync(conceptsPath, "utf8");
+      const itemCount = cSrc.split(/\r?\n/).filter((l) => /^\d+\.\s+\*\*/.test(l)).length;
+      if (itemCount > 18) {
+        failures.push("CONCEPTS.md 條目數超標：" + itemCount + " 條（上限 18）");
+      }
+    }
+
+    assert.deepStrictEqual(failures, [], "E46 文件守門失敗: " + failures.join(" | "));
   });
 
 };

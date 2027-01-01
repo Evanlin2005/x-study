@@ -24,6 +24,8 @@ function getAllFrontendSource() {
 }
 const cssSrc = fs.readFileSync(path.join(ROOT, "styles.css"), "utf8");
 const geminiMdSrc = fs.readFileSync(path.join(ROOT, "GEMINI.md"), "utf8");
+const refArchPath = path.join(ROOT, "REF_ARCH.md");
+const refArchMdSrc = fs.existsSync(refArchPath) ? fs.readFileSync(refArchPath, "utf8") : "";
 
 const VERBOSE = process.argv.includes("--verbose");
 let passed = 0;
@@ -270,6 +272,7 @@ module.exports = {
   swSrc,
   cssSrc,
   geminiMdSrc,
+  refArchMdSrc,
   getOrderedModuleScriptsFromHtml,
   getAllFrontendSource,
   createEnv,
