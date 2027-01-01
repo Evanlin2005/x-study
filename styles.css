@@ -1439,6 +1439,27 @@
   border-radius: 0;
   text-align: left;
 }
+.round-divider.x-compact-divider.is-auto-only {
+  padding: 8px 16px;
+}
+.prev-ch-trigger {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-hover, rgba(15, 20, 25, 0.03));
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.prev-ch-trigger:hover {
+  color: var(--xblue);
+}
 .round-divider-top {
   display: flex;
   align-items: center;

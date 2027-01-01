@@ -210,7 +210,7 @@ function createEnv() {
       get genErrorLogs() { return genErrorLogs; },
       get aiSplittingBookIds() { return aiSplittingBookIds; },
       chapterCache, classifyGenError, runWithBusyButton, handleDrivePush, splitPagesIntoExactChapters, moveBookToFolder, handleDrivePull,
-      DriveSync, readGDriveJson, ensureGDriveFolder, writeGDriveFile, deleteGDriveFile, detectSyncRegression, chapterCache, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, renderGenRecoveryCard, syncHeaderChapterUI, buildQuickChapterBarHTML, buildRoundDividerHTML, get stagedUploads() { return stagedUploads; }, set stagedUploads(v) { stagedUploads = v; }, openProgressModal, renderStagedUploads, commitStagedUploads,
+      DriveSync, readGDriveJson, ensureGDriveFolder, writeGDriveFile, deleteGDriveFile, detectSyncRegression, chapterCache, PersistentDB, persistIndexOnly, getChapterIdx, findChapterPosByIdx, findChapterByIdx, getNextChapterInfo, renderGenRecoveryCard, syncHeaderChapterUI, buildQuickChapterBarHTML, buildRoundDividerHTML, collectPendingChaptersForBook, handleHeaderScroll, get stagedUploads() { return stagedUploads; }, set stagedUploads(v) { stagedUploads = v; }, openProgressModal, renderStagedUploads, commitStagedUploads,
       processGenQueue, resumeGenQueue, handleAction, refreshGenerationUI,
       switchStab, renderSettingsQueueTab, enqueueChapters, generateAllPendingChapters, executeChapterResplit, abortActiveResplit,
       deleteBookCompletely, deleteFolderById, confirmResetAll, loadReadingState, saveReadingState, syncSettingsQueueTicker,

@@ -2365,6 +2365,114 @@ const CASES = [
       }
     },
   },
+  {
+    id: "Q31",
+    name: "主頁閱讀流 4 項修復：消除假生成其餘、非首章上滑載入上一章、章節同步與 65px 上滑回彈",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser, { width: 390, height: 844 });
+      try {
+        const b31 = makeBook("q31_flow", "閱讀流測試書Q31", [0, 1, 2]);
+        // Ch2 刻意設 status: "pending" 但已有有效貼文，模擬同步落差
+        b31.chapters[2].status = "pending";
+        b31.chapters[2].postCount = 4;
+        const chMap = makeChapters([b31]);
+        const makePosts = (chIdx, label) =>
+          Array.from({ length: 4 }, (_, i) => ({
+            id: `q31_c${chIdx}_p${i}`,
+            author: "AI",
+            handle: "@ai",
+            text: `${label} 第 ${i + 1} 則貼文：這是一段用來製造足夠捲動高度的教學說明內容，確保手機視窗能穩定上下滑動並測試章節選單同步更新與頂部列自動隱藏／回彈功能。`,
+          }));
+        chMap["q31_flow__0"].posts = makePosts(0, "CH0_MARK");
+        chMap["q31_flow__1"].posts = makePosts(1, "CH1_MARK");
+        chMap["q31_flow__2"].posts = makePosts(2, "CH2_MARK");
+
+        await seedDevice(page, url, {
+          books: [b31],
+          chapters: chMap,
+          localStorage: { xstudy_auto_next_ch: "1" },
+          profile: { currentBookId: "q31_flow", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('article.tweet-card[data-post-id="q31_c0_p0"]', { state: "visible", timeout: 8000 });
+
+        // 1) autoOn=1 且全章皆有有效貼文（含 Ch2 status=pending 但有貼文）-> 不得出現 .round-divider
+        assert.strictEqual(await page.locator(".round-divider").count(), 0, "全章有效且開啟自動接續時不得出現 .round-divider");
+
+        // 2) 從章節選單直接跳進 Ch2（非首章）-> 頂端須出現 #prev-ch-trigger 且僅顯示 CH2
+        await page.locator(".quick-ch-select").first().selectOption("2");
+        await page.waitForSelector('article.tweet-card[data-post-id="q31_c2_p0"]', { state: "visible", timeout: 5000 });
+        await page.waitForSelector("#prev-ch-trigger", { state: "visible", timeout: 5000 });
+        const feedTxtBefore = (await page.locator("#feed-container").textContent()) || "";
+        assert(!feedTxtBefore.includes("CH0_MARK") && !feedTxtBefore.includes("CH1_MARK"), "跳進 Ch2 時不得錯誤混入 CH0/CH1");
+
+        // 2B) 彈窗開啟時觸發頂端 wheel（deltaY: -60），確認不會偷偷載入上一章 q31_c1_p0
+        await page.locator('[data-action="open-settings"]').first().click();
+        await page.waitForSelector("#settings-modal:not(.hidden)", { state: "visible", timeout: 4000 });
+        await page.evaluate(() => {
+          window.scrollTo(0, 0);
+          window.dispatchEvent(new WheelEvent("wheel", { deltaY: -60, bubbles: true }));
+        });
+        await page.waitForTimeout(200);
+        assert.strictEqual(await page.locator('article.tweet-card[data-post-id="q31_c1_p0"]').count(), 0, "設定彈窗開啟時向上滾輪不得偷偷載入上一章 q31_c1_p0");
+        await closeModalIfOpen(page, "settings-modal");
+
+        // 3) 真實點擊 #prev-ch-trigger 載入上一章 Ch1 -> Ch1 出現在 Ch2 上方且 scrollY > 0（沒有彈回 Ch1 最頂）
+        await page.locator("#prev-ch-trigger").click();
+        await page.waitForSelector('article.tweet-card[data-post-id="q31_c1_p0"]', { state: "visible", timeout: 5000 });
+        const afterPrepend = await page.evaluate(() => {
+          const c1 = document.querySelector('article.tweet-card[data-post-id="q31_c1_p0"]');
+          const c2 = document.querySelector('article.tweet-card[data-post-id="q31_c2_p0"]');
+          return {
+            scrollY: window.scrollY,
+            c1BeforeC2: !!(c1 && c2 && (c1.compareDocumentPosition(c2) & Node.DOCUMENT_POSITION_FOLLOWING)),
+          };
+        });
+        assert.strictEqual(afterPrepend.c1BeforeC2, true, "Ch1 貼文須插在 Ch2 上方");
+        assert(afterPrepend.scrollY > 0, "載入上一章後不應彈回 Ch1 最頂，實際 scrollY=" + afterPrepend.scrollY);
+
+        // 往上滑進 Ch1 區域 -> .quick-ch-select 同步為 1
+        await page.evaluate(() => window.scrollTo(0, 120));
+        await page.waitForFunction(() => {
+          const sel = document.querySelector(".quick-ch-select");
+          return !!(sel && sel.value === "1");
+        }, null, { timeout: 5000 });
+
+        // 再往下滑回 Ch2 區域 -> .quick-ch-select 同步切回 2
+        await page.evaluate(() => {
+          const div = document.querySelector('.chapter-transition-divider[data-chapter-idx="2"]');
+          if (div) window.scrollTo(0, Math.max(0, div.offsetTop - 20));
+        });
+        await page.waitForFunction(() => {
+          const sel = document.querySelector(".quick-ch-select");
+          return !!(sel && sel.value === "2");
+        }, null, { timeout: 5000 });
+
+        // 4) 下滑隱藏頂部列後，往上滑 65px 須立即移除 header-hidden
+        await page.evaluate(() => {
+          window.scrollTo(0, 100);
+          window.dispatchEvent(new Event("scroll"));
+        });
+        await page.waitForTimeout(80);
+        await page.evaluate(() => {
+          window.scrollTo(0, 260);
+          window.dispatchEvent(new Event("scroll"));
+        });
+        await page.waitForFunction(() => document.body.classList.contains("header-hidden"), null, { timeout: 3000 });
+        await page.evaluate(() => {
+          window.scrollTo(0, 195); // 上滑 65px (< -55)
+          window.dispatchEvent(new Event("scroll"));
+        });
+        await page.waitForFunction(() => !document.body.classList.contains("header-hidden"), null, { timeout: 3000 });
+
+        // 5) 畫面健康體檢
+        await assertPageHealthy(page);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
 ];
 
 async function main() {

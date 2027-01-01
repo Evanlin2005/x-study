@@ -356,7 +356,7 @@ module.exports = async function run_arch_guards(h) {
     const env = createEnv();
     const rt = env.sandbox.XStudy && env.sandbox.XStudy.runtime;
     assert(rt, "createEnv 沙盒須成功載入 XStudy.runtime");
-    assert.strictEqual(rt.BOOT_GUARD_KEYS.length + rt.TRANSIENT_KEYS.length, 38, "runtime 須完整收斂 38 個全域鍵");
+    assert.strictEqual(rt.BOOT_GUARD_KEYS.length + rt.TRANSIENT_KEYS.length, 39, "runtime 須完整收斂 39 個全域鍵");
 
     // 雙向同步驗證
     env.sandbox._preserveScrollOnce = true;

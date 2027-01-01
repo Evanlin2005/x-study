@@ -14,6 +14,7 @@
     "_hasGlobalHeaderScrollListener",
     "_v120ChScrollBound",
     "_v125EscBound",
+    "_prevChGestureBound",
     "_gdriveSilentRenewTimer",
     "_xstudyLogs",
   ];

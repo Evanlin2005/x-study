@@ -829,4 +829,80 @@ module.exports = async function run_core_render(h) {
       cleanupTimers();
     }
   });
+
+  await runTest("E48. 內插欄單一真相來源與自動接續精簡規則、上滑回彈閾值與非連續上一章索引守門", async () => {
+    const { api, sandbox, cleanupTimers } = createEnv();
+    try {
+      // 測試 1：消除假「生成其餘」（有有效貼文但 status 仍為 pending + skipped 章節 0 貼文）
+      const book1 = {
+        id: "bk_e48_sync",
+        title: "同步落差測試書",
+        chapters: [
+          { index: 0, title: "Ch0", status: "pending", postCount: 1 },
+          { index: 2, title: "Ch2", status: "pending", postCount: 1 },
+          { index: 5, title: "Ch5", status: "skipped", postCount: 0 }
+        ]
+      };
+      api.chapterCache["bk_e48_sync__0"] = { posts: [{ id: "p0", author: "AI", handle: "@ai", text: "有效貼文內容 0" }] };
+      api.chapterCache["bk_e48_sync__2"] = { posts: [{ id: "p2", author: "AI", handle: "@ai", text: "有效貼文內容 2" }] };
+      api.chapterCache["bk_e48_sync__5"] = { posts: [] };
+      api.state.books = [book1];
+      api.state.currentBookId = book1.id;
+      api.state.selectedChapterIdx = 0;
+
+      const pending1 = api.collectPendingChaptersForBook(book1);
+      assert.deepStrictEqual(Array.from(pending1), [], "測試 1：全章有效或 skipped 時 collectPendingChaptersForBook 須回傳 []，實際=" + JSON.stringify(pending1));
+      sandbox.localStorage.setItem("xstudy_auto_next_ch", "0");
+      const html1 = api.buildRoundDividerHTML(1, book1);
+      assert(!html1.includes("生成其餘"), "測試 1：buildRoundDividerHTML 不得出現假「生成其餘」，實際=" + html1);
+
+      // 測試 2：自動接續精簡規則
+      // 2A) autoOn=1 且全章已生成 -> 回傳空字串 ""
+      sandbox.localStorage.setItem("xstudy_auto_next_ch", "1");
+      const html2a = api.buildRoundDividerHTML(1, book1);
+      assert.strictEqual(html2a, "", "測試 2A：autoOn=1 且全章已生成時須回傳空字串，實際=" + html2a);
+
+      // 2B) autoOn=1 且仍有待生成章節 -> 只放 data-action="lib-gen"（「生成其餘」）
+      const book2 = {
+        id: "bk_e48_pending",
+        title: "待生成測試書",
+        chapters: [
+          { index: 0, title: "Ch0", status: "ready", postCount: 1 },
+          { index: 3, title: "Ch3", status: "pending", postCount: 0 }
+        ]
+      };
+      api.chapterCache["bk_e48_pending__0"] = { posts: [{ id: "pa", author: "AI", handle: "@ai", text: "有效貼文 A" }] };
+      api.state.books = [book2];
+      api.state.currentBookId = book2.id;
+      api.state.selectedChapterIdx = 0;
+      const html2b = api.buildRoundDividerHTML(1, book2);
+      assert(html2b.includes('data-action="lib-gen"') && html2b.includes("生成其餘"), "測試 2B：autoOn=1 有待生成章時須包含 lib-gen「生成其餘」，實際=" + html2b);
+      assert(!html2b.includes("輪結束"), "測試 2B：不得包含「輪結束」");
+      assert(!html2b.includes('data-action="next-chapter"'), "測試 2B：不得包含 next-chapter");
+      assert(!html2b.includes('data-action="switch-tab"'), "測試 2B：不得包含 switch-tab");
+      assert(!html2b.includes('data-action="toggle-auto-next-ch"'), "測試 2B：不得包含 toggle-auto-next-ch");
+
+      // 2C) autoOn=0 -> 維持完整內插欄
+      sandbox.localStorage.setItem("xstudy_auto_next_ch", "0");
+      const html2c = api.buildRoundDividerHTML(1, book2);
+      assert(html2c.includes("輪結束") && html2c.includes('data-action="toggle-auto-next-ch"') && html2c.includes('data-action="next-chapter"') && html2c.includes("生成其餘"), "測試 2C：autoOn=0 須維持完整內插欄");
+
+      // 測試 3：上滑回彈靈敏度（accum = -60 立即回彈，accum = -20 不誤觸）
+      const bodyCls = sandbox.document.body.classList;
+      bodyCls.remove("header-hidden");
+      sandbox.window.scrollY = 120;
+      api.handleHeaderScroll({});
+      sandbox.window.scrollY = 160; // accum = +40 > 18 且 currentY > 80 -> 隱藏
+      api.handleHeaderScroll({});
+      assert(bodyCls.contains("header-hidden"), "測試 3 前置：下滑後 header 應隱藏");
+      sandbox.window.scrollY = 140; // 上滑 20px（accum = -20）-> 不得誤觸回彈
+      api.handleHeaderScroll({});
+      assert(bodyCls.contains("header-hidden"), "測試 3：微幅上滑 20px 不得誤觸回彈顯示頂部列");
+      sandbox.window.scrollY = 100; // 再上滑 40px（累計 accum = -60 < -55）-> 立即回彈
+      api.handleHeaderScroll({});
+      assert(!bodyCls.contains("header-hidden"), "測試 3：上滑 60px 須立即回彈顯示頂部列");
+    } finally {
+      cleanupTimers();
+    }
+  });
 };
