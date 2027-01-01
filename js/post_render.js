@@ -139,21 +139,34 @@
   }
 
   function fixMathExpr(expr) {
-    let e = String(expr || "").trim();
+    let e = String(expr || "");
     const textStore = [];
     let textCounter = 0;
+    // 須在 .trim() 之前還原被 JSON 吃成開頭控制字元（\n, \t, \f, \b, \r）的 LaTeX 指令
+    e = e
+      .replace(/\x0crac/g, function () { return "\\frac"; })
+      .replace(/\x0c(orall|lat)\b/g, function (_, w) { return "\\f" + w; })
+      .replace(/\\rac(?=\s*[\{\da-zA-Z])/g, function () { return "\\frac"; })
+      .replace(/\x09(imes|heta|ext|au|anh|an|op|riangle|herefore|ilde|frac|o\b)/g, function (_, w) { return "\\t" + w; })
+      .replace(/\x08(Big|eta|ar|egin|inom|oxed|ullet|ot|oldsymbol|ig|mod)/g, function (_, w) { return "\\b" + w; })
+      .replace(/\x0d(ight|ho|angle|floor|ceil)/g, function (_, w) { return "\\r" + w; })
+      .replace(
+        /(?:\r?\n)\s*(neq|ne|notin|nabla|nu|neg|ni|nmid|nparallel|nsim|nsimeq|nsubseteq|nsupseteq|napprox|ncong|nexists|nleq|ngeq|nless|ngtr|natural|eq|e|otin|abla|u|eg|i|mid|parallel|sim|simeq|subseteq|supseteq|subset|supset|approx|cong|exists|leq|geq|less|gtr|atural)\b/g,
+        function (_, cmd) {
+          if (/^n(?:eq|e|otin|abla|u|eg|i|mid|parallel|sim|simeq|subseteq|supseteq|approx|cong|exists|leq|geq|less|gtr|atural)$/.test(cmd)) {
+            return " \\" + cmd;
+          }
+          return " \\n" + cmd;
+        }
+      );
+    e = e.trim();
     e = e.replace(/\\(?:text|mathrm)\s*\{[^}]*\}/g, function (match) {
       const ph = "@@KTEXT_" + (textCounter++) + "@@";
       textStore.push(match);
       return ph;
     });
 
-    e = e
-      .replace(/\x0crac/g, function () { return "\\frac"; })
-      .replace(/\\rac(?=\s*[\{\da-zA-Z])/g, function () { return "\\frac"; })
-      .replace(/\x09(imes|heta|ext|au|o\b)/g, function (_, w) { return "\\t" + w; })
-      .replace(/\x08(eta|ar|egin|inom)/g, function (_, w) { return "\\b" + w; })
-      .replace(/\x0d(ight|ho)/g, function (_, w) { return "\\r" + w; });
+    e = e.replace(/\r?\n/g, " ");
     e = e.replace(/(?<!\\)\bfrac(\d)(\d)/g, function (_, d1, d2) { return "\\frac{" + d1 + "}{" + d2 + "}"; });
     e = e.replace(/(?<!\\)\bfrac(?=[\s0123456789{])/g, function () { return "\\frac"; });
     e = e.replace(/(?<!\\)\bsqrt(?=\s*[\{\[\(0-9a-zA-Z])/g, function () { return "\\sqrt"; });
@@ -162,16 +175,12 @@
     textStore.forEach(function (item, idx) {
       e = e.split("@@KTEXT_" + idx + "@@").join(item);
     });
-    return e;
+    return e.trim();
   }
 
   function renderHighlightText(text) {
     const raw0 = String(text || "");
-    const fixedOtin = raw0.replace(
-      /(?:\\n|\r?\n|<br\s*\/?>)+\s*(eq|otin|abla|u|eg|i|mid|parallel|sim|simeq|subset|subseteq|supset|supseteq|approx|cong|exists)\b/gi,
-      function (_, cmd) { return " \\" + (cmd.toLowerCase() === "eq" ? "ne" + cmd : cmd); }
-    );
-    const raw = fixedOtin
+    const raw = raw0
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/&lt;br\s*\/?&gt;/gi, "\n")
       .replace(/\\\\n/g, "\n")
@@ -197,8 +206,17 @@
       return placeholder;
     });
 
-    const inlineMathRegex = /(?<!\\)\$(?!\s|\$)([^\$\r\n]{0,179}[^\s\$\r\n])\$(?!\d)/g;
+    const brokenNCmdRe = /(?:\r?\n)\s*(?:eq|e|otin|abla|u|eg|i|mid|parallel|sim|simeq|subseteq|supseteq|subset|supset|approx|cong|exists|leq|geq|less|gtr|atural)\b/;
+    const leadingBrokenCtrlRe = /^(?:\r?\n\s*(?:eq|e|otin|abla|u|eg|i|mid|parallel|sim|simeq|subseteq|supseteq|subset|supset|approx|cong|exists|leq|geq|less|gtr|atural)\b|\x09(?:imes|heta|ext|au|anh|an|op|riangle|herefore|ilde|frac|o\b)|\x0c(?:rac|orall|lat)|\x08(?:Big|eta|ar|egin|inom|oxed|ullet|ot|oldsymbol|ig|mod)|\x0d(?:ight|ho|angle|floor|ceil))/;
+    const mathFeatureRe = /[\\^_=|+\-\{\}<>]/;
+    const inlineMathRegex = /(?<!\\)\$(?!\$)(?! )([^\$]{0,179}[^\s\$])\$(?!\d)/g;
     processed = processed.replace(inlineMathRegex, function (match, expr) {
+      if (/^[\t\f\b\r\n]/.test(expr) && !leadingBrokenCtrlRe.test(expr)) return match;
+      if (/\r?\n/.test(expr)) {
+        if (/\r?\n\s*\r?\n/.test(expr)) return match;
+        if (/[。！？]/.test(expr)) return match;
+        if (!mathFeatureRe.test(expr) && !brokenNCmdRe.test(expr)) return match;
+      }
       const placeholder = "@@KMATH_" + (counter++) + "@@";
       mathStore.push({ expr: fixMathExpr(expr), displayMode: false });
       return placeholder;
@@ -227,6 +245,9 @@
       return l + "<sub>" + sub + "</sub>";
     });
 
+    // 必須在展開 KaTeX SVG/MathML 之前將正文換行轉為 <br>，防止破壞 <svg><path d="..."> 內建換行
+    highlighted = highlighted.replace(/\r?\n/g, "<br>");
+
     const katexObj = global.katex || (typeof window !== "undefined" ? window.katex : undefined);
     mathStore.forEach(function (item, idx) {
       const placeholder = "@@KMATH_" + idx + "@@";
@@ -247,7 +268,6 @@
       highlighted = highlighted.split(placeholder).join(rendered);
     });
 
-    highlighted = highlighted.replace(/\r?\n/g, "<br>");
     return highlighted;
   }
 

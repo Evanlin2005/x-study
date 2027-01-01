@@ -177,6 +177,72 @@ async function openIsolatedPage(browser, baseUrl, viewport) {
   return { context, page, pageErrors, releaseHeldAi };
 }
 
+async function assertPageHealthy(page, opts) {
+  const o = opts || {};
+  const result = await page.evaluate((selectors) => {
+    const issues = [];
+    const targetSel = selectors && selectors.length ? selectors.join(",") : ".tweet-text, .deep-read-body, .deep-comment-text, article.tweet-card";
+    const containers = Array.from(document.querySelectorAll(targetSel)).filter((el) => el.offsetParent !== null);
+    const bareLatexRe = /(?<!\\)\$[^$\n]*\\[a-zA-Z]+[^$\n]*\$|\\(?:psi|sqrt|frac)\b/;
+    for (const el of containers) {
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll(".katex, .katex-display, script, style").forEach((n) => n.remove());
+      const txt = clone.textContent || "";
+      const m = txt.match(bareLatexRe);
+      if (m) {
+        issues.push("殘留未渲染裸 LaTeX: " + m[0].slice(0, 60));
+        break;
+      }
+    }
+
+    const inlineKatex = Array.from(document.querySelectorAll(":not(.katex-display) > .katex")).filter((el) => el.offsetParent !== null);
+    for (const el of inlineKatex) {
+      const oy = getComputedStyle(el).overflowY;
+      if (oy === "auto" || oy === "scroll") {
+        issues.push("行內 .katex 出現垂直捲軸: overflowY=" + oy);
+        break;
+      }
+    }
+
+    if (document.documentElement.scrollWidth > window.innerWidth + 1) {
+      issues.push("整頁水平溢位: scrollWidth=" + document.documentElement.scrollWidth + " > innerWidth=" + window.innerWidth);
+    }
+
+    const paths = Array.from(document.querySelectorAll(".katex svg path")).filter((el) => {
+      const svg = el.closest("svg");
+      return svg && svg.getBoundingClientRect().width > 0;
+    });
+    let maxPathLen = 0;
+    for (const p of paths) {
+      const d = p.getAttribute("d") || "";
+      if (d.includes("<br>")) {
+        issues.push(".katex svg path d 屬性包含 <br>: " + d.slice(0, 80));
+        break;
+      }
+      const len = typeof p.getTotalLength === "function" ? p.getTotalLength() : 0;
+      if (len > maxPathLen) maxPathLen = len;
+      if (!(len > 0)) {
+        issues.push(".katex svg path getTotalLength() <= 0");
+        break;
+      }
+    }
+
+    return {
+      issues,
+      inlineCount: inlineKatex.length,
+      svgPathCount: paths.length,
+      maxPathLen,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  }, o.selectors || null);
+
+  if (result.issues.length > 0) {
+    throw new Error("畫面健康體檢失敗: " + result.issues.join(" | "));
+  }
+  return result;
+}
+
 module.exports = {
   ROOT,
   MIME,
@@ -189,4 +255,5 @@ module.exports = {
   closeModalIfOpen,
   deleteBookViaUI,
   openIsolatedPage,
+  assertPageHealthy,
 };

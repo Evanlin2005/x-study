@@ -761,4 +761,72 @@ module.exports = async function run_core_render(h) {
       cleanupTimers();
     }
   });
+
+  await runTest("E47. LaTeX 根號 SVG 防 <br> 破壞、JSON 斷行轉義還原與跨行行內公式守門", async () => {
+    const { sandbox, cleanupTimers } = createEnv();
+    const prevKatex = sandbox.katex;
+    const calls = [];
+    try {
+      const pr = sandbox.XStudy && sandbox.XStudy.postRender;
+      assert(pr && typeof pr.renderHighlightText === "function", "xs.postRender.renderHighlightText 須已匯出");
+      sandbox.katex = {
+        renderToString(expr, opts) {
+          calls.push({ expr, displayMode: !!(opts && opts.displayMode) });
+          if (expr.includes("\\sqrt")) {
+            return '<span class="katex"><svg><path d="M95,702\nc-2.7,0,-7.17,-2.7,-13.5,-8"/></svg></span>';
+          }
+          return '<span class="katex-mock" data-rendered="1">[MATH]</span>';
+        }
+      };
+
+      // 測試 1：根號 SVG 保護 + 外部換行仍轉為 <br>
+      calls.length = 0;
+      const t1 = pr.renderHighlightText("前段文字\n$$p = \\sqrt{2mK}$$\n後段文字");
+      const pathMatch = t1.match(/<path d="([^"]*)"/);
+      assert(pathMatch, "測試 1 須包含 <path d=...>");
+      assert(!pathMatch[1].includes("<br>"), "測試 1 <path d=...> 絕不可含 <br>，實際=" + pathMatch[1]);
+      assert(t1.includes("前段文字<br>") && t1.includes("<br>後段文字"), "測試 1 外部正常換行仍須轉為 <br>");
+
+      // 測試 2：截圖真實髒公式還原 + 負向保護
+      calls.length = 0;
+      const t2a = pr.renderHighlightText("只要 $U_b\ne 0$，則 $k\ne k_b, R$ 就絕對不可能為零！");
+      assert(!t2a.includes("$"), "測試 2a 不應殘留裸 $，實際=" + t2a);
+      assert(calls.some((c) => c.expr.includes("\\ne")), "測試 2a 須還原 \\ne，實際=" + JSON.stringify(calls));
+
+      calls.length = 0;
+      const t2b = pr.renderHighlightText("$A \neq B$、$x \notin S$、$\nabla f$、$\nu = 5$、$\neg P$");
+      assert(!t2b.includes("$"), "測試 2b 不應殘留裸 $，實際=" + t2b);
+      const exprs2b = calls.map((c) => c.expr);
+      assert(exprs2b.some((e) => e.includes("\\neq") && !e.includes("\\neeq")), "須精準還原 \\neq（禁 \\neeq）: " + JSON.stringify(exprs2b));
+      assert(exprs2b.some((e) => e.includes("\\notin") && !e.includes(" \\otin")), "須精準還原 \\notin: " + JSON.stringify(exprs2b));
+      assert(exprs2b.some((e) => e.includes("\\nabla")), "須精準還原 \\nabla: " + JSON.stringify(exprs2b));
+      assert(exprs2b.some((e) => e.includes("\\nu")), "須精準還原 \\nu: " + JSON.stringify(exprs2b));
+      assert(exprs2b.some((e) => e.includes("\\neg")), "須精準還原 \\neg: " + JSON.stringify(exprs2b));
+
+      calls.length = 0;
+      const t2Neg = pr.renderHighlightText("第一行\nI think\nE is energy\nU is potential");
+      assert(!/\\n[ieu]/i.test(t2Neg), "負向保護：一般英文換行開頭 I/E/U 絕不可被誤改成 \\ni/\\ne/\\nu，實際=" + t2Neg);
+
+      // 測試 3：跨行行內公式 + 美金負向保護
+      calls.length = 0;
+      const t3a = pr.renderHighlightText("看到機率密度是水平直線 $|\n\\psi(x)|^2 = A^2$，很多同學");
+      assert(!t3a.includes("$") && !t3a.includes("\\psi"), "測試 3a 跨行行內公式須成功送入 KaTeX 不殘留裸 $ 或 \\psi，實際=" + t3a);
+      assert(calls.length === 1 && calls[0].expr.includes("\\psi(x)"), "測試 3a 須正確解析跨行公式: " + JSON.stringify(calls));
+
+      calls.length = 0;
+      const t3Neg = pr.renderHighlightText("價格 $10\n明天變 $20");
+      assert.strictEqual(calls.length, 0, "負向保護：價格 $10\\n明天變 $20 絕不可誤合併成公式，實際=" + JSON.stringify(calls));
+
+      // 測試 4：同類 JSON 跳脫字元橫向補齊
+      calls.length = 0;
+      pr.renderHighlightText("$\x09an x + \x09ilde{a}$、$\x0corall x$、$\x08oxed{1}$、$\x08ullet$、$\x0dangle$");
+      const exprs4 = calls.map((c) => c.expr).join(" | ");
+      for (const expected of ["\\tan", "\\tilde", "\\forall", "\\boxed", "\\bullet", "\\rangle"]) {
+        assert(exprs4.includes(expected), "測試 4 須還原 " + expected + "，實際=" + exprs4);
+      }
+    } finally {
+      sandbox.katex = prevKatex;
+      cleanupTimers();
+    }
+  });
 };

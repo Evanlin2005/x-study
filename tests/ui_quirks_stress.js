@@ -12,6 +12,7 @@ const {
   readIdb,
   closeModalIfOpen,
   deleteBookViaUI,
+  assertPageHealthy,
 } = require("./pw_helpers");
 
 const CHECKPOINT_FILE = path.join(__dirname, ".ui_quirks_passed.json");
@@ -2288,6 +2289,76 @@ const CASES = [
         assert.strictEqual(await healthBtn.isDisabled(), false, "健檢完成後按鈕須還原可點");
         const reportTxt = (await page.locator("#drive-health-report").textContent()) || "";
         assert(reportTxt.length > 4, "#drive-health-report 須包含健檢結果文字，實際=" + reportTxt);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q30",
+    name: "LaTeX 根號 SVG 防 <br>、髒公式還原與行內無灰色捲軸（assertPageHealthy 實測）",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser, { width: 390, height: 844 });
+      try {
+        await page.addInitScript(() => {
+          window.katex = {
+            renderToString(expr, opts) {
+              const display = !!(opts && opts.displayMode);
+              const safe = String(expr).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+              const inner = safe.includes("\\sqrt")
+                ? '<span class="katex"><span class="katex-html"><svg viewBox="0 0 400 80" width="24" height="16" style="display:inline-block;vertical-align:middle;"><path d="M95,702\nc-2.7,0,-7.17,-2.7,-13.5,-8"/></svg><span>' + safe + '</span></span></span>'
+                : '<span class="katex"><span class="katex-html">' + safe + '</span></span>';
+              return display ? '<span class="katex-display">' + inner + '</span>' : inner;
+            },
+          };
+        });
+        const b30 = makeBook("q30_math", "量子力學公式Q30", [0]);
+        const dirtyText = [
+          "動量與動能關係：",
+          "$$p = \\sqrt{2mK}$$",
+          "只要 $U_b\ne 0$，則 $k\ne k_b, R$ 就絕對不可能為零！",
+          "看到機率密度是水平直線 $|\n\\psi(x)|^2 = A^2$，很多同學會誤判，靜止能量為 $m_e c^2$。"
+        ].join("\n");
+        const ch0 = makeChapters([b30]);
+        ch0["q30_math__0"].posts = [
+          {
+            id: "q30_p0",
+            author: "AI",
+            handle: "@ai",
+            text: dirtyText,
+            deepDive: "深讀補充：$$\\sqrt{\\frac{8\\pi^2 m(U_b - E)}{h^2}}$$ 且只要 $U_b\ne 0$ 與 $|\n\\psi(x)|^2 = A^2$ 皆應正確顯示 $m_e c^2$。",
+          },
+        ];
+        await seedDevice(page, url, {
+          books: [b30],
+          chapters: ch0,
+          profile: { currentBookId: "q30_math", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('article.tweet-card[data-post-id="q30_p0"] .katex svg path', { state: "attached", timeout: 8000 });
+
+        // 真實點擊展開深讀
+        const deepBtn = page.locator('article.tweet-card[data-post-id="q30_p0"] button[data-action="toggle-deep"]').first();
+        if ((await deepBtn.count()) > 0) {
+          await deepBtn.click();
+          await page.waitForTimeout(250);
+        }
+
+        const health = await assertPageHealthy(page);
+        assert(health.svgPathCount >= 1 && health.maxPathLen > 0, "須至少有 1 條有效根號 SVG path，實際=" + JSON.stringify(health));
+        assert(health.inlineCount >= 3, "須渲染多組行內 .katex 公式，實際=" + health.inlineCount);
+
+        const displayScrollHidden = await page.evaluate(() => {
+          const el = document.querySelector(".katex-display");
+          if (!el) return { found: false };
+          const cs = getComputedStyle(el);
+          return { found: true, scrollbarWidth: cs.scrollbarWidth, overflowX: cs.overflowX, overflowY: cs.overflowY };
+        });
+        assert.strictEqual(displayScrollHidden.found, true, "畫面須包含 .katex-display 區塊公式");
+        assert.strictEqual(displayScrollHidden.scrollbarWidth, "none", ".katex-display 須隱藏捲軸，實際=" + JSON.stringify(displayScrollHidden));
+        assert.strictEqual(displayScrollHidden.overflowX, "auto", ".katex-display 須保留水平滑動 overflow-x: auto");
+        assert.strictEqual(displayScrollHidden.overflowY, "hidden", ".katex-display 須設定 overflow-y: hidden");
         assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
       } finally {
         await ctx.close();
