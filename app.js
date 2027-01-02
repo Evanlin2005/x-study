@@ -3830,17 +3830,37 @@
     document.getElementById("left-drawer").classList.add("hidden");
   }
 
-  function openCustomDialog(innerHtml) {
+  function openCustomDialog(innerHtml, opts) {
+    const o = opts || {};
     const dlg = document.getElementById("custom-dialog");
     const box = document.getElementById("custom-dialog-box");
     if (!dlg || !box) return;
-    box.innerHTML = innerHtml;
+    dlg.dataset.backdropDismiss = o.backdropDismiss === false ? "0" : "1";
+    delete dlg.dataset.covBookId;
+    delete dlg.dataset.covChIdx;
+    if (box.classList && typeof box.classList.add === "function") {
+      box.classList.add("dialog-has-close");
+    }
+    const closeBtnHtml = '<button class="dialog-close-x" data-action="close-dialog" type="button" aria-label="關閉">✕</button>';
+    box.innerHTML = closeBtnHtml + innerHtml;
     dlg.classList.remove("hidden");
+    if (!window._customDialogBackdropBound && typeof dlg.addEventListener === "function") {
+      window._customDialogBackdropBound = true;
+      dlg.addEventListener("click", function (e) {
+        if (e.target === dlg && dlg.dataset.backdropDismiss !== "0") {
+          closeCustomDialog();
+        }
+      });
+    }
     syncBodyScrollLock();
   }
   function closeCustomDialog() {
     const dlg = document.getElementById("custom-dialog");
-    if (dlg) dlg.classList.add("hidden");
+    if (dlg) {
+      dlg.classList.add("hidden");
+      delete dlg.dataset.covBookId;
+      delete dlg.dataset.covChIdx;
+    }
     syncBodyScrollLock();
   }
   function closeChPopover() {
@@ -4273,6 +4293,9 @@
       getAiSplittingBookIds: function () { return aiSplittingBookIds; },
       getResplittingBookIds: function () { return resplittingBookIds; },
       getActiveCoverageAuditTask: function () { return window.__activeCoverageAuditTask || null; },
+      getCoverageTaskQueue: function () { return coverageTaskQueue; },
+      enqueueCoverageTasks: enqueueCoverageTasks,
+      abortActiveCoverageAudit: abortActiveCoverageAudit,
       getSplitRecCache: function () { return window.__splitRecCache || {}; },
       recommendSplitCountWithAI: recommendSplitCountWithAI,
       getDensityPresets: function () { return GEN_DENSITY_PRESETS; },
@@ -4883,6 +4906,9 @@
     }
     if (Array.isArray(genFailedTasks)) {
       genFailedTasks = genFailedTasks.filter(function (t) { return String(t.bookId) !== String(book.id); });
+    }
+    if (Array.isArray(coverageTaskQueue) && coverageTaskQueue.length > 0) {
+      coverageTaskQueue = coverageTaskQueue.filter(function (t) { return String(t.bookId) !== String(book.id); });
     }
     const chKeyPrefix = String(book.id) + "__";
     const chaptersArr = Array.isArray(book.chapters) ? book.chapters : [];
@@ -6880,6 +6906,7 @@
       if (typeof stopAllGeneration === "function") stopAllGeneration();
       if (typeof abortActiveResplit === "function") abortActiveResplit();
       if (typeof abortActiveCoverageAudit === "function") abortActiveCoverageAudit();
+      coverageTaskQueue = [];
       if (_readingAnchorScrollTimer) { clearTimeout(_readingAnchorScrollTimer); _readingAnchorScrollTimer = null; }
       if (_readingSyncTimer) { clearTimeout(_readingSyncTimer); _readingSyncTimer = null; }
       if (typeof DriveSync !== "undefined" && DriveSync.debounceTimer) {
@@ -7343,14 +7370,108 @@
     }
   }
 
+  let coverageTaskQueue = [];
+  let _coverageQueueRunning = false;
+
+  function refreshOpenCoverageViews(bookId, chIdx) {
+    const adjModal = document.getElementById("chapter-adjust-modal");
+    const adjBody = document.getElementById("chapter-adjust-modal-body");
+    if (
+      adjModal && !adjModal.classList.contains("hidden") &&
+      adjBody && adjBody.dataset.activeTab === "coverage" &&
+      String(adjBody.dataset.resplitBookId) === String(bookId) &&
+      typeof window._refreshChapterAdjustModal === "function"
+    ) {
+      window._refreshChapterAdjustModal();
+      return true;
+    }
+    const dlg = document.getElementById("custom-dialog");
+    if (
+      dlg && !dlg.classList.contains("hidden") &&
+      String(dlg.dataset.covBookId || "") === String(bookId) &&
+      Number(dlg.dataset.covChIdx) === Number(chIdx)
+    ) {
+      openCoverageAuditDialog(bookId, chIdx);
+      return true;
+    }
+    return false;
+  }
+
+  function enqueueCoverageTasks(tasks) {
+    if (!Array.isArray(tasks) || tasks.length === 0) return 0;
+    let added = 0;
+    const act = window.__activeCoverageAuditTask || null;
+    tasks.forEach(function (raw) {
+      if (!raw || raw.bookId === undefined || raw.chIdx === undefined) return;
+      const bId = String(raw.bookId);
+      const cIdx = Number(raw.chIdx);
+      if (isNaN(cIdx)) return;
+      const mode = raw.mode === "supplement" ? "supplement" : "audit";
+      const dupActive = act && String(act.bookId) === bId && Number(act.chIdx) === cIdx && act.mode === mode;
+      const dupQueued = coverageTaskQueue.some(function (t) {
+        return String(t.bookId) === bId && Number(t.chIdx) === cIdx && t.mode === mode;
+      });
+      if (dupActive || dupQueued) return;
+      const book = (state.books || []).find(function (b) { return String(b.id) === bId; });
+      const ch = book ? findChapterByIdx(book, cIdx) : null;
+      coverageTaskQueue.push({
+        bookId: bId,
+        chIdx: cIdx,
+        mode: mode,
+        includeOmitted: !!raw.includeOmitted,
+        bookTitle: raw.bookTitle || (book ? (book.title || bId) : bId),
+        chTitle: raw.chTitle || (ch ? (ch.title || ("第 " + (cIdx + 1) + " 章")) : ("第 " + (cIdx + 1) + " 章")),
+      });
+      added++;
+    });
+    if (added > 0) {
+      isQueueBarCollapsed = false;
+      refreshGenerationUI();
+      if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
+      processCoverageTaskQueue();
+    }
+    return added;
+  }
+
+  async function processCoverageTaskQueue() {
+    if (_coverageQueueRunning) return;
+    _coverageQueueRunning = true;
+    try {
+      while (coverageTaskQueue.length > 0) {
+        if (window.__activeCoverageAuditTask) break;
+        const next = coverageTaskQueue.shift();
+        refreshGenerationUI();
+        if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
+        try {
+          if (next.mode === "supplement") {
+            await generateCoverageSupplementPosts(next.bookId, next.chIdx, { includeOmitted: !!next.includeOmitted }, null);
+          } else {
+            await auditChapterCoverage(next.bookId, next.chIdx, null);
+          }
+        } catch (err) {
+          // 單章失敗不影響後續排隊章節
+        }
+      }
+    } finally {
+      _coverageQueueRunning = false;
+      refreshGenerationUI();
+      if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
+    }
+  }
+
   function abortActiveCoverageAudit() {
     const task = window.__activeCoverageAuditTask;
-    if (!task) return;
-    try { if (task.abortCtrl) task.abortCtrl.abort(); } catch (_) {}
-    const label = task.mode === "supplement" ? "遺漏補生成" : "覆蓋率體檢";
+    const hadQueued = coverageTaskQueue.length > 0;
+    coverageTaskQueue = [];
+    if (!task && !hadQueued) return;
+    if (task) {
+      try { if (task.abortCtrl) task.abortCtrl.abort(); } catch (_) {}
+    }
+    const label = task ? (task.mode === "supplement" ? "遺漏補生成" : "覆蓋率體檢") : "覆蓋率／補遺佇列";
     window.__activeCoverageAuditTask = null;
     if (window.__coverageAuditTimerId) { clearInterval(window.__coverageAuditTimerId); window.__coverageAuditTimerId = null; }
     refreshGenerationUI();
+    if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
     if (state.activeTab === "chapters") renderChaptersTab();
     showToast("已中止" + label + "任務", { force: true });
   }
@@ -7489,8 +7610,12 @@
           ch.coverageMissingCount = missingDetails.length;
           await persistChapterAndBook(book, numIdx);
           if (state.activeTab === "chapters") renderChaptersTab();
-          openCoverageAuditDialog(book.id, numIdx);
-          showToast("覆蓋率體檢完成：約 " + percent + "%（檢出 " + missingDetails.length + " 項未提及細節）", { force: true });
+          refreshOpenCoverageViews(book.id, numIdx);
+          showToast(
+            "覆蓋率體檢完成：約 " + percent + "%（檢出 " + missingDetails.length + " 項未提及細節，點此查看）",
+            function () { openCoverageAuditDialog(book.id, numIdx); },
+            { force: true }
+          );
           return auditObj;
         } catch (err) {
           if (isAborted() || (err && err.name === "AbortError")) return null;
@@ -7507,6 +7632,9 @@
           }
           refreshGenerationUI();
           if (state.activeTab === "chapters") renderChaptersTab();
+          if (coverageTaskQueue.length > 0 && !_coverageQueueRunning) {
+            setTimeout(function () { processCoverageTaskQueue(); }, 0);
+          }
         }
       }
     );
@@ -7675,9 +7803,9 @@
             renderFeed(true);
           }
           if (state.activeTab === "chapters") renderChaptersTab();
-          openCoverageAuditDialog(book.id, numIdx);
+          refreshOpenCoverageViews(book.id, numIdx);
           showToast(
-            "已補生成 " + prepared.length + " 則普通貼文（點此前往閱讀）",
+            "已補生成 " + prepared.length + " 則貼文（點此前往閱讀）",
             function () {
               state.currentBookId = book.id;
               state.selectedChapterIdx = numIdx;
@@ -7706,6 +7834,9 @@
           }
           refreshGenerationUI();
           if (state.activeTab === "chapters") renderChaptersTab();
+          if (coverageTaskQueue.length > 0 && !_coverageQueueRunning) {
+            setTimeout(function () { processCoverageTaskQueue(); }, 0);
+          }
         }
       }
     );
@@ -9977,7 +10108,15 @@
     "audit-ch-coverage": function (btn, ds) { auditChapterCoverage(ds.bookId, parseInt(ds.ch, 10), btn); },
     "gen-cov-supplement": function (btn, ds) {
       const cb = document.getElementById("cov-include-omitted");
-      generateCoverageSupplementPosts(ds.bookId, parseInt(ds.ch, 10), { includeOmitted: !!(cb && cb.checked) }, btn);
+      const bId = ds.bookId;
+      const cIdx = parseInt(ds.ch, 10);
+      const cached = chapterCache[chKey(bId, cIdx)];
+      if (cached && cached.coverageAudit && cached.coverageAudit.supplementedAt) {
+        if (typeof confirm === "function" && !confirm("本章先前已補遺過 " + (Number(cached.coverageAudit.supplementedCount) || 0) + " 則貼文，確定要再次補生成貼文嗎？")) {
+          return;
+        }
+      }
+      generateCoverageSupplementPosts(bId, cIdx, { includeOmitted: !!(cb && cb.checked) }, btn);
     },
     "view-ch-coverage": function (btn, ds) { openCoverageAuditDialog(ds.bookId, parseInt(ds.ch, 10)); },
     "view-ch-omitted": function (btn, ds) { openChapterOmittedDialog(ds.bookId, parseInt(ds.ch, 10)); },
@@ -10834,6 +10973,14 @@
       showToast("已保留原章節並捨棄待處理的重切分退路", { force: true });
     },
     "abort-coverage-audit": function (btn, ds) { abortActiveCoverageAudit(); },
+    "remove-cov-queue-item": function (btn, ds) {
+      const idx = parseInt(ds.idx, 10);
+      if (!isNaN(idx) && idx >= 0 && idx < coverageTaskQueue.length) {
+        coverageTaskQueue.splice(idx, 1);
+        refreshGenerationUI();
+        if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
+      }
+    },
     "queue-clear-errors": function (btn, ds) {
       clearGenErrorLogs();
       renderSettingsQueueTab();
@@ -12298,6 +12445,7 @@
           activeGenStartedAt: activeGenStartedAt,
           resplitTask: window.__activeResplitTask || null,
           coverageAuditTask: window.__activeCoverageAuditTask || null,
+      coverageTaskQueue: coverageTaskQueue,
           aiSplittingCount: typeof aiSplittingBookIds !== "undefined" ? aiSplittingBookIds.size : 0,
         };
       },
@@ -12314,6 +12462,7 @@
       aiSplittingBookIds: aiSplittingBookIds,
       resplitTask: window.__activeResplitTask || null,
       coverageAuditTask: window.__activeCoverageAuditTask || null,
+      coverageTaskQueue: coverageTaskQueue,
       genErrorLogs: genErrorLogs,
       genFailedTasks: genFailedTasks,
       showAll: settingsQueueShowAll,

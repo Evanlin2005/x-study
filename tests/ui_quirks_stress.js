@@ -1034,8 +1034,17 @@ const CASES = [
         await page.waitForTimeout(100);
         releaseGate();
 
-        await page.waitForSelector('#custom-dialog:not(.hidden)', { state: "visible", timeout: 5000 });
+        // 新行為：背景體檢完成不再強制彈出 #custom-dialog 擋住閱讀，改跳非阻塞可點擊 Toast
+        await page.waitForFunction(() => {
+          const w = document.getElementById("toast-wrap");
+          return !!(w && w.textContent && w.textContent.includes("覆蓋率體檢完成"));
+        }, null, { timeout: 5000 });
+        assert.strictEqual(await page.locator("#custom-dialog:not(.hidden)").count(), 0, "體檢完成不得強制彈出 #custom-dialog");
         assert.strictEqual(geminiCalls, 1, "僅應送出 1 次 Gemini 請求，實際=" + geminiCalls);
+
+        // 點擊 Toast（或「檢視覆蓋率明細」）開啟彈窗驗證略過清單高度
+        await page.locator('button[data-action="view-ch-coverage"][data-book-id="q13_b"][data-ch="0"]').click();
+        await page.waitForSelector('#custom-dialog:not(.hidden)', { state: "visible", timeout: 5000 });
 
         const omittedBoxHeight = await page.evaluate(() => {
           const dlg = document.getElementById("custom-dialog");
@@ -2466,6 +2475,130 @@ const CASES = [
         await page.waitForFunction(() => !document.body.classList.contains("header-hidden"), null, { timeout: 3000 });
 
         // 5) 畫面健康體檢
+        await assertPageHealthy(page);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q32",
+    name: "章節管理雙分頁（原地展開／防重補／批量補遺佇列非阻塞完成／threads）＋對話框 ✕ 與灰區關閉",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser, { width: 390, height: 844 });
+      try {
+        let supCalls = 0;
+        page.removeAllListeners("dialog");
+        page.on("dialog", (d) => d.accept().catch(() => {}));
+        await page.route("**/generativelanguage.googleapis.com/**", async (route) => {
+          supCalls++;
+          await new Promise((r) => setTimeout(r, 120));
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              candidates: [{
+                content: {
+                  parts: [{
+                    text: JSON.stringify({
+                      posts: [{
+                        author: "考點補遺",
+                        avatar: "📌",
+                        text: "這是補遺貼文第 " + supCalls + " 批內容，清楚補足遺漏考點與原理說明。",
+                        threads: [{ author: "深度解析", text: "這是強制附帶的縱向深度解析 threads 第 " + supCalls + " 則。" }],
+                        quizzes: [{ q: "補遺單選題？", opts: ["A", "B", "C", "D"], ans: 0, exp: "解析" }],
+                      }],
+                    }),
+                  }],
+                },
+              }],
+            }),
+          });
+        });
+
+        const b32 = makeBook("q32_mgr", "章節管理測試書Q32", [0, 1]);
+        b32.chapters[0].coveragePercent = 70;
+        b32.chapters[0].coverageMissingCount = 1;
+        b32.chapters[0].omittedCount = 2;
+        b32.chapters[1].coveragePercent = 82;
+        b32.chapters[1].coverageMissingCount = 1;
+        const chs = makeChapters([b32]);
+        chs["q32_mgr__0"].posts = [{ id: "q32_p0", author: "AI", handle: "@ai", text: "第 0 章原有貼文" }];
+        chs["q32_mgr__0"].coverageAudit = {
+          percent: 70, summary: "缺一項", checkedAt: Date.now(),
+          missingDetails: [{ page: "P.1", topic: "缺漏考點0", detail: "Ch0 遺漏細節內容" }],
+        };
+        chs["q32_mgr__0"].omittedNotes = ["Ch0 主動略過項目A", "Ch0 主動略過項目B"];
+        chs["q32_mgr__1"].posts = [{ id: "q32_p1", author: "AI", handle: "@ai", text: "第 1 章原有貼文" }];
+        chs["q32_mgr__1"].coverageAudit = {
+          percent: 82, summary: "缺一項", checkedAt: Date.now(),
+          supplementedAt: Date.now() - 5000, supplementedCount: 1,
+          missingDetails: [{ page: "P.2", topic: "缺漏考點1", detail: "Ch1 遺漏細節內容" }],
+        };
+        chs["q32_mgr__1"].omittedNotes = [];
+
+        await seedDevice(page, url, {
+          books: [b32],
+          chapters: chs,
+          localStorage: { xstudy_mute_toasts: "1", xstudy_gemini_api_key: "AIzaFakeQ32Key" },
+          profile: { currentBookId: "q32_mgr", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('.tab-btn[data-action="switch-tab"][data-tab="chapters"]', { state: "visible", timeout: 8000 });
+        await page.locator('.tab-btn[data-action="switch-tab"][data-tab="chapters"]').first().click();
+
+        // 1) 點擊「章節管理」開啟彈窗並切至「覆蓋率與補遺」分頁
+        await page.waitForSelector('button[data-action="open-chapter-resplit"]', { state: "visible", timeout: 5000 });
+        await page.locator('button[data-action="open-chapter-resplit"]').click();
+        await page.waitForSelector('#chapter-adjust-modal:not(.hidden)', { state: "visible", timeout: 5000 });
+        await page.locator('button[data-action="ch-mgr-tab"][data-tab="coverage"]').click();
+
+        // 2) 原地展開 Ch0，確認肉眼可見 2 項「主動略過」文字且仍在同彈窗內
+        await page.locator('button[data-action="cov-mgr-expand"][data-ch="0"]').click();
+        const detailTxt = (await page.locator('[data-cov-detail="0"]').textContent()) || "";
+        assert(detailTxt.includes("Ch0 主動略過項目A") && detailTxt.includes("Ch0 主動略過項目B"), "原地展開須顯示 2 項主動略過內容，實際=" + detailTxt);
+        assert.strictEqual(await page.locator("#chapter-adjust-modal:not(.hidden)").count(), 1, "展開明細不得離開章節管理彈窗");
+
+        // 3) 驗證 Ch0 預設已勾選補遺、Ch1（已補遺過）預設未勾選且顯示「已補遺」標記
+        assert.strictEqual(await page.locator('input[data-action="cov-mgr-sup-check"][data-ch="0"]').isChecked(), true, "Ch0 未補遺且有缺漏預設應勾選");
+        assert.strictEqual(await page.locator('input[data-action="cov-mgr-sup-check"][data-ch="1"]').isChecked(), false, "Ch1 已補遺預設不得勾選");
+        assert(((await page.locator('[data-cov-row="1"]').textContent()) || "").includes("已補遺"), "Ch1 須顯示「已補遺」徽章");
+
+        // 4) 勾選 Ch0「含略過」與 Ch1 補遺 -> 排入補遺佇列 -> 立刻關閉彈窗回主頁
+        await page.locator('input[data-action="cov-mgr-omit-check"][data-ch="0"]').check();
+        await page.locator('input[data-action="cov-mgr-sup-check"][data-ch="1"]').check();
+        await page.locator('button[data-action="cov-mgr-enqueue-sup"]').click();
+        await closeModalIfOpen(page, "chapter-adjust-modal");
+        await page.locator('.tab-btn[data-action="switch-tab"][data-tab="recommend"]').first().click();
+
+        // 等待兩章背景循序補遺完成，驗證全程未自動彈出 #custom-dialog 且補出的貼文含 threads
+        await pollUntil(async () => {
+          const snap = await readIdb(page);
+          const c0 = snap.chapters && snap.chapters["q32_mgr__0"];
+          const c1 = snap.chapters && snap.chapters["q32_mgr__1"];
+          return c0 && c1 && c0.posts.length >= 2 && c1.posts.length >= 2;
+        }, 8000, "等待兩章背景補遺完成");
+        assert.strictEqual(await page.locator("#custom-dialog:not(.hidden)").count(), 0, "背景補遺完成後不得在主頁自動彈出 #custom-dialog");
+        assert.strictEqual(supCalls, 2, "兩章補遺須各呼叫 1 次 Gemini，實際=" + supCalls);
+        const snapDone = await readIdb(page);
+        const supPost0 = snapDone.chapters["q32_mgr__0"].posts.find((p) => p.isCoverageSupplement);
+        assert(supPost0 && Array.isArray(supPost0.threads) && supPost0.threads.length >= 1, "補出貼文須帶至少 1 則深度解析 threads");
+
+        // 5) 開啟單章覆蓋率明細對話框：驗證右上角 ✕、已補遺 btn-ghost、點灰區自動關閉
+        await page.locator('.tab-btn[data-action="switch-tab"][data-tab="chapters"]').first().click();
+        await page.waitForSelector('button[data-action="view-ch-coverage"][data-book-id="q32_mgr"][data-ch="1"]', { state: "visible", timeout: 5000 });
+        await page.locator('button[data-action="view-ch-coverage"][data-book-id="q32_mgr"][data-ch="1"]').click();
+        await page.waitForSelector('#custom-dialog:not(.hidden)', { state: "visible", timeout: 5000 });
+        await page.waitForSelector('#custom-dialog .dialog-close-x[data-action="close-dialog"]', { state: "visible", timeout: 3000 });
+        const supBtnClass = (await page.locator('#custom-dialog button[data-action="gen-cov-supplement"]').getAttribute("class")) || "";
+        assert(supBtnClass.includes("btn-ghost"), "已補遺章節按鈕須為 btn-ghost 弱化樣式，實際=" + supBtnClass);
+
+        // 點擊 #custom-dialog 外部灰區左上角 (8, 8) 自動關閉
+        await page.mouse.click(8, 8);
+        await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 3000 });
+
+        // 6) 畫面健康體檢
         await assertPageHealthy(page);
         assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
       } finally {

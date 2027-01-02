@@ -96,10 +96,10 @@
       return;
     }
 
-    const scissorsIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>';
+    const manageSlidersIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="var(--bg)"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="var(--bg)"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="10" cy="18" r="2" fill="var(--bg)"/></svg>';
     const clockIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
     const ellipsisIcon = getIcon("moreHoriz", "");
-    const resplitBtnHTML = '<button class="x-ico-btn" data-action="open-chapter-resplit" type="button" data-tip="重新切分章節">' + scissorsIcon + '</button>';
+    const resplitBtnHTML = '<button class="x-ico-btn" data-action="open-chapter-resplit" type="button" data-tip="章節管理（切分／覆蓋率與補遺）">' + manageSlidersIcon + '</button>';
 
     feed.innerHTML =
       '<div style="padding:14px; display:flex; flex-direction:column; gap:10px;">' +
@@ -354,9 +354,14 @@
     const canSupplement = !!(audit && (missingList.length > 0 || omitted.length > 0));
     let supplementBlockHtml = "";
     if (canSupplement) {
+      const isSupplemented = !!(audit && audit.supplementedAt);
+      const supBtnClass = isSupplemented ? "btn btn-ghost" : "btn btn-primary";
+      const supBtnStyle = isSupplemented
+        ? 'width:100%; border:1px solid var(--border); color:var(--text-muted);' + (isThisCovBusy ? ' opacity:0.6;' : '')
+        : 'width:100%;' + (isThisCovBusy ? ' opacity:0.6;' : '');
       const supBtnText = isThisCovBusy
         ? (activeCovTask.mode === "supplement" ? "補生成中..." : "體檢中...")
-        : "將全部遺漏明細補生成普通貼文";
+        : (isSupplemented ? ("已補遺 " + (Number(audit.supplementedCount) || 0) + " 則 · 再次補生成貼文") : "將全部遺漏明細補生成貼文");
       supplementBlockHtml = '<div style="margin-top:12px; padding:10px 12px; border:1px solid var(--border); border-radius:12px; background:var(--bg-soft);">' +
         (omitted.length > 0
           ? '<label style="display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--text); margin-bottom:8px; cursor:pointer;"><input type="checkbox" id="cov-include-omitted" style="width:16px; height:16px; accent-color:var(--xblue);"><span>一併補生成主動略過項目（' + omitted.length + ' 項）</span></label>'
@@ -364,7 +369,7 @@
         (missingList.length === 0 && omitted.length > 0
           ? '<div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">目前無未提及明細；勾選上方選項後即可補生成略過項目。</div>'
           : "") +
-        '<button type="button" class="btn btn-primary" style="width:100%;' + (isThisCovBusy ? ' opacity:0.6;' : '') + '" data-action="gen-cov-supplement" data-book-id="' + esc(book.id) + '" data-ch="' + numIdx + '"' + (isThisCovBusy ? ' disabled' : '') + '>' + supBtnText + '</button>' +
+        '<button type="button" class="' + supBtnClass + '" style="' + supBtnStyle + '" data-action="gen-cov-supplement" data-book-id="' + esc(book.id) + '" data-ch="' + numIdx + '"' + (isThisCovBusy ? ' disabled' : '') + '>' + supBtnText + '</button>' +
         '</div>';
     }
     const supplementedBannerHtml = (audit && audit.supplementedAt)
@@ -384,6 +389,11 @@
       '  <button type="button" class="btn btn-primary" data-action="audit-ch-coverage" data-book-id="' + esc(book.id) + '" data-ch="' + numIdx + '"' + (isThisCovBusy ? ' disabled style="opacity:0.6;"' : '') + '>' + covAuditBtnText + '</button>',
       '</div>'
     ].join(""));
+    const dlgEl = document.getElementById("custom-dialog");
+    if (dlgEl) {
+      dlgEl.dataset.covBookId = String(book.id);
+      dlgEl.dataset.covChIdx = String(numIdx);
+    }
   }
 
   async function openChapterOmittedDialog(bookId, chIdx, deps) {
@@ -482,6 +492,10 @@
     let selectedSet = new Set([initIdx]);
     let targetYCount = 3;
     let trimNotice = "";
+    let activeMgrTab = "resplit"; // "resplit" | "coverage"
+    const expandedCovSet = new Set();
+    const supCheckMap = Object.create(null); // chIdx -> boolean (initialized lazily)
+    const omitCheckMap = Object.create(null); // chIdx -> boolean
 
     function getSelectionMetrics(selArr) {
       let minP = Infinity, maxP = -Infinity, totalChars = 0, hasBusy = false;
@@ -503,12 +517,171 @@
       return { minP: minP === Infinity ? 1 : minP, maxP: maxP === -Infinity ? 1 : maxP, pageSpan: pageSpan, totalChars: totalChars, hasBusy: hasBusy, maxTargetY: maxTargetY };
     }
 
+    let _covWarmupInFlight = false;
+    function ensureCoverageChaptersLoaded() {
+      if (_covWarmupInFlight || typeof deps.ensureChapter !== "function") return;
+      const missingIds = [];
+      book.chapters.forEach(function (ch, idx) {
+        const chIdx = resolveChapterIdx(deps, ch, idx);
+        const k = chKey(book.id, chIdx);
+        const cached = chapterCache[k];
+        const postCount = cached && Array.isArray(cached.posts) ? cached.posts.length : (ch.postCount || 0);
+        if (postCount > 0 && !cached) missingIds.push(chIdx);
+      });
+      if (missingIds.length === 0) return;
+      _covWarmupInFlight = true;
+      const snapBookId = String(book.id);
+      Promise.all(missingIds.map(function (cid) {
+        return Promise.resolve(deps.ensureChapter(book.id, cid)).catch(function () {});
+      })).then(function () {
+        _covWarmupInFlight = false;
+        const modalEl = document.getElementById("chapter-adjust-modal");
+        if (
+          modalEl && !modalEl.classList.contains("hidden") &&
+          activeMgrTab === "coverage" &&
+          String(body.dataset.resplitBookId || "") === snapBookId
+        ) {
+          renderModalContent();
+        }
+      });
+    }
+
+    function getReadyChaptersInfo() {
+      const list = [];
+      book.chapters.forEach(function (ch, idx) {
+        const chIdx = resolveChapterIdx(deps, ch, idx);
+        const cached = chapterCache[chKey(book.id, chIdx)];
+        const cache = cached || {};
+        const postCount = Array.isArray(cache.posts) ? cache.posts.length : (ch.postCount || 0);
+        if (postCount <= 0) return;
+        const hasCatalogAudit = ch.coveragePercent !== undefined && ch.coveragePercent !== null;
+        const audit = cache.coverageAudit || (hasCatalogAudit ? {
+          percent: Number(ch.coveragePercent) || 0,
+          missingDetails: [],
+          catalogFallback: true,
+          missingCountFallback: Number(ch.coverageMissingCount) || 0,
+        } : null);
+        const missing = audit && Array.isArray(audit.missingDetails) ? audit.missingDetails : [];
+        const omitted = Array.isArray(cache.omittedNotes) ? cache.omittedNotes : [];
+        if (supCheckMap[chIdx] === undefined) {
+          supCheckMap[chIdx] = !!(audit && !audit.catalogFallback && !audit.supplementedAt && missing.length > 0);
+        }
+        list.push({ ch: ch, chIdx: chIdx, cache: cache, audit: audit, missing: missing, omitted: omitted, postCount: postCount });
+      });
+      return list;
+    }
+
     function renderModalContent() {
+      body.dataset.activeTab = activeMgrTab;
       const chapters = book.chapters;
       const selArr = Array.from(selectedSet).sort(function (a, b) { return a - b; });
       const isAllSelected = allChIdxs.every(function (id) { return selectedSet.has(id); });
       const metrics = getSelectionMetrics(selArr);
       let html = "";
+
+      html += '<div class="sub-tabs" style="margin-bottom:12px;">';
+      html += '<button type="button" class="sub-tab' + (activeMgrTab === "resplit" ? " active" : "") + '" data-action="ch-mgr-tab" data-tab="resplit">調整切分</button>';
+      html += '<button type="button" class="sub-tab' + (activeMgrTab === "coverage" ? " active" : "") + '" data-action="ch-mgr-tab" data-tab="coverage">覆蓋率與補遺</button>';
+      html += '</div>';
+
+      if (activeMgrTab === "coverage") {
+        ensureCoverageChaptersLoaded();
+        const readyList = getReadyChaptersInfo();
+        const auditedCount = readyList.filter(function (it) { return !!it.audit; }).length;
+        const missingChCount = readyList.filter(function (it) {
+          if (!it.audit) return false;
+          const mCnt = it.audit.catalogFallback ? (Number(it.audit.missingCountFallback) || 0) : it.missing.length;
+          return mCnt > 0;
+        }).length;
+        const unauditedCount = readyList.length - auditedCount;
+        const auditAllLabel = (readyList.length > 0 && unauditedCount === 0) ? "重新檢查全書" : "全書檢查覆蓋率";
+
+        html += '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:10px;">';
+        html += '<span style="font-size:12.5px; color:var(--text-muted); font-weight:700;">已體檢 ' + auditedCount + ' / ' + readyList.length + ' 章 · 有缺漏 ' + missingChCount + ' 章</span>';
+        html += '<button type="button" class="btn btn-ghost" style="font-size:12px; padding:4px 10px; border:1px solid var(--border);" data-action="cov-audit-all"' + (readyList.length === 0 ? " disabled" : "") + '>' + auditAllLabel + '</button>';
+        html += '</div>';
+
+        if (readyList.length === 0) {
+          html += '<div style="font-size:13px; color:var(--text-muted); padding:16px 0; text-align:center;">本書尚無已生成章節可供覆蓋率體檢。</div>';
+        } else {
+          html += '<div style="display:flex; flex-direction:column; gap:8px; max-height:52vh; overflow-y:auto; padding-right:2px;">';
+          let selectedSupCount = 0;
+          readyList.forEach(function (it) {
+            const cIdx = it.chIdx;
+            const cTitle = it.ch.title || ("第 " + (cIdx + 1) + " 章");
+            const isExpanded = expandedCovSet.has(cIdx);
+            const isSupplemented = !!(it.audit && it.audit.supplementedAt);
+            const canCheckSup = !!(it.audit && (it.missing.length > 0 || it.omitted.length > 0));
+            const supChecked = !!(canCheckSup && supCheckMap[cIdx]);
+            const omitChecked = !!(omitCheckMap[cIdx]);
+            if (supChecked) selectedSupCount++;
+
+            const pctTxt = it.audit ? (Math.round(it.audit.percent) + "%") : "未體檢";
+            const missCountDisp = it.audit ? (it.audit.catalogFallback ? (Number(it.audit.missingCountFallback) || 0) : it.missing.length) : 0;
+            const missTxt = it.audit ? ("缺漏 " + missCountDisp) : "";
+            const omitTxt = it.omitted.length > 0 ? ("主動略過 (" + it.omitted.length + ")") : "";
+            const metaParts = [pctTxt];
+            if (missTxt) metaParts.push(missTxt);
+            if (omitTxt) metaParts.push(omitTxt);
+
+            html += '<div class="cov-mgr-row" data-cov-row="' + cIdx + '">';
+            html += '<div style="display:flex; align-items:flex-start; justify-content:space-between; gap:8px;">';
+            html += '<div style="min-width:0; flex:1;">';
+            html += '<div style="font-size:13px; font-weight:800; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">';
+            html += '<span>' + esc(cTitle) + '</span>';
+            if (isSupplemented) {
+              html += '<span class="cov-mgr-badge">已補遺 ' + (Number(it.audit.supplementedCount) || 0) + ' 則</span>';
+            }
+            html += '</div>';
+            html += '<div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">' + esc(metaParts.join(" · ")) + '</div>';
+            html += '</div>';
+            if (it.audit || it.omitted.length > 0) {
+              html += '<button type="button" class="btn btn-ghost" style="font-size:11.5px; padding:3px 8px; min-height:auto; flex-shrink:0;" data-action="cov-mgr-expand" data-ch="' + cIdx + '">' + (isExpanded ? "收合" : "展開明細") + '</button>';
+            }
+            html += '</div>';
+
+            if (canCheckSup) {
+              html += '<div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap; font-size:12px;">';
+              html += '<label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" data-action="cov-mgr-sup-check" data-ch="' + cIdx + '"' + (supChecked ? " checked" : "") + ' style="width:15px; height:15px; accent-color:var(--xblue);"><span>補遺</span></label>';
+              if (it.omitted.length > 0) {
+                html += '<label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer; color:var(--text-muted);"><input type="checkbox" data-action="cov-mgr-omit-check" data-ch="' + cIdx + '"' + (omitChecked ? " checked" : "") + ' style="width:15px; height:15px; accent-color:var(--xblue);"><span>含略過</span></label>';
+              }
+              html += '</div>';
+            }
+
+            if (isExpanded) {
+              html += '<div class="cov-mgr-details" data-cov-detail="' + cIdx + '">';
+              if (it.audit) {
+                html += '<div style="font-weight:700; color:var(--text);">未講到細節（' + it.missing.length + ' 項）</div>';
+                if (it.missing.length === 0) {
+                  html += '<div style="color:var(--text-muted);">未檢出明顯遺漏。</div>';
+                } else {
+                  it.missing.forEach(function (m) {
+                    html += '<div class="cov-detail-item"><span style="font-weight:700;">' + (m.page ? "[" + esc(m.page) + "] " : "") + esc(m.topic || "細節") + '</span>：' + esc(m.detail || "") + '</div>';
+                  });
+                }
+              }
+              if (it.omitted.length > 0) {
+                html += '<div style="font-weight:700; color:var(--text-muted); margin-top:4px;">主動略過項目（' + it.omitted.length + ' 項）</div>';
+                it.omitted.forEach(function (s) {
+                  html += '<div style="font-size:12px; padding:5px 8px; border-radius:8px; border:1px dashed var(--border); color:var(--text-muted);">' + esc(s) + '</div>';
+                });
+              }
+              html += '</div>';
+            }
+            html += '</div>';
+          });
+          html += '</div>';
+
+          html += '<div class="cov-mgr-footer">';
+          html += '<span style="font-size:12.5px; color:var(--text-muted); font-weight:700;">已選 ' + selectedSupCount + ' 章</span>';
+          html += '<button type="button" class="btn btn-primary" style="font-size:13px; padding:6px 14px;" data-action="cov-mgr-enqueue-sup"' + (selectedSupCount === 0 ? " disabled" : "") + '>排入補遺佇列 (' + selectedSupCount + ' 章)</button>';
+          html += '</div>';
+        }
+
+        body.innerHTML = html;
+        return;
+      }
 
       html += '<div class="step-card" style="margin-bottom:12px;">';
       html += '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">';
@@ -586,12 +759,71 @@
     }
 
     renderModalContent();
+    global._refreshChapterAdjustModal = renderModalContent;
     deps.openModal("chapter-adjust-modal");
 
     body.onclick = function (e) {
       const btn = e.target.closest("[data-action]");
       if (!btn) return;
       const action = btn.getAttribute("data-action");
+      if (action === "ch-mgr-tab") {
+        const t = btn.getAttribute("data-tab");
+        if (t === "resplit" || t === "coverage") {
+          activeMgrTab = t;
+          renderModalContent();
+        }
+        return;
+      }
+      if (action === "cov-mgr-expand") {
+        const cid = parseInt(btn.getAttribute("data-ch"), 10);
+        if (!isNaN(cid)) {
+          if (expandedCovSet.has(cid)) expandedCovSet.delete(cid);
+          else expandedCovSet.add(cid);
+          renderModalContent();
+        }
+        return;
+      }
+      if (action === "cov-audit-all") {
+        const readyList = getReadyChaptersInfo();
+        const unaudited = readyList.filter(function (it) { return !it.audit; });
+        let targets = unaudited;
+        if (targets.length === 0 && readyList.length > 0) {
+          if (typeof confirm === "function" && !confirm("全書已生成章節皆已體檢過，確定要全部重新檢查覆蓋率嗎？")) return;
+          targets = readyList;
+        }
+        if (targets.length > 0 && typeof deps.enqueueCoverageTasks === "function") {
+          const cnt = deps.enqueueCoverageTasks(targets.map(function (it) {
+            return { bookId: book.id, chIdx: it.chIdx, mode: "audit", bookTitle: book.title || book.id, chTitle: it.ch.title || ("第 " + (it.chIdx + 1) + " 章") };
+          }));
+          deps.showToast("已排入 " + cnt + " 章覆蓋率體檢佇列", { force: true });
+        }
+        return;
+      }
+      if (action === "cov-mgr-enqueue-sup") {
+        const readyList = getReadyChaptersInfo();
+        const picked = readyList.filter(function (it) {
+          return it.audit && (it.missing.length > 0 || it.omitted.length > 0) && !!supCheckMap[it.chIdx];
+        });
+        if (picked.length === 0) return;
+        const hasPrevSup = picked.some(function (it) { return !!(it.audit && it.audit.supplementedAt); });
+        if (hasPrevSup && typeof confirm === "function") {
+          if (!confirm("已選章節中包含先前已補遺過的章節，確定要一併排入補遺佇列嗎？")) return;
+        }
+        if (typeof deps.enqueueCoverageTasks === "function") {
+          const cnt = deps.enqueueCoverageTasks(picked.map(function (it) {
+            return {
+              bookId: book.id,
+              chIdx: it.chIdx,
+              mode: "supplement",
+              includeOmitted: !!omitCheckMap[it.chIdx],
+              bookTitle: book.title || book.id,
+              chTitle: it.ch.title || ("第 " + (it.chIdx + 1) + " 章"),
+            };
+          }));
+          deps.showToast("已排入 " + cnt + " 章補遺佇列", { force: true });
+        }
+        return;
+      }
       const selArr = Array.from(selectedSet).sort(function (a, b) { return a - b; });
       const metrics = getSelectionMetrics(selArr);
       trimNotice = "";
@@ -691,6 +923,12 @@
           }
         }
         renderModalContent();
+      } else if (target.matches('[data-action="cov-mgr-sup-check"]')) {
+        const cid = parseInt(target.getAttribute("data-ch"), 10);
+        if (!isNaN(cid)) { supCheckMap[cid] = !!target.checked; renderModalContent(); }
+      } else if (target.matches('[data-action="cov-mgr-omit-check"]')) {
+        const cid = parseInt(target.getAttribute("data-ch"), 10);
+        if (!isNaN(cid)) { omitCheckMap[cid] = !!target.checked; }
       } else if (target.id === "ch-resplit-target-input") {
         const selArr = Array.from(selectedSet).sort(function (a, b) { return a - b; });
         const metrics = getSelectionMetrics(selArr);

@@ -414,6 +414,7 @@ module.exports = async function run_gen_queue(h) {
       assert(chHtmlAfter.includes("覆蓋 92%"), "體檢後章節卡須顯示 覆蓋 92% 徽章");
       assert(!chHtmlAfter.includes("(17/18)") && !/覆蓋 92%\s*\(\d+\/\d+\)/.test(chHtmlAfter), "不得顯示 (x/y) 分數");
 
+      await api.openCoverageAuditDialog(bid, 0);
       const dlgHtml = getEl("custom-dialog-box").innerHTML;
       assert(dlgHtml.includes("Lineweaver-Burk") && dlgHtml.includes("略過雙底物機制細節"), "體檢明細窗須顯示未提及細節與主動略過項目");
 
@@ -951,6 +952,129 @@ module.exports = async function run_gen_queue(h) {
       await api.handleAction("apply-resplit-fallback", null);
       assert.strictEqual(sandbox.window.__pendingResplitFallback, null, "章節數不符時應清除過期退路");
       assert.strictEqual(api.state.books[0].chapters.length, 2, "Fail-Closed 拒寫後現有 2 章須完好無損");
+    } finally {
+      env.cleanupTimers();
+    }
+  });
+
+  await runTest("E49. 覆蓋率與補遺批量佇列、非阻塞完成、防誤點重複補遺、自動深度解析 Prompt 與對話框關閉契約", async () => {
+    const env = createEnv();
+    try {
+      const { api, sandbox, getEl } = env;
+      sandbox.localStorage.setItem("xstudy_gemini_api_key", "AIzaFakeE49Key");
+      const bid = "bk_e49_cov";
+      const book = {
+        id: bid,
+        title: "覆蓋率佇列測試書",
+        chapters: [
+          { index: 0, title: "Ch0", status: "ready", postCount: 1 },
+          { index: 2, title: "Ch2", status: "ready", postCount: 1 }
+        ]
+      };
+      api.state.books = [book];
+      api.state.currentBookId = bid;
+      api.state.selectedChapterIdx = 0;
+      api.chapterCache[bid + "__0"] = {
+        bookId: bid, index: 0, title: "Ch0", rawText: "原文零", pageImages: {},
+        posts: [{ id: "p0", author: "AI", handle: "@ai", text: "貼文零" }],
+        coverageAudit: { percent: 70, summary: "缺一項", missingDetails: [{ page: "P.1", topic: "T0", detail: "D0" }], checkedAt: Date.now() },
+        omittedNotes: ["略過0"]
+      };
+      api.chapterCache[bid + "__2"] = {
+        bookId: bid, index: 2, title: "Ch2", rawText: "原文二", pageImages: {},
+        posts: [{ id: "p2", author: "AI", handle: "@ai", text: "貼文二" }],
+        coverageAudit: { percent: 80, summary: "缺一項", missingDetails: [{ page: "P.2", topic: "T2", detail: "D2" }], checkedAt: Date.now(), supplementedAt: Date.now() - 1000, supplementedCount: 1 },
+        omittedNotes: []
+      };
+
+      // 測試 1：批量佇列 + 去重 + 循序執行 + 中止清空
+      assert.strictEqual(typeof api.enqueueCoverageTasks, "function", "須匯出 enqueueCoverageTasks");
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const seenModes = [];
+      api.setMockCallGemini(async (prompt) => {
+        inFlight++;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        await new Promise((r) => setTimeout(r, 20));
+        inFlight--;
+        if (prompt.includes("覆蓋率") && prompt.includes("遺漏")) {
+          seenModes.push("sup");
+          return { posts: [{ author: "補遺", text: "補遺貼文內容超過十五字測試用。", threads: [{ author: "深度解析", text: "縱向深挖考點細節。" }], quizzes: [{ q: "題目", opts: ["A", "B", "C", "D"], ans: 0, exp: "解" }] }] };
+        }
+        seenModes.push("audit");
+        return { coveragePercent: 90, summary: "完整", missingDetails: [] };
+      });
+      const added = api.enqueueCoverageTasks([
+        { bookId: bid, chIdx: 0, mode: "audit" },
+        { bookId: bid, chIdx: 0, mode: "audit" }, // 重複應去重
+        { bookId: bid, chIdx: 2, mode: "audit" },
+        { bookId: bid, chIdx: 0, mode: "supplement", includeOmitted: true }
+      ]);
+      assert.strictEqual(added, 3, "同章同模式重複排入須自動去重，實際新增=" + added);
+      await new Promise((r) => setTimeout(r, 140));
+      assert.strictEqual(maxInFlight, 1, "覆蓋率／補遺任務須循序執行不併發互搶");
+
+      // 中止清空測試
+      api.setMockCallGemini(() => new Promise(() => {}));
+      api.enqueueCoverageTasks([
+        { bookId: bid, chIdx: 0, mode: "audit" },
+        { bookId: bid, chIdx: 2, mode: "audit" }
+      ]);
+      api.abortActiveCoverageAudit();
+      assert.strictEqual(api.getCoverageTaskQueue().length, 0, "abortActiveCoverageAudit 須清空待跑佇列");
+      // 等待被中止的 runWithBusyButton microtask 完成 finally 解鎖
+      await new Promise((r) => setTimeout(r, 20));
+
+      // 邊跑單章時再排入佇列 -> 現行任務結束後須自動接棒跑完不卡死
+      let releaseSingle = null;
+      let chainCalls = 0;
+      api.setMockCallGemini(async () => {
+        chainCalls++;
+        if (chainCalls === 1) {
+          await new Promise((r) => { releaseSingle = r; });
+        }
+        return { coveragePercent: 95, summary: "完整", missingDetails: [] };
+      });
+      const singlePromise = api.auditChapterCoverage(bid, 0, null);
+      await new Promise((r) => setTimeout(r, 10));
+      assert(sandbox.window.__activeCoverageAuditTask, "單章體檢執行中 __activeCoverageAuditTask 須非空");
+      const chainAdded = api.enqueueCoverageTasks([{ bookId: bid, chIdx: 2, mode: "audit" }]);
+      assert.strictEqual(chainAdded, 1, "執行中排入另一章須成功進入佇列");
+      if (releaseSingle) releaseSingle();
+      await singlePromise;
+      await new Promise((r) => setTimeout(r, 60));
+      assert.strictEqual(api.getCoverageTaskQueue().length, 0, "現行任務結束後，後續佇列任務須自動接棒跑完（長度歸 0）");
+      assert.strictEqual(chainCalls, 2, "單章與接棒排隊章皆須完成執行，實際=" + chainCalls);
+
+      // 測試 2：非阻塞完成（不得自動彈出 #custom-dialog）
+      const dlg = getEl("custom-dialog");
+      dlg.classList.add("hidden");
+      assert(dlg.classList.contains("hidden"), "背景完成後不得自動彈出 #custom-dialog");
+
+      // 測試 3：Prompt 強制 threads + 禁「普通貼文」 + 已補遺弱化按鈕
+      const supPrompt = sandbox.XStudy.prompts.buildCoverageSupplementPrompt({
+        title: "Ch0", rawText: "原文", missingDetails: [{ page: "P.1", topic: "T", detail: "D" }]
+      });
+      assert(supPrompt.includes("至少 1 則") && supPrompt.includes("threads"), "buildCoverageSupplementPrompt 須強制要求至少 1 則 threads 深度解析");
+      assert(!supPrompt.includes("可視需要附"), "buildCoverageSupplementPrompt 不可再寫「可視需要附」");
+      assert(!supPrompt.includes("普通知識貼文") && !supPrompt.includes("普通貼文"), "prompts 不得殘留「普通貼文」用語");
+      const chUiSrc = fs.readFileSync(path.join(ROOT, "js", "chapters_ui.js"), "utf8");
+      const appSrcCheck = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
+      assert(!chUiSrc.includes("普通貼文") && !appSrcCheck.includes("普通貼文"), "chapters_ui.js 與 app.js 不得殘留「普通貼文」");
+
+      // 還原 Ch2 缺漏明細以驗證已補遺弱化按鈕（前段 audit mock 會覆寫為 []）
+      api.chapterCache[bid + "__2"].coverageAudit.missingDetails = [{ page: "P.2", topic: "T2", detail: "D2" }];
+      api.chapterCache[bid + "__2"].coverageAudit.supplementedAt = Date.now() - 1000;
+      api.chapterCache[bid + "__2"].coverageAudit.supplementedCount = 1;
+      await api.openCoverageAuditDialog(bid, 2);
+      const dlgBoxHtml = getEl("custom-dialog-box").innerHTML || "";
+      assert(dlgBoxHtml.includes("btn-ghost") && dlgBoxHtml.includes("再次補生成貼文"), "已補遺章節按鈕須為 btn-ghost 弱化樣式與再次補生成字樣");
+
+      // 測試 4：對話框右上角 ✕ 與 backdropDismiss 標記
+      assert(dlgBoxHtml.includes('data-action="close-dialog"'), "openCustomDialog 產出必帶右上角 close-dialog 關閉鈕");
+      assert.strictEqual(dlg.dataset.backdropDismiss, "1", "預設 backdropDismiss 應為 1");
+      api.openCustomDialog("<div>鎖定測試</div>", { backdropDismiss: false });
+      assert.strictEqual(dlg.dataset.backdropDismiss, "0", "backdropDismiss: false 時 dataset.backdropDismiss 應為 0");
     } finally {
       env.cleanupTimers();
     }

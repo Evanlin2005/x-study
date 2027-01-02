@@ -342,9 +342,24 @@
       );
     }
 
+    const covQueue = Array.isArray(d.coverageTaskQueue) ? d.coverageTaskQueue : [];
     if (covTask) {
       const cSec = Math.max(0, Math.floor((Date.now() - covTask.startedAt) / 1000));
-      parts.push('<div style="border:1px solid var(--xblue);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">' + escapeHtml(covTask.label || "覆蓋率體檢中") + ' · <span data-cov-live-sec="1">' + cSec + 's</span></div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml((covTask.bookTitle || covTask.bookId || "") + (covTask.chTitle ? " - " + covTask.chTitle : "")) + '</div><div style="font-size:12px;color:var(--muted);">階段：' + escapeHtml(covTask.stage || "處理中") + '</div></div><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;color:#e0245e;flex-shrink:0;" data-action="abort-coverage-audit">中止</button></div>');
+      const modeLabel = covTask.mode === "supplement" ? "補遺" : "體檢";
+      parts.push('<div style="border:1px solid var(--xblue);border-radius:12px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;"><div style="font-size:12px;color:var(--xblue);font-weight:700;">' + escapeHtml(covTask.label || ("覆蓋率" + modeLabel + "中")) + ' · <span data-cov-live-sec="1">' + cSec + 's</span></div><div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml((covTask.bookTitle || covTask.bookId || "") + (covTask.chTitle ? " - " + covTask.chTitle : "")) + '</div><div style="font-size:12px;color:var(--muted);">階段：' + escapeHtml(covTask.stage || "處理中") + '</div></div><button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:12px;color:#e0245e;flex-shrink:0;" data-action="abort-coverage-audit">中止</button></div>');
+    }
+    if (covQueue.length > 0) {
+      const covRows = covQueue.map(function (t, qi) {
+        const mTag = t.mode === "supplement" ? (t.includeOmitted ? "補遺(含略過)" : "補遺") : "體檢";
+        return '<div style="border:1px solid var(--border);border-radius:10px;padding:7px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">' +
+          '<div style="min-width:0;"><span style="color:var(--xblue);font-weight:700;margin-right:6px;">' + escapeHtml(mTag) + '</span>' +
+          '<span style="font-weight:600;">' + escapeHtml((t.bookTitle || t.bookId || "") + (t.chTitle ? " - " + t.chTitle : "")) + '</span></div>' +
+          '<button type="button" class="btn btn-ghost" style="padding:2px 8px;font-size:11.5px;flex-shrink:0;" data-action="remove-cov-queue-item" data-idx="' + qi + '">移除</button>' +
+          '</div>';
+      }).join("");
+      parts.push('<div style="display:flex;flex-direction:column;gap:6px;"><div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:700;color:var(--muted);"><span>待執行覆蓋率／補遺（' + covQueue.length + '）</span>' +
+        (!covTask ? '<button type="button" class="btn btn-ghost" style="padding:2px 8px;font-size:11.5px;color:#e0245e;" data-action="abort-coverage-audit">清空</button>' : "") +
+        '</div>' + covRows + '</div>');
     }
 
     if (activeGenTask) {
