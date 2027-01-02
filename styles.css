@@ -1093,6 +1093,7 @@
       box-sizing: border-box;
     }
     .lb-slide-stage {
+      position: relative;
       flex: 1;
       min-height: 0;
       width: 100%;
@@ -1102,6 +1103,29 @@
       padding: 12px 16px;
       box-sizing: border-box;
       overflow: hidden;
+    }
+    .lb-vector-overlay {
+      position: absolute;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.1s ease;
+      z-index: 2;
+    }
+    .lb-vector-status {
+      font-size: 11px;
+      font-weight: 700;
+      color: #fff;
+      background: rgba(0, 0, 0, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      border-radius: 999px;
+      padding: 2px 8px;
+      flex-shrink: 0;
+      white-space: nowrap;
+      display: none;
+    }
+    .lb-vector-status.is-visible {
+      display: inline-flex;
+      align-items: center;
     }
     .lightbox-img {
       max-width: 100%;

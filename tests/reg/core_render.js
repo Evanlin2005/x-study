@@ -1339,4 +1339,137 @@ module.exports = async function run_core_render(h) {
       cleanupTimers();
     }
   });
+
+  await runTest("E56. 本機獨立 PDF 金庫（PdfVault）與燈箱視口局部向量重繪契約", async () => {
+    const { sandbox, cleanupTimers } = createEnv();
+    try {
+      const pdfVault = sandbox.XStudy && sandbox.XStudy.pdfVault;
+      assert(pdfVault, "globalThis.XStudy.pdfVault 須存在");
+      assert.strictEqual(typeof pdfVault.computeContainImageRect, "function", "須匯出 computeContainImageRect");
+      assert.strictEqual(typeof pdfVault.computeViewportRenderPlan, "function", "須匯出 computeViewportRenderPlan");
+      assert.strictEqual(typeof pdfVault.selectLruEvictions, "function", "須匯出 selectLruEvictions");
+
+      // 1) computeContainImageRect：直向圖放寬螢幕（左右留白）
+      const rPortrait = pdfVault.computeContainImageRect({ left: 0, top: 0, width: 800, height: 600 }, 500, 1000);
+      assert(Math.abs(rPortrait.width - 300) <= 0.5, "直向圖放寬螢幕 width 應為 300，實際=" + rPortrait.width);
+      assert(Math.abs(rPortrait.height - 600) <= 0.5, "直向圖放寬螢幕 height 應為 600，實際=" + rPortrait.height);
+      assert(Math.abs(rPortrait.left - 250) <= 0.5, "直向圖放寬螢幕 left 應為 250，實際=" + rPortrait.left);
+      assert(Math.abs(rPortrait.top - 0) <= 0.5, "直向圖放寬螢幕 top 應為 0，實際=" + rPortrait.top);
+
+      // 2) computeContainImageRect：橫向圖放窄螢幕（上下留白）
+      const rLandscape = pdfVault.computeContainImageRect({ left: 10, top: 20, width: 400, height: 800 }, 1000, 500);
+      assert(Math.abs(rLandscape.width - 400) <= 0.5, "橫向圖放窄螢幕 width 應為 400，實際=" + rLandscape.width);
+      assert(Math.abs(rLandscape.height - 200) <= 0.5, "橫向圖放窄螢幕 height 應為 200，實際=" + rLandscape.height);
+      assert(Math.abs(rLandscape.left - 10) <= 0.5, "橫向圖放窄螢幕 left 應為 10，實際=" + rLandscape.left);
+      assert(Math.abs(rLandscape.top - 320) <= 0.5, "橫向圖放窄螢幕 top 應為 320，實際=" + rLandscape.top);
+
+      // 3) computeViewportRenderPlan：5x 與 10x 極端放大嚴守硬體安全上限
+      for (const mult of [5, 10]) {
+        const plan = pdfVault.computeViewportRenderPlan({
+          imgRect: { left: -400, top: -600, width: 600 * mult, height: 800 * mult },
+          stageRect: { left: 0, top: 0, width: 390, height: 700 },
+          pageWidth: 600,
+          pageHeight: 800,
+          dpr: 3,
+          maxCanvasDim: 4096,
+          maxCanvasPixels: 6000000,
+        });
+        assert(plan, mult + "x 可視交集不應為 null");
+        assert(plan.canvasW > 0 && plan.canvasW <= 4096, mult + "x canvasW 超限: " + plan.canvasW);
+        assert(plan.canvasH > 0 && plan.canvasH <= 4096, mult + "x canvasH 超限: " + plan.canvasH);
+        assert(plan.canvasW * plan.canvasH <= 6000000, mult + "x canvas 面積超限: " + (plan.canvasW * plan.canvasH));
+        assert(Array.isArray(plan.transform) && plan.transform.length === 6, "transform 須為 6 元素矩陣");
+        assert(plan.cssWidth > 0 && plan.cssHeight > 0, "css 尺寸須大於 0");
+      }
+
+      // 移出視口回傳 null
+      const planOut = pdfVault.computeViewportRenderPlan({
+        imgRect: { left: 1000, top: 1000, width: 300, height: 400 },
+        stageRect: { left: 0, top: 0, width: 390, height: 700 },
+        pageWidth: 600,
+        pageHeight: 800,
+        dpr: 2,
+      });
+      assert.strictEqual(planOut, null, "圖片完全移出視口時須回傳 null");
+
+      // 4) selectLruEvictions：300MB LRU 淘汰最舊且保護 protectBookId
+      const MB = 1024 * 1024;
+      const evictIds = pdfVault.selectLruEvictions([
+        { bookId: "b_old_protected", size: 120 * MB, lastAccessAt: 100 },
+        { bookId: "b_oldest", size: 100 * MB, lastAccessAt: 200 },
+        { bookId: "b_mid", size: 100 * MB, lastAccessAt: 300 },
+        { bookId: "b_new", size: 100 * MB, lastAccessAt: 400 },
+      ], 300 * MB, "b_old_protected");
+      assert(!evictIds.includes("b_old_protected"), "絕不得淘汰 protectBookId");
+      assert(evictIds.includes("b_oldest"), "須優先淘汰最舊未受保護的 b_oldest");
+      assert(evictIds.includes("b_mid"), "總量 420MB 淘汰 b_oldest(100) 後仍為 320MB，須續汰 b_mid");
+
+      // 5) 靜態與連動契約檢查
+      assert(htmlSrc.includes("js/pdf_vault.js?v=162"), "index.html 須載入 js/pdf_vault.js?v=162");
+      assert(swSrc.includes("./js/pdf_vault.js"), "sw.js PRECACHE_ASSETS 須包含 ./js/pdf_vault.js");
+      const appCode = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
+      assert(appCode.includes("pdfVault.delete("), "deleteBookCompletely 須連動呼叫 pdfVault.delete");
+      assert(appCode.includes("pdfVault.clearAll("), "confirmResetAll 須連動呼叫 pdfVault.clearAll");
+      assert(appCode.includes("_pdfBlob"), "上傳流程須保留原始 PDF Blob（_pdfBlob）");
+      const openBookIdx = appCode.indexOf("async function openBookById(");
+      const openBookBlock = openBookIdx >= 0 ? appCode.slice(openBookIdx, openBookIdx + 1200) : "";
+      assert(openBookBlock.includes("prewarmLocalPdfForBook("), "openBookById 須背景呼叫 prewarmLocalPdfForBook");
+      const prewarmIdx = appCode.indexOf("async function prewarmLocalPdfForBook(");
+      const prewarmBlock = prewarmIdx >= 0 ? appCode.slice(prewarmIdx, prewarmIdx + 700) : "";
+      assert(prewarmBlock.includes("vault.has(") && prewarmBlock.indexOf("vault.has(") < prewarmBlock.indexOf("vault.acquireDoc("), "prewarmLocalPdfForBook 須先查 vault.has() 才呼叫 acquireDoc()");
+
+      // 6) 審核補丁斷言：雙表 meta 分離、get() 不對 pdfs 寫入、白底防重影、acquireDoc 同書併發去重
+      assert.strictEqual(pdfVault.META_STORE, "meta", "pdfVault 須拆出獨立 META_STORE='meta'");
+      const pvSrc = fs.readFileSync(path.join(ROOT, "js", "pdf_vault.js"), "utf8");
+      const getFnStart = pvSrc.indexOf("async function get(bookId)");
+      const getFnBlock = getFnStart >= 0 ? pvSrc.slice(getFnStart, getFnStart + 900) : "";
+      assert(getFnBlock.includes('transaction([STORE_NAME], "readonly")'), "get() 須以 readonly 讀取 pdfs store");
+      assert(!getFnBlock.includes("store.put("), "get() 絕不得對 pdfs store 執行 put() 重寫大 Blob");
+
+      const lbSrc = fs.readFileSync(path.join(ROOT, "js", "lightbox_gestures.js"), "utf8");
+      assert(lbSrc.includes('fillStyle = "#ffffff"') && lbSrc.includes("fillRect(0, 0, plan.canvasW, plan.canvasH)"), "lightbox 向量疊層 render 前須鋪設 #ffffff 白底防重影");
+
+      // 模擬同書併發呼叫 acquireDoc 兩次，僅得觸發 1 次 getDocument
+      let getDocCalls = 0;
+      const fakeBlob = { size: 16, arrayBuffer: async () => new ArrayBuffer(16) };
+      const fakeDb = {
+        transaction: () => {
+          const storeObj = {
+            get: () => {
+              const r = { result: { bookId: "dedupe_b", blob: fakeBlob }, onsuccess: null, onerror: null };
+              setTimeout(() => r.onsuccess && r.onsuccess(), 5);
+              return r;
+            },
+            put: () => {},
+          };
+          return { objectStore: () => storeObj };
+        },
+      };
+      sandbox.indexedDB = {
+        open: () => {
+          const r = { result: fakeDb, onupgradeneeded: null, onsuccess: null, onerror: null };
+          setTimeout(() => r.onsuccess && r.onsuccess(), 0);
+          return r;
+        },
+      };
+      const fakeEnsurePdfJs = async () => ({
+        getDocument: () => {
+          getDocCalls++;
+          return {
+            promise: new Promise((res) => setTimeout(() => res({ numPages: 1, destroy: () => {} }), 25)),
+          };
+        },
+      });
+      const [doc1, doc2] = await Promise.all([
+        pdfVault.acquireDoc("dedupe_b", fakeEnsurePdfJs),
+        pdfVault.acquireDoc("dedupe_b", fakeEnsurePdfJs),
+      ]);
+      assert.strictEqual(getDocCalls, 1, "acquireDoc 同書併發兩次只得觸發 1 次 getDocument，實際=" + getDocCalls);
+      assert(doc1 && doc1 === doc2, "同書併發呼叫須共用同一份 PDFDocumentProxy");
+      assert.strictEqual(pdfVault.getActiveBookId(), "dedupe_b", "getActiveBookId 須回傳目前活躍書 ID");
+      pdfVault.releaseDoc(true);
+    } finally {
+      cleanupTimers();
+    }
+  });
 };

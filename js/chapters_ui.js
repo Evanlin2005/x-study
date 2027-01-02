@@ -586,6 +586,30 @@
       html += '<button type="button" class="sub-tab' + (activeMgrTab === "coverage" ? " active" : "") + '" data-action="ch-mgr-tab" data-tab="coverage">覆蓋率與補遺</button>';
       html += '</div>';
 
+      html += '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; border:1px solid var(--border); border-radius:10px; background:var(--bg-soft); margin-bottom:10px;">';
+      html += '<span id="ch-mgr-pdf-status" style="font-size:12px; color:var(--text-muted);">原 PDF 向量快取：檢查中...</span>';
+      html += '<button id="ch-mgr-pdf-btn" type="button" class="btn btn-ghost" style="font-size:12px; padding:4px 10px; border:1px solid var(--border); flex-shrink:0;" data-action="bind-book-pdf" data-book-id="' + esc(book.id) + '">補綁原 PDF</button>';
+      html += '</div>';
+      const pdfVaultMod = global.XStudy && global.XStudy.pdfVault;
+      if (pdfVaultMod && typeof pdfVaultMod.getMeta === "function") {
+        const snapBid = String(book.id);
+        Promise.resolve(pdfVaultMod.getMeta(snapBid)).then(function (meta) {
+          const stEl = document.getElementById("ch-mgr-pdf-status");
+          const btEl = document.getElementById("ch-mgr-pdf-btn");
+          if (!stEl || String(body.dataset.resplitBookId || "") !== snapBid) return;
+          if (meta) {
+            const mb = (Number(meta.size || 0) / (1024 * 1024)).toFixed(1);
+            stEl.textContent = "原 PDF 向量高清已就緒（" + (meta.pageCount || "?") + " 頁 · " + mb + " MB）";
+            if (btEl) btEl.textContent = "更換原 PDF";
+          } else {
+            stEl.textContent = "尚未綁定原 PDF（燈箱放大僅顯示點陣圖）";
+            if (btEl) btEl.textContent = "補綁原 PDF";
+          }
+        }).catch(function (err) {
+          console.error("[PdfVault] 讀取章節管理 PDF 狀態失敗:", err);
+        });
+      }
+
       if (activeMgrTab === "coverage") {
         ensureCoverageChaptersLoaded();
         const readyList = getReadyChaptersInfo();

@@ -8,6 +8,7 @@ var PRECACHE_ASSETS = [
   "./js/prompts.js",
   "./js/gemini_client.js",
   "./js/pdf_split.js",
+  "./js/pdf_vault.js",
   "./js/post_render.js",
   "./js/lightbox_gestures.js",
   "./js/quiz_reels.js",

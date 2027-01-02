@@ -599,6 +599,16 @@
             <div id="time-machine-list" style="display:flex; flex-direction:column; gap:6px;"></div>
           </div>
 
+          <div class="step-card" id="pdf-vault-card" style="padding:14px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <div>
+                <div style="font-weight:800; font-size:13.5px;">原 PDF 高清快取（僅存本機）</div>
+                <div id="pdf-vault-stats" style="font-size:12px; color:var(--text-muted); margin-top:2px;">原 PDF 高清快取：0 本（0.0 MB / 300 MB）</div>
+              </div>
+              <button class="btn btn-ghost" style="padding:5px 10px; font-size:12px; flex-shrink:0;" data-action="clear-pdf-vault" type="button">清除原 PDF 快取</button>
+            </div>
+          </div>
+
           <!-- 可折疊的 4 步驟 Google Apps Script 部署精靈 -->
           <details id="gas-wizard-details" class="step-card" open style="display:none; padding:14px;">
             <summary style="font-weight:800; font-size:13.5px; cursor:pointer; list-style:none; display:flex; justify-content:space-between; align-items:center; user-select:none;">
@@ -923,6 +933,7 @@
   <script src="js/prompts.js?v=162"></script>
   <script src="js/gemini_client.js?v=162"></script>
   <script src="js/pdf_split.js?v=162"></script>
+  <script src="js/pdf_vault.js?v=162"></script>
   <script src="js/post_render.js?v=162"></script>
   <script src="js/lightbox_gestures.js?v=162"></script>
   <script src="js/quiz_reels.js?v=162"></script>

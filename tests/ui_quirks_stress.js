@@ -3057,6 +3057,169 @@ const CASES = [
       }
     },
   },
+  {
+    id: "Q37",
+    name: "本機 PDF 金庫（補綁／快取清理）與燈箱視口局部向量重繪活路徑",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser, { width: 390, height: 844 });
+      try {
+        const mockPdfJsStub = `
+          (function () {
+            window.pdfjsLib = {
+              GlobalWorkerOptions: {},
+              OPS: {},
+              getDocument: function (cfg) {
+                return {
+                  promise: Promise.resolve({
+                    numPages: 2,
+                    destroy: function () {},
+                    getPage: async function (p) {
+                      return {
+                        getViewport: function (opts) {
+                          const s = (opts && opts.scale) || 1;
+                          return { width: 600 * s, height: 400 * s, scale: s };
+                        },
+                        render: function (params) {
+                          const ctx = params && params.canvasContext;
+                          if (ctx && ctx.fillRect) {
+                            ctx.fillStyle = "#1d9bf0";
+                            ctx.fillRect(0, 0, 20, 20);
+                          }
+                          return {
+                            cancel: function () {},
+                            promise: Promise.resolve(),
+                          };
+                        },
+                      };
+                    },
+                  }),
+                };
+              },
+            };
+          })();
+        `;
+        await page.route("**/*pdf.min.js*", (route) =>
+          route.fulfill({ status: 200, contentType: "application/javascript", body: mockPdfJsStub })
+        );
+        await page.addInitScript(mockPdfJsStub);
+
+        const svgImg =
+          "data:image/svg+xml;utf8," +
+          encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#111"/><text x="50%" y="50%" fill="#fff" font-size="36" text-anchor="middle">VECTOR_TEST</text></svg>');
+        const b = makeBook("q37_b", "向量高清專書", [0]);
+        b.chapters[0].startPage = 1;
+        b.chapters[0].endPage = 2;
+        b.chapters[0].visualPages = [1];
+        b.chapters[0].scannedPages = [];
+        const chs = makeChapters([b]);
+        chs["q37_b__0"].pageImages = { "1": svgImg };
+        chs["q37_b__0"].posts = [{
+          id: "q37_p0",
+          author: "AI",
+          handle: "@ai",
+          sourcePage: 1,
+          sourcePages: [1],
+          needsImage: true,
+          imageCaption: "向量機制圖",
+          imageGuides: [{ page: 1, caption: "向量機制圖", guide: "測試放大向量高清疊層。" }],
+          text: "點擊放大超過 1.6x 應顯示向量高清。",
+        }];
+
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: { xstudy_mute_toasts: "0" },
+          profile: { currentBookId: "q37_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('article.tweet-card[data-post-id="q37_p0"]', { state: "visible", timeout: 8000 });
+
+        // 1) 進章節管理補綁原 PDF
+        await page.locator('.tab-btn[data-tab="chapters"]').click();
+        await page.locator('button[data-action="open-chapter-resplit"]').first().waitFor({ state: "visible", timeout: 5000 });
+        await page.locator('button[data-action="open-chapter-resplit"]').first().click();
+        await page.waitForSelector("#chapter-adjust-modal:not(.hidden)", { timeout: 5000 });
+        await page.locator('#ch-mgr-pdf-btn').waitFor({ state: "visible", timeout: 4000 });
+        const [fcPdf] = await Promise.all([
+          page.waitForEvent("filechooser"),
+          page.locator("#ch-mgr-pdf-btn").click(),
+        ]);
+        await fcPdf.setFiles([{
+          name: "q37_vector.pdf",
+          mimeType: "application/pdf",
+          buffer: Buffer.from("%PDF-1.4\n%TITLE:Q37Vec\n%%EOF"),
+        }]);
+        await page.waitForFunction(() => {
+          const el = document.getElementById("ch-mgr-pdf-status");
+          return el && el.textContent && el.textContent.includes("向量高清已就緒");
+        }, null, { timeout: 6000 });
+        assert.strictEqual(((await page.locator("#ch-mgr-pdf-btn").textContent()) || "").trim(), "更換原 PDF");
+        await closeModalIfOpen(page, "chapter-adjust-modal");
+
+        // 2) 回首頁開燈箱，以 wheel 放大至 >= 2.0x 驗證向量疊層與狀態膠囊
+        await page.locator('.tab-btn[data-tab="recommend"]').click();
+        await page.waitForSelector('article.tweet-card[data-post-id="q37_p0"] [data-action="open-lightbox"]', { state: "visible", timeout: 5000 });
+        await page.locator('article.tweet-card[data-post-id="q37_p0"] [data-action="open-lightbox"]').first().click();
+        await page.waitForSelector("#lightbox-modal:not(.hidden)", { timeout: 5000 });
+
+        const stageBox = await page.locator(".lightbox-stage").boundingBox();
+        assert(stageBox && stageBox.width > 0, "lightbox-stage 須有可視區域");
+        await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
+        for (let i = 0; i < 6; i++) {
+          await page.mouse.wheel(0, -120);
+        }
+        await page.waitForFunction(() => {
+          const cv = document.querySelector(".lb-slide .lb-vector-overlay");
+          const st = document.getElementById("lb-vector-status");
+          return cv && getComputedStyle(cv).opacity === "1" && cv.width > 0 && cv.height > 0 && st && st.textContent.includes("向量高清");
+        }, null, { timeout: 4000 });
+
+        const vecMetrics = await page.evaluate(() => {
+          const cv = document.querySelector(".lb-slide .lb-vector-overlay");
+          return { w: cv ? cv.width : 0, h: cv ? cv.height : 0, op: cv ? getComputedStyle(cv).opacity : "" };
+        });
+        assert(vecMetrics.w <= 4096 && vecMetrics.h <= 4096 && vecMetrics.w * vecMetrics.h <= 6000000, "canvas 須嚴守安全上限: " + JSON.stringify(vecMetrics));
+
+        // 縮小回 1x 驗證疊層立即隱藏
+        for (let i = 0; i < 10; i++) {
+          await page.mouse.wheel(0, 120);
+        }
+        await page.waitForFunction(() => {
+          const cv = document.querySelector(".lb-slide .lb-vector-overlay");
+          return cv && getComputedStyle(cv).opacity === "0";
+        }, null, { timeout: 2000 });
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#lightbox-modal", { state: "hidden", timeout: 4000 });
+
+        // 3) 進設定 -> 雲端與備份 (#stab-cloud) 驗證 #pdf-vault-card 可見且顯示「1 本」-> 清除並確認 -> 歸零且教材完好
+        await openSettings(page, "cloud");
+        await page.locator("#pdf-vault-card").waitFor({ state: "visible", timeout: 4000 });
+        assert.strictEqual(await page.locator("#pdf-vault-card").isVisible(), true, "#pdf-vault-card 須真實可見");
+        await page.waitForFunction(() => {
+          const el = document.getElementById("pdf-vault-stats");
+          return el && el.textContent && el.textContent.includes("1 本");
+        }, null, { timeout: 4000 });
+        await page.locator('#stab-cloud button[data-action="clear-pdf-vault"]').click();
+        await page.waitForSelector("#custom-dialog:not(.hidden)", { timeout: 4000 });
+        await page.locator('#custom-dialog button[data-action="confirm-clear-pdf-vault"]').click();
+        await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 4000 });
+        await page.waitForFunction(() => {
+          const el = document.getElementById("pdf-vault-stats");
+          return el && el.textContent && el.textContent.includes("0 本");
+        }, null, { timeout: 4000 });
+        await closeModalIfOpen(page, "settings-modal");
+
+        const snapAfter = await readIdb(page);
+        assert.strictEqual(snapAfter.books.some((x) => x.id === "q37_b"), true, "清除 PDF 快取不得影響既有教材");
+        assert.strictEqual((snapAfter.chapters.q37_b__0.posts || []).length, 1, "清除 PDF 快取不得影響既有貼文");
+
+        await assertPageHealthy(page);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
 ];
 
 async function main() {

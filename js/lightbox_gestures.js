@@ -25,8 +25,138 @@
     return String(raw || "").trim();
   }
 
+  let _lbVecTimer = null;
+  let _lbVecRenderTask = null;
+  let _lbVecSeq = 0;
+  let _lbVecDeps = null;
+
+  function setVectorStatus(text) {
+    const el = typeof document !== "undefined" ? document.getElementById("lb-vector-status") : null;
+    const topBar = typeof document !== "undefined" ? document.querySelector(".lightbox-top") : null;
+    if (!el) return;
+    if (text) {
+      el.textContent = text;
+      el.classList.add("is-visible");
+      if (topBar) topBar.style.display = "flex";
+    } else {
+      el.textContent = "";
+      el.classList.remove("is-visible");
+      if (topBar) topBar.style.display = topBar._hasBaseContent ? "flex" : "none";
+    }
+  }
+
+  function cancelAndHideVectorOverlay() {
+    if (_lbVecTimer) {
+      clearTimeout(_lbVecTimer);
+      _lbVecTimer = null;
+    }
+    _lbVecSeq++;
+    if (_lbVecRenderTask && typeof _lbVecRenderTask.cancel === "function") {
+      try { _lbVecRenderTask.cancel(); } catch (e) {}
+    }
+    _lbVecRenderTask = null;
+    if (typeof document !== "undefined") {
+      document.querySelectorAll(".lb-vector-overlay").forEach(function (cv) {
+        cv.style.opacity = "0";
+      });
+    }
+    setVectorStatus("");
+  }
+
+  function resetVectorOverlay() {
+    cancelAndHideVectorOverlay();
+  }
+
+  function scheduleVectorRender() {
+    cancelAndHideVectorOverlay();
+    const mySeq = _lbVecSeq;
+    _lbVecTimer = setTimeout(async function () {
+      _lbVecTimer = null;
+      if (mySeq !== _lbVecSeq) return;
+      const modal = typeof document !== "undefined" ? document.getElementById("lightbox-modal") : null;
+      if (!modal || modal.classList.contains("hidden")) return;
+      const stage = document.querySelector(".lightbox-stage");
+      const lbState = stage && stage._lb;
+      const gal = stage && stage._lbGallery;
+      if (!lbState || !gal || !Array.isArray(gal.items)) return;
+      if ((Number(lbState.scale) || 1) < 1.6) return;
+      const curItem = gal.items[gal.index];
+      const pageNum = curItem && Number(curItem.page);
+      if (!pageNum || isNaN(pageNum) || pageNum < 1) return;
+
+      const deps = _lbVecDeps;
+      const pdfVault = (deps && deps.pdfVault) || XS.pdfVault;
+      const book = deps && typeof deps.getCurrentBook === "function" ? deps.getCurrentBook() : null;
+      if (!pdfVault || !book || !book.id) return;
+
+      const isScannedPage = Array.isArray(book.chapters) && book.chapters.some(function (ch) {
+        return Array.isArray(ch.scannedPages) && ch.scannedPages.indexOf(pageNum) >= 0;
+      });
+      if (isScannedPage) {
+        setVectorStatus("掃描原圖");
+        return;
+      }
+
+      const activeImg = document.getElementById("lb-img");
+      const slideStage = activeImg && activeImg.closest ? activeImg.closest(".lb-slide-stage") : null;
+      const overlay = slideStage && slideStage.querySelector ? slideStage.querySelector(".lb-vector-overlay") : null;
+      if (!activeImg || !slideStage || !overlay) return;
+
+      try {
+        const doc = await pdfVault.acquireDoc(book.id, deps && deps.ensurePdfJs);
+        if (mySeq !== _lbVecSeq || !doc) return;
+        const modalNow = document.getElementById("lightbox-modal");
+        if (!modalNow || modalNow.classList.contains("hidden") || !stage._lb || stage._lb.scale < 1.6) return;
+
+        const page = await doc.getPage(pageNum);
+        if (mySeq !== _lbVecSeq || !page) return;
+        const baseVp = page.getViewport({ scale: 1 });
+        const elemRect = activeImg.getBoundingClientRect();
+        const stageRect = slideStage.getBoundingClientRect();
+        const imgRect = pdfVault.computeContainImageRect(elemRect, activeImg.naturalWidth || baseVp.width, activeImg.naturalHeight || baseVp.height);
+        const plan = pdfVault.computeViewportRenderPlan({
+          imgRect: imgRect,
+          stageRect: stageRect,
+          pageWidth: baseVp.width,
+          pageHeight: baseVp.height,
+          dpr: global.devicePixelRatio || 1,
+          maxCanvasDim: 4096,
+          maxCanvasPixels: 6000000,
+        });
+        if (!plan) return;
+
+        overlay.width = plan.canvasW;
+        overlay.height = plan.canvasH;
+        overlay.style.left = plan.cssLeft + "px";
+        overlay.style.top = plan.cssTop + "px";
+        overlay.style.width = plan.cssWidth + "px";
+        overlay.style.height = plan.cssHeight + "px";
+        const ctx = overlay.getContext("2d");
+        if (!ctx) return;
+        ctx.clearRect(0, 0, plan.canvasW, plan.canvasH);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, plan.canvasW, plan.canvasH);
+        const vp = page.getViewport({ scale: plan.viewportScale });
+        const task = page.render({ canvasContext: ctx, viewport: vp, transform: plan.transform });
+        _lbVecRenderTask = task;
+        await task.promise;
+        if (_lbVecRenderTask === task) _lbVecRenderTask = null;
+        if (mySeq !== _lbVecSeq) return;
+        const modalEnd = document.getElementById("lightbox-modal");
+        if (!modalEnd || modalEnd.classList.contains("hidden") || !stage._lb || stage._lb.scale < 1.6) return;
+        overlay.style.opacity = "1";
+        setVectorStatus("向量高清");
+      } catch (err) {
+        if (err && err.name === "RenderingCancelledException") return;
+        console.error("[PdfVault] 燈箱向量重繪失敗:", err);
+      }
+    }, 180);
+  }
+
   function openLightbox(postId, imgGuide, fallbackSrc, triggerBtn, pageNum, deps) {
     deps = deps || {};
+    _lbVecDeps = deps;
+    cancelAndHideVectorOverlay();
     let p = null;
     const posts = typeof deps.getPostsForCurrentBook === "function" ? deps.getPostsForCurrentBook() : [];
     if (posts && posts.length > 0) {
@@ -218,6 +348,13 @@
           cap.innerHTML = "";
         }
       }
+      let vecStatus = topBar.querySelector("#lb-vector-status");
+      if (!vecStatus) {
+        vecStatus = document.createElement("span");
+        vecStatus.id = "lb-vector-status";
+        vecStatus.className = "lb-vector-status";
+        topBar.appendChild(vecStatus);
+      }
       let navWrap = topBar.querySelector(".lb-nav-btns");
       if (items.length > 1) {
         if (!navWrap) {
@@ -244,7 +381,8 @@
       } else if (navWrap) {
         navWrap.style.display = "none";
       }
-      topBar.style.display = (metaPrefix || capText) ? "flex" : "none";
+      topBar._hasBaseContent = Boolean(metaPrefix || capText);
+      topBar.style.display = topBar._hasBaseContent ? "flex" : "none";
     }
 
     function switchGalleryBy(delta) {
@@ -255,6 +393,7 @@
       if (nextIdx < 0 || nextIdx >= gal.items.length) return false;
       gal.index = nextIdx;
       stage._lb = { scale: 1, tx: 0, ty: 0 };
+      cancelAndHideVectorOverlay();
       syncActiveSlideIds(nextIdx);
       applyTrackTransform(nextIdx, 0, true);
       syncLightboxTopBar(gal);
@@ -283,6 +422,10 @@
           closeModalFn("lightbox-modal");
         });
         stageWrap.appendChild(imgEl);
+        const vecCanvas = document.createElement("canvas");
+        vecCanvas.className = "lb-vector-overlay";
+        vecCanvas.setAttribute("aria-hidden", "true");
+        stageWrap.appendChild(vecCanvas);
         slide.appendChild(stageWrap);
 
         const panelEl = document.createElement("div");
@@ -372,6 +515,7 @@
       stage.addEventListener("touchstart", function (e) {
         touchStartedInGuide = isInGuidePanel(e.target);
         if (touchStartedInGuide) { mode = "none"; return; }
+        cancelAndHideVectorOverlay();
         if (e.touches.length >= 2) {
           mode = "pinch";
           const t1 = e.touches[0];
@@ -405,6 +549,7 @@
       stage.addEventListener("touchmove", function (e) {
         if (touchStartedInGuide) return;
         e.preventDefault();
+        cancelAndHideVectorOverlay();
         const img = getActiveImg();
         if (e.touches.length >= 2) {
           if (mode !== "pinch") {
@@ -562,6 +707,7 @@
           }
         }
         mode = "none";
+        if (stage._lb && stage._lb.scale >= 1.6) scheduleVectorRender();
       }, { passive: false });
 
       stage.addEventListener("touchcancel", function () {
@@ -592,6 +738,8 @@
         stage._lb.scale = newScale;
         if (img) img.style.cursor = isZoomedScale(stage._lb.scale) ? "grab" : "";
         applyImgTransform(false);
+        cancelAndHideVectorOverlay();
+        if (newScale >= 1.6) scheduleVectorRender();
       }, { passive: false });
 
       let mousePanning = false;
@@ -616,6 +764,7 @@
         mouseStartTx = stage._lb.tx;
         mouseStartTy = stage._lb.ty;
         if (img) img.style.cursor = "grabbing";
+        cancelAndHideVectorOverlay();
       });
 
       window.addEventListener("mousemove", function (e) {
@@ -635,6 +784,7 @@
         const img = getActiveImg();
         if (img) img.style.cursor = isZoomedScale(stage._lb.scale) ? "grab" : "";
         if (mouseMoved) suppressStageClick = true;
+        if (stage._lb && stage._lb.scale >= 1.6) scheduleVectorRender();
       }
       window.addEventListener("mouseup", endMousePan);
       window.addEventListener("blur", endMousePan);
@@ -680,5 +830,6 @@
     isZoomedScale: isZoomedScale,
     openLightbox: openLightbox,
     toggleLightboxGuide: toggleLightboxGuide,
+    resetVectorOverlay: resetVectorOverlay,
   };
 })(globalThis);

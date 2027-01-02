@@ -4229,6 +4229,14 @@
     if (el) el.classList.add("hidden");
     syncBodyScrollLock();
     if (id === "settings-modal" && typeof syncSettingsQueueTicker === "function") syncSettingsQueueTicker();
+    if (id === "lightbox-modal") {
+      if (globalThis.XStudy && globalThis.XStudy.lightbox && typeof globalThis.XStudy.lightbox.resetVectorOverlay === "function") {
+        globalThis.XStudy.lightbox.resetVectorOverlay();
+      }
+      if (globalThis.XStudy && globalThis.XStudy.pdfVault && typeof globalThis.XStudy.pdfVault.releaseDoc === "function") {
+        globalThis.XStudy.pdfVault.releaseDoc(false);
+      }
+    }
   }
   function openDrawer() {
     updateDrawerInfo();
@@ -4265,6 +4273,7 @@
     syncBodyScrollLock();
   }
   function closeCustomDialog() {
+    _pendingBindPdfFn = null;
     const dlg = document.getElementById("custom-dialog");
     if (dlg) {
       dlg.classList.add("hidden");
@@ -5325,6 +5334,11 @@
     if (Array.isArray(coverageTaskQueue) && coverageTaskQueue.length > 0) {
       coverageTaskQueue = coverageTaskQueue.filter(function (t) { return String(t.bookId) !== String(book.id); });
     }
+    if (globalThis.XStudy && globalThis.XStudy.pdfVault && typeof globalThis.XStudy.pdfVault.delete === "function") {
+      globalThis.XStudy.pdfVault.delete(book.id).catch(function (err) {
+        console.error("[PdfVault] 刪書清除原 PDF 失敗:", err);
+      });
+    }
     const chKeyPrefix = String(book.id) + "__";
     const chaptersArr = Array.isArray(book.chapters) ? book.chapters : [];
     for (let i = 0; i < chaptersArr.length; i++) {
@@ -5701,6 +5715,7 @@
             figureIndex: figureIndex,
             granularity: 2,
             chapters: chs,
+            _pdfBlob: file,
           });
         } else {
           fileProgressMap[fileKey] = file.name + "：不支援的檔案格式：" + ext;
@@ -6167,6 +6182,18 @@
         const chIdx = getChapterIdx(newBook.chapters[j], j);
         await persistChapterAndBook(newBook, chIdx);
       }
+      if (item._pdfBlob && globalThis.XStudy && globalThis.XStudy.pdfVault && typeof globalThis.XStudy.pdfVault.put === "function") {
+        const blobToStore = item._pdfBlob;
+        item._pdfBlob = null;
+        const pdfPageCount = (Array.isArray(item.pages) && item.pages.length) || 0;
+        globalThis.XStudy.pdfVault.put(newBook.id, blobToStore, {
+          fileName: item.fileName || newBook.title,
+          pageCount: pdfPageCount,
+          contentHash: item.contentHash || "",
+        }).catch(function (err) {
+          console.error("[PdfVault] 存入新書原 PDF 失敗:", err);
+        });
+      }
       createdBooks.push(newBook);
     }
 
@@ -6385,7 +6412,25 @@
     if (activeEl && !seenPanels.has(activeEl.id)) activeEl.classList.remove("hidden");
     if (activeTab === "queue" && typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
     else if (typeof syncSettingsQueueTicker === "function") syncSettingsQueueTicker();
-    if (activeTab === "cloud" && typeof renderTimeMachineUI === "function") renderTimeMachineUI();
+    if (activeTab === "cloud") {
+      if (typeof renderTimeMachineUI === "function") renderTimeMachineUI();
+      if (typeof refreshPdfVaultStatsUI === "function") refreshPdfVaultStatsUI();
+    }
+  }
+
+  let _pendingBindPdfFn = null;
+
+  function refreshPdfVaultStatsUI() {
+    const el = document.getElementById("pdf-vault-stats");
+    const vault = globalThis.XStudy && globalThis.XStudy.pdfVault;
+    if (!el || !vault || typeof vault.getStats !== "function") return;
+    vault.getStats().then(function (st) {
+      const mb = (Number((st && st.totalBytes) || 0) / (1024 * 1024)).toFixed(1);
+      const maxMb = Math.round(Number((st && st.maxBytes) || (300 * 1024 * 1024)) / (1024 * 1024));
+      el.textContent = "原 PDF 高清快取：" + ((st && st.count) || 0) + " 本（" + mb + " MB / " + maxMb + " MB）";
+    }).catch(function (err) {
+      console.error("[PdfVault] 更新快取統計失敗:", err);
+    });
   }
 
   function copyGasCode() {
@@ -6809,6 +6854,19 @@
     if (!(opts && opts.skipPersist) && typeof persistIndexOnly === "function") persistIndexOnly();
   }
 
+  async function prewarmLocalPdfForBook(bookId, switchSeq) {
+    try {
+      const vault = globalThis.XStudy && globalThis.XStudy.pdfVault;
+      if (!bookId || !vault || typeof vault.has !== "function" || typeof vault.acquireDoc !== "function") return;
+      const exists = await vault.has(bookId);
+      if (!exists) return;
+      if (window.__bookSwitchSeq !== switchSeq || String(state.currentBookId) !== String(bookId)) return;
+      await vault.acquireDoc(bookId, ensurePdfJs);
+    } catch (e) {
+      console.error("[PdfVault] 預熱失敗:", e);
+    }
+  }
+
   async function openBookById(bookId) {
     if (!bookId) return;
     const mySeq = (window.__bookSwitchSeq = (Number(window.__bookSwitchSeq) || 0) + 1);
@@ -6816,6 +6874,13 @@
       globalThis.XStudy.runtime.resetOnBookSwitch();
     }
     window.__bookSwitchSeq = mySeq;
+    const pv = globalThis.XStudy && globalThis.XStudy.pdfVault;
+    if (pv && typeof pv.getActiveBookId === "function" && typeof pv.releaseDoc === "function") {
+      const prevPdfBookId = pv.getActiveBookId();
+      if (prevPdfBookId && prevPdfBookId !== String(bookId)) {
+        pv.releaseDoc(true);
+      }
+    }
     state.currentBookId = bookId;
     selectDefaultChapterForCurrentBook();
     state.activeTab = "recommend";
@@ -6833,6 +6898,7 @@
       return;
     }
     renderFeed(true);
+    prewarmLocalPdfForBook(bookId, mySeq);
   }
 
   function resolveBookPageLabel(book, pdfPage) {
@@ -6874,6 +6940,9 @@
       renderHighlightText: renderHighlightText,
       splitImgGuide: splitImgGuide,
       formatBookPage: function (pg) { return formatBookPage(getCurrentBook(), pg); },
+      getCurrentBook: getCurrentBook,
+      ensurePdfJs: ensurePdfJs,
+      pdfVault: globalThis.XStudy && globalThis.XStudy.pdfVault,
     });
   }
 
@@ -7436,6 +7505,13 @@
       }
     } catch (e) {
       console.error("[DB] 清空本機資料庫失敗:", e);
+    }
+    try {
+      if (globalThis.XStudy && globalThis.XStudy.pdfVault && typeof globalThis.XStudy.pdfVault.clearAll === "function") {
+        await globalThis.XStudy.pdfVault.clearAll();
+      }
+    } catch (e) {
+      console.error("[PdfVault] 重置清空原 PDF 快取失敗:", e);
     }
     showToast("本機快取已清空，正在重整...");
     setTimeout(function () {
@@ -11033,6 +11109,105 @@
       if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
       showToast("已清除通知紀錄");
     },
+    "bind-book-pdf": function (btn, ds) {
+      const bookId = String((ds && ds.bookId) || state.currentBookId || "");
+      const book = (state.books || []).find(function (b) { return String(b.id) === bookId; });
+      if (!book) return;
+      const oldInput = document.getElementById("bind-book-pdf-input");
+      if (oldInput && oldInput.parentNode) oldInput.parentNode.removeChild(oldInput);
+      const input = document.createElement("input");
+      input.id = "bind-book-pdf-input";
+      input.type = "file";
+      input.accept = ".pdf,application/pdf";
+      input.style.display = "none";
+      input.addEventListener("cancel", function () {
+        if (input.parentNode) input.parentNode.removeChild(input);
+      });
+      input.addEventListener("change", async function () {
+        const file = input.files && input.files[0];
+        if (input.parentNode) input.parentNode.removeChild(input);
+        if (!file) return;
+        const vault = globalThis.XStudy && globalThis.XStudy.pdfVault;
+        if (!vault || typeof vault.put !== "function") return;
+        let pdfPages = 0;
+        try {
+          const pdfjsLib = await ensurePdfJs();
+          const buf = await file.arrayBuffer();
+          const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+          pdfPages = Number(doc.numPages) || 0;
+          if (doc && typeof doc.destroy === "function") {
+            try { doc.destroy(); } catch (e) {}
+          }
+        } catch (err) {
+          console.error("[PdfVault] 檢查補綁 PDF 頁數失敗:", err);
+          showToast("無法解析此 PDF 檔案，請確認未損毀", { level: "error" });
+          return;
+        }
+        const maxBookPage = (book.chapters || []).reduce(function (m, c) {
+          return Math.max(m, Number(c && c.endPage) || 0);
+        }, 0);
+        const doBind = async function () {
+          const ok = await vault.put(book.id, file, {
+            fileName: file.name.replace(/\.[^.]+$/, ""),
+            pageCount: pdfPages,
+            contentHash: book.contentHash || "",
+          });
+          if (ok) {
+            const stEl = document.getElementById("ch-mgr-pdf-status");
+            const btEl = document.getElementById("ch-mgr-pdf-btn");
+            if (stEl) {
+              const mb = (Number(file.size || 0) / (1024 * 1024)).toFixed(1);
+              stEl.textContent = "原 PDF 向量高清已就緒（" + (pdfPages || "?") + " 頁 · " + mb + " MB）";
+            }
+            if (btEl) btEl.textContent = "更換原 PDF";
+            refreshPdfVaultStatsUI();
+            showToast("已綁定原 PDF，燈箱放大超過 1.6x 自動啟用向量高清");
+          } else {
+            showToast("原 PDF 存入本機失敗", { level: "error" });
+          }
+        };
+        if (maxBookPage > 0 && pdfPages > 0 && Math.abs(pdfPages - maxBookPage) > 2) {
+          _pendingBindPdfFn = doBind;
+          openCustomDialog([
+            '<div style="font-size:16px; font-weight:800;">確認補綁原 PDF</div>',
+            '<div style="font-size:13px; color:var(--text-muted); line-height:1.6;">所選 PDF 共 <b>' + pdfPages + '</b> 頁，與本書紀錄最高頁碼（<b>' + maxBookPage + '</b> 頁）不一致，可能選錯檔案。確定仍要綁定嗎？</div>',
+            '<div class="grid-2">',
+            '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
+            '  <button class="btn btn-primary" data-action="confirm-bind-book-pdf" type="button">仍要綁定</button>',
+            '</div>',
+          ].join(""));
+        } else {
+          await doBind();
+        }
+      });
+      document.body.appendChild(input);
+      input.click();
+    },
+    "confirm-bind-book-pdf": async function () {
+      const fn = _pendingBindPdfFn;
+      _pendingBindPdfFn = null;
+      closeCustomDialog();
+      if (typeof fn === "function") await fn();
+    },
+    "clear-pdf-vault": function () {
+      openCustomDialog([
+        '<div style="font-size:16px; font-weight:800;">清除原 PDF 高清快取</div>',
+        '<div style="font-size:13px; color:var(--text-muted); line-height:1.6;">將清空本機儲存的所有原 PDF 向量檔，但<b>保留全部教材、章節、貼文與點陣圖</b>。清除後燈箱放大超過 1.6x 會退回點陣圖，日後仍可重新補綁。</div>',
+        '<div class="grid-2">',
+        '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
+        '  <button class="btn btn-danger" data-action="confirm-clear-pdf-vault" type="button">確認清除</button>',
+        '</div>',
+      ].join(""));
+    },
+    "confirm-clear-pdf-vault": async function () {
+      closeCustomDialog();
+      const vault = globalThis.XStudy && globalThis.XStudy.pdfVault;
+      if (vault && typeof vault.clearAll === "function") {
+        await vault.clearAll();
+      }
+      refreshPdfVaultStatsUI();
+      showToast("已清除所有本機原 PDF 快取");
+    },
     "confirm-rename-staged": function (btn, ds) {
       const idx = parseInt(ds.sidx, 10);
       const inp = document.getElementById("rename-staged-input");
@@ -11633,7 +11808,14 @@
     "close-dialog": function (btn, ds) { closeCustomDialog(); },
     "open-settings": function (btn, ds) {
       openModal("settings-modal");
-      if (ds.stab) switchStab(ds.stab);
+      if (ds.stab) {
+        switchStab(ds.stab);
+      } else {
+        const cloudEl = document.getElementById("stab-cloud");
+        if (cloudEl && !cloudEl.classList.contains("hidden") && typeof refreshPdfVaultStatsUI === "function") {
+          refreshPdfVaultStatsUI();
+        }
+      }
       closeDrawer();
     
     },
