@@ -1496,7 +1496,32 @@ module.exports = async function run_core_render(h) {
       assert(outPos.includes("<strong>第一級</strong>"), "清單內的 **第一級** 粗體須完好保留，實際=" + outPos);
       assert(outPos.includes("一、第一段：疾病易感期") && outPos.includes("關鍵機制") && outPos.includes("第二級：項目內容") && outPos.includes("補充條列：細節"), "所有標題與項目文字須完整保留");
 
-      // 負例：數學公式內的 * 原封不動保留不被誤轉
+      // 正例（12E 全類擴充）：行內反引號、圍欄程式碼、行首引用、刪除線、底線粗體、獨立分隔線
+      const mdExtInput = [
+        "核心概念是 `field axioms (域公理)`，一定要分清楚。",
+        "```text",
+        "步驟一：先確認封閉性",
+        "```",
+        "> 關鍵提醒：乘法單位元素不可為 0",
+        "修正 ~~舊觀念~~ 並記住 __核心重點__。",
+        "---",
+        "收尾段落。",
+      ].join("\n");
+      const outExt = pr.renderHighlightText(mdExtInput);
+      const plainExt = outExt.replace(/<[^>]+>/g, "\n");
+      assert(!outExt.includes("`"), "輸出 HTML 不得殘留裸露反引號，實際=" + outExt);
+      assert(!outExt.includes("~~"), "輸出 HTML 不得殘留裸露 ~~，實際=" + outExt);
+      assert(!outExt.includes("__"), "輸出 HTML 不得殘留裸露 __，實際=" + outExt);
+      assert(!/(?:^|\n)[ \t]*&gt;[ \t]+/m.test(outExt), "輸出 HTML 不得殘留行首引用 >，實際=" + outExt);
+      assert(!/(?:^|\n)[ \t]*---+[ \t]*(?:\n|$)/m.test(plainExt), "輸出純文字不得殘留獨立 ---，實際=" + plainExt);
+      assert(outExt.includes("post-md-term") && outExt.includes("field axioms (域公理)"), "行內反引號須轉為 .post-md-term 且保留文字，實際=" + outExt);
+      assert(outExt.includes("post-md-code") && outExt.includes("步驟一：先確認封閉性"), "圍欄區塊須轉為 .post-md-code 且保留文字，實際=" + outExt);
+      assert(outExt.includes("post-md-quote") && outExt.includes("關鍵提醒：乘法單位元素不可為 0"), "引用行須轉為 .post-md-quote 且保留文字，實際=" + outExt);
+      assert(outExt.includes("<del>舊觀念</del>"), "刪除線須轉為 <del>，實際=" + outExt);
+      assert(outExt.includes("<strong>核心重點</strong>"), "底線粗體須轉為 <strong>，實際=" + outExt);
+      assert(outExt.includes("post-md-hr"), "獨立分隔線須轉為 .post-md-hr，實際=" + outExt);
+
+      // 負例：數學公式內的 * / _ 原封不動保留不被誤轉，正常英文撇號 don't 不受損
       const prevKatex = sandbox.katex;
       const mathCalls = [];
       try {
@@ -1506,15 +1531,256 @@ module.exports = async function run_core_render(h) {
             return '<span class="katex-mock">' + expr + "</span>";
           },
         };
-        const mathInput = "行內公式 $2 * 3 = 6$ 與獨立公式\n$$x * y$$\n以及 *斜體* 與 **粗體**。";
+        const mathInput = "行內公式 $2 * 3 = 6$、$x_1 + y_2$、$a * b$ 與獨立公式\n$$x_i + x_j$$\n$$x * y$$\n以及 *斜體*、**粗體** 與 don't 寫錯。";
         const outNeg = pr.renderHighlightText(mathInput);
         assert(mathCalls.some((e) => e.includes("2 * 3 = 6")), "行內公式 $2 * 3 = 6$ 內的 * 須原封不動保留: " + JSON.stringify(mathCalls));
+        assert(mathCalls.some((e) => e.includes("x_1 + y_2")), "行內公式 $x_1 + y_2$ 內的下標須原封不動保留: " + JSON.stringify(mathCalls));
+        assert(mathCalls.some((e) => e.includes("a * b")), "行內公式 $a * b$ 內的 * 須原封不動保留: " + JSON.stringify(mathCalls));
+        assert(mathCalls.some((e) => e.includes("x_i + x_j")), "獨立公式 $$x_i + x_j$$ 內的下標須原封不動保留: " + JSON.stringify(mathCalls));
         assert(mathCalls.some((e) => e.includes("x * y")), "獨立公式 $$x * y$$ 內的 * 須原封不動保留: " + JSON.stringify(mathCalls));
         assert(outNeg.includes("<em>斜體</em>"), "行內 *斜體* 須維持正常渲染，實際=" + outNeg);
         assert(outNeg.includes("<strong>粗體</strong>"), "行內 **粗體** 須維持正常渲染，實際=" + outNeg);
+        assert(outNeg.includes("don&#39;t") || outNeg.includes("don't"), "正常英文撇號 don't 不得被誤傷，實際=" + outNeg);
       } finally {
         sandbox.katex = prevKatex;
       }
+    } finally {
+      cleanupTimers();
+    }
+  });
+
+  await runTest("E59. 燈箱放大上下拖曳邊界夾限與主頁跟速收合進度純函式契約", async () => {
+    const { api, sandbox, cleanupTimers } = createEnv();
+    try {
+      const lb = sandbox.XStudy && sandbox.XStudy.lightbox;
+      assert(lb && typeof lb.computePanLimits === "function", "xs.lightbox.computePanLimits 須已匯出");
+
+      // 正例：放大 2x / 3x / 5x（直向長頁 + 橫向頁 + 安全留白）
+      for (const s of [2, 3, 5]) {
+        const limP = lb.computePanLimits({ imgW: 360, imgH: 600, viewW: 360, viewH: 520, scale: s, padX: 16, padY: 12 });
+        const expectedMinY = (600 * s - 520) / 2;
+        assert(limP.maxY >= expectedMinY, "直向頁 scale=" + s + " maxY 須足以露出頂底: " + limP.maxY + " < " + expectedMinY);
+        const limL = lb.computePanLimits({ imgW: 360, imgH: 180, viewW: 360, viewH: 520, scale: s, padX: 16, padY: 12 });
+        if (180 * s > 520) {
+          assert(limL.maxY >= (180 * s - 520) / 2, "橫向頁 scale=" + s + " maxY 須足以露出頂底");
+        }
+      }
+
+      // 負例：scale <= 1 平移上限歸零；超大拖曳值被 clamp 回合法範圍
+      const lim1 = lb.computePanLimits({ imgW: 360, imgH: 600, viewW: 360, viewH: 520, scale: 1, padX: 16, padY: 12 });
+      assert.strictEqual(lim1.maxX, 0, "scale=1 時 maxX 須歸零");
+      assert.strictEqual(lim1.maxY, 0, "scale=1 時 maxY 須歸零");
+      assert.strictEqual(lb.clampPanValue(9999, lim1.maxY), 0, "scale=1 時超大拖曳須 clamp 回 0");
+      const lim3 = lb.computePanLimits({ imgW: 360, imgH: 600, viewW: 360, viewH: 520, scale: 3, padX: 16, padY: 12 });
+      assert.strictEqual(lb.clampPanValue(99999, lim3.maxY), lim3.maxY, "超大向下拖曳須 clamp 在 +maxY");
+      assert.strictEqual(lb.clampPanValue(-99999, lim3.maxY), -lim3.maxY, "超大向上拖曳須 clamp 在 -maxY");
+
+      // 主頁跟速收合純函式契約
+      assert.strictEqual(typeof api.stepScrollCollapseProgress, "function", "須匯出 stepScrollCollapseProgress");
+      const slow = api.stepScrollCollapseProgress(0, 12, 120);
+      const fast = api.stepScrollCollapseProgress(0, 60, 160);
+      assert(slow > 0 && slow < fast && fast <= 1, "下滑增量越大收合進度應越大 (慢滑慢收/快滑快收): slow=" + slow + ", fast=" + fast);
+      const back = api.stepScrollCollapseProgress(fast, -24, 136);
+      assert(back < fast && back >= 0, "上滑應即時依比例回彈: fast=" + fast + ", back=" + back);
+      const atTop = api.stepScrollCollapseProgress(0.9, -10, 20);
+      assert.strictEqual(atTop, 0, "靠近頂部 (scrollY<=40) 必歸零完全展開");
+    } finally {
+      cleanupTimers();
+    }
+  });
+
+  await runTest("E60. 頁碼偏移 X=Y 雙欄換算、隨機 5 張非連續抽樣與上傳自動 AI 建議防覆蓋契約", async () => {
+    const { sandbox, cleanupTimers } = createEnv();
+    try {
+      const pdfSplit = sandbox.XStudy && sandbox.XStudy.pdfSplit;
+      const uploadStaged = sandbox.XStudy && sandbox.XStudy.uploadStaged;
+      assert(pdfSplit && typeof pdfSplit.pickNonConsecutiveSamplePages === "function", "xs.pdfSplit.pickNonConsecutiveSamplePages 須已匯出");
+      assert(pdfSplit && typeof pdfSplit.computePageOffsetFromPair === "function", "xs.pdfSplit.computePageOffsetFromPair 須已匯出");
+      assert(uploadStaged && typeof uploadStaged.applyStagedAiAnalysisResult === "function", "xs.uploadStaged.applyStagedAiAnalysisResult 須已匯出");
+
+      // 1) 非連續抽樣：30 頁抽 5 張 -> 嚴格遞增不重複、任兩張間隔 >= 2
+      const s30 = pdfSplit.pickNonConsecutiveSamplePages(30, 5);
+      assert.strictEqual(s30.length, 5, "30 頁應抽出恰好 5 張，實際=" + JSON.stringify(s30));
+      for (let i = 0; i < s30.length; i++) {
+        assert(s30[i] >= 1 && s30[i] <= 30, "頁碼須在合法範圍 1..30: " + s30[i]);
+        if (i > 0) {
+          assert(s30[i] - s30[i - 1] >= 2, "抽樣頁碼必須互不連續 (間隔>=2): " + JSON.stringify(s30));
+        }
+      }
+      // 少頁數優雅退化不死迴圈
+      const s4 = pdfSplit.pickNonConsecutiveSamplePages(4, 5);
+      assert(s4.length >= 1 && s4.length <= 4, "總頁數 4 應優雅回傳可用頁數，實際=" + JSON.stringify(s4));
+
+      // 2) 雙欄 X=Y 公式：PDF 第 15 頁 = 書本第 3 頁 -> offset = -12
+      const offNeg = pdfSplit.computePageOffsetFromPair(15, 3);
+      assert.strictEqual(offNeg, -12, "PDF 15 = 書本 3 的 offset 應為 -12，實際=" + offNeg);
+      assert.strictEqual(pdfSplit.resolveBookPageLabel({ pageOffset: offNeg }, 15), "3");
+      assert.strictEqual(pdfSplit.resolveBookPageLabel({ pageOffset: offNeg }, 13), "1");
+      const offPos = pdfSplit.computePageOffsetFromPair(1, 101);
+      assert.strictEqual(offPos, 100, "PDF 1 = 書本 101 的 offset 應為 100，實際=" + offPos);
+      assert.strictEqual(pdfSplit.resolveBookPageLabel({ pageOffset: offPos }, 1), "101");
+
+      // 3) 上傳 AI 建議正例：未手動改章數 -> 自動代入建議章數，但保留原書名只存建議
+      const pages = [1, 2, 3, 4, 5, 6].map((n) => ({ pageNum: n, text: "P" + n }));
+      const itemAuto = {
+        fileName: "raw_file",
+        title: "raw_file",
+        pages: pages,
+        chapters: [{ index: 0, title: "Ch1" }, { index: 1, title: "Ch2" }],
+        _manualChapterCountEdited: false,
+      };
+      const appliedAuto = uploadStaged.applyStagedAiAnalysisResult(itemAuto, {
+        suggestedTitle: "牙周病學精華整理",
+        suggestedChapters: 4,
+        reason: "依四大主題切分",
+      }, { splitFn: (ps, cnt) => Array.from({ length: cnt }, (_, i) => ({ index: i, title: "Ch" + (i + 1) })) });
+      assert.strictEqual(appliedAuto.chaptersApplied, true, "未手動修改章數時應自動套用 AI 推薦章數");
+      assert.strictEqual(itemAuto.chapters.length, 4, "章數應變為 4");
+      assert.strictEqual(itemAuto.title, "raw_file", "書名不得被 AI 自動覆蓋");
+      assert.strictEqual(itemAuto._aiSuggestedTitle, "牙周病學精華整理", "AI 建議書名須保留供點擊套用");
+
+      // 4) 負例：已手動改章數 -> 絕不覆蓋手動章數，仍保留書名建議
+      const itemManual = {
+        fileName: "manual_file",
+        title: "manual_file",
+        pages: pages,
+        chapters: [{ index: 0, title: "Ch1" }, { index: 1, title: "Ch2" }, { index: 2, title: "Ch3" }],
+        exactChapterCount: 3,
+        _manualChapterCountEdited: true,
+      };
+      const appliedManual = uploadStaged.applyStagedAiAnalysisResult(itemManual, {
+        suggestedTitle: "組織學重點",
+        suggestedChapters: 5,
+        reason: "建議切 5 章",
+      }, { splitFn: (ps, cnt) => Array.from({ length: cnt }, (_, i) => ({ index: i, title: "Ch" + (i + 1) })) });
+      assert.strictEqual(appliedManual.chaptersApplied, false, "手動改過章數後絕不得覆蓋");
+      assert.strictEqual(itemManual.chapters.length, 3, "手動章數 3 須完整保留");
+      assert.strictEqual(itemManual._aiSuggestedTitle, "組織學重點", "書名建議仍須安全保留");
+    } finally {
+      cleanupTimers();
+    }
+  });
+
+  await runTest("E61. 教材庫預設最近閱讀分頁、一鍵清除不刪書與精簡 DOM 契約", async () => {
+    const { api, sandbox, getEl, cleanupTimers } = createEnv();
+    try {
+      const libUi = sandbox.XStudy && sandbox.XStudy.libraryUi;
+      assert(libUi && typeof libUi.renderLibraryView === "function", "xs.libraryUi.renderLibraryView 須存在");
+
+      const now = Date.now();
+      api.state.books = [
+        { id: "e61_a", title: "解剖學", folderId: "", lastReadAt: now - 5000, chapters: [{ index: 0, title: "Ch1", status: "ready", postCount: 1 }] },
+        { id: "e61_b", title: "生理學", folderId: "f_custom", lastReadAt: now - 1000, chapters: [{ index: 0, title: "Ch1", status: "ready", postCount: 1 }] },
+      ];
+      api.state.folders = [{ id: "f_custom", name: "基礎醫學", icon: "📁" }];
+      api.state.libFolderFilter = "__recent__";
+
+      const deps = {
+        getState: () => api.state,
+        escapeHtml: (s) => String(s || ""),
+        getChapterCache: () => api.chapterCache,
+        chKey: (b, c) => b + "__" + c,
+        getGenQueue: () => [],
+        getActiveGenTask: () => null,
+        getFolderById: (id) => (api.state.folders || []).find((f) => f.id === id) || null,
+        getFolderDisplay: (id) => id ? "基礎醫學" : "未分類",
+        persistIndexOnly: () => {},
+        enqueueIndexSync: () => {},
+        renderLibraryView: () => {},
+        openCustomDialog: () => {},
+        showToast: () => {},
+      };
+      libUi.renderLibraryView(deps);
+
+      const folderBarHtml = getEl("lib-folder-bar").innerHTML;
+      const listHtml = getEl("library-list").innerHTML;
+      assert(folderBarHtml.includes('data-fid="__recent__"') && folderBarHtml.includes("最近閱讀"), "須包含最近閱讀預設分頁");
+      assert(folderBarHtml.includes('data-fid="all"') && folderBarHtml.includes("全部教材"), "須包含全部教材分頁");
+      assert(folderBarHtml.includes('data-action="open-new-folder"'), "須包含尾端新建資料夾 ＋ 按鈕");
+      assert(!folderBarHtml.includes('data-action="delete-folder"'), "資料夾標籤上不得再有叉叉 × 按鈕");
+      assert(!listHtml.includes('id="lib-recent-books"'), "不得再有舊獨立最近閱讀橫條");
+      assert(listHtml.includes('data-action="clear-recent-reads"'), "最近閱讀分頁下須顯示一鍵清除最近閱讀按鈕");
+
+      // 靜態檢查 index.html #library-modal 已移除搜尋框、上傳鈕與冗餘資料夾管理區
+      const libStart = htmlSrc.indexOf('id="library-modal"');
+      const libEnd = htmlSrc.indexOf("<!-- ===", libStart + 10);
+      const libSection = htmlSrc.slice(libStart, libEnd > libStart ? libEnd : libStart + 1500);
+      assert(!libSection.includes('id="lib-search"'), "#library-modal 不得再包含搜尋框 #lib-search");
+      assert(!libSection.includes('data-action="open-upload"'), "#library-modal 不得再包含上傳按鈕");
+      assert(!libSection.includes('id="lib-folder-actions"'), "#library-modal 不得再包含冗餘資料夾管理區");
+
+      // 正例：一鍵清除最近閱讀推進 recentDismissedAt 且不刪書
+      assert.strictEqual(typeof libUi.clearAllRecentReads, "function", "須匯出 libUi.clearAllRecentReads");
+      const cleared = libUi.clearAllRecentReads(deps);
+      assert.strictEqual(cleared, 2, "應清除 2 本最近閱讀紀錄");
+      assert.strictEqual(api.state.books.length, 2, "清除最近閱讀絕不得刪除任何書本");
+      api.state.books.forEach((b) => {
+        assert((Number(b.recentDismissedAt) || 0) >= Number(b.lastReadAt), "recentDismissedAt 須 >= lastReadAt");
+      });
+
+      // 負例：系統預設標籤不得視為可管理自訂資料夾
+      assert.strictEqual(typeof libUi.isCustomFolderId, "function", "須匯出 libUi.isCustomFolderId");
+      assert.strictEqual(libUi.isCustomFolderId("__recent__", api.state.folders), false);
+      assert.strictEqual(libUi.isCustomFolderId("all", api.state.folders), false);
+      assert.strictEqual(libUi.isCustomFolderId("uncategorized", api.state.folders), false);
+      assert.strictEqual(libUi.isCustomFolderId("f_custom", api.state.folders), true);
+    } finally {
+      cleanupTimers();
+    }
+  });
+
+  await runTest("E62. 全站 AI 出題四選項均質化、反最長選項偏誤與禁反引號 Prompt 契約", async () => {
+    const { sandbox, cleanupTimers } = createEnv();
+    try {
+      const prompts = sandbox.XStudy && sandbox.XStudy.prompts;
+      assert(prompts, "XStudy.prompts 須存在");
+      assert.strictEqual(typeof prompts.buildGenPostsPrompt, "function", "buildGenPostsPrompt 須存在");
+      assert.strictEqual(typeof prompts.buildCoverageSupplementPrompt, "function", "buildCoverageSupplementPrompt 須存在");
+      assert.strictEqual(typeof prompts.auditQuizOptionBalance, "function", "auditQuizOptionBalance 須匯出");
+
+      const quizPromptEntries = [
+        {
+          name: "buildGenPostsPrompt",
+          text: prompts.buildGenPostsPrompt({ title: "測試章節", rawText: "原文內容", startPage: 1, endPage: 2 }),
+        },
+        {
+          name: "buildCoverageSupplementPrompt",
+          text: prompts.buildCoverageSupplementPrompt({ title: "測試補遺", rawText: "原文內容", missingDetails: [{ page: "P.1", topic: "T", detail: "D" }] }),
+        },
+      ];
+
+      quizPromptEntries.forEach((entry) => {
+        const t = entry.text || "";
+        assert(/長度|複雜度/.test(t) && /相當|對等|接近|相近/.test(t), entry.name + " 須要求四選項長度與複雜度大致相當");
+        assert(/最長/.test(t) && /禁止|嚴禁/.test(t), entry.name + " 須禁止固定讓最長選項為正確答案");
+        assert(/誘答|干擾項/.test(t) && /迷惑|張冠李戴|顛倒|秒刪/.test(t), entry.name + " 須要求錯誤誘答具真實學理迷惑性");
+        assert(/反引號/.test(t) && /禁止|嚴禁/.test(t), entry.name + " 須明禁 AI 用反引號包裹專有名詞");
+      });
+
+      // 正例：正確項 60 字、三錯誤項各 10–15 字 → 必檢出最長即正確且長度偏斜
+      const biased = prompts.auditQuizOptionBalance(
+        [
+          "這是錯誤選項一二三四五六",
+          "這是非常非常詳細而且刻意寫得特別長的正確答案選項內容，裡面塞滿了各種限定條件與補充說明文字，總共有六十個字左右呢。",
+          "錯誤選項二一二三四五六七八",
+          "錯誤選項三一二三四五六七",
+        ],
+        1
+      );
+      assert.strictEqual(biased.isLongestCorrect, true, "正例 isLongestCorrect 須為 true，實際=" + JSON.stringify(biased));
+      assert.strictEqual(biased.isLengthBiased, true, "正例 isLengthBiased 須為 true，實際=" + JSON.stringify(biased));
+
+      // 負例：四選項皆約 28–34 字且正確項非最長 → 不應誤判偏斜
+      const balanced = prompts.auditQuizOptionBalance(
+        [
+          "透過抑制酵素的活化位點來降低反應速率，並使表觀米氏常數隨濃度上升。",
+          "經由與酵素和受質複合體結合來改變構形，導致最大反應速率與米氏常數同降。",
+          "直接結合至酵素的別構調節區域並促進解離，使反應曲線維持原本的最大速率。",
+          "在低受質濃度下會優先阻斷產物釋放的步驟，並於高濃度環境中完全解除抑制。",
+        ],
+        0
+      );
+      assert.strictEqual(balanced.isLengthBiased, false, "負例 isLengthBiased 須為 false，實際=" + JSON.stringify(balanced));
     } finally {
       cleanupTimers();
     }

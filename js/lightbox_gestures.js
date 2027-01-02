@@ -7,6 +7,27 @@
     return Math.max(-limit, Math.min(limit, Number(val) || 0));
   }
 
+  function computePanLimits(opts) {
+    opts = opts || {};
+    const scale = Number(opts.scale) || 1;
+    if (scale <= 1.02) return { maxX: 0, maxY: 0 };
+    const imgW = Math.max(0, Number(opts.imgW) || 0);
+    const imgH = Math.max(0, Number(opts.imgH) || 0);
+    const viewW = Math.max(0, Number(opts.viewW) || 0);
+    const viewH = Math.max(0, Number(opts.viewH) || 0);
+    const padX = Math.max(0, Number(opts.padX) || 0);
+    const padY = Math.max(0, Number(opts.padY) || 0);
+    if (imgW <= 0 || imgH <= 0 || viewW <= 0 || viewH <= 0) {
+      return { maxX: 0, maxY: 0 };
+    }
+    const overflowX = imgW * scale - viewW;
+    const overflowY = imgH * scale - viewH;
+    return {
+      maxX: overflowX > 0 ? (overflowX / 2 + padX) : 0,
+      maxY: overflowY > 0 ? (overflowY / 2 + padY) : 0,
+    };
+  }
+
   function isZoomedScale(scale) {
     return (Number(scale) || 1) > 1.02;
   }
@@ -509,10 +530,40 @@
       function clampPan() {
         const img = getActiveImg();
         if (!img) return;
-        const maxX = Math.max(0, (img.offsetWidth * stage._lb.scale - stage.clientWidth) / 2);
-        const maxY = Math.max(0, (img.offsetHeight * stage._lb.scale - stage.clientHeight) / 2);
-        stage._lb.tx = clampPanValue(stage._lb.tx, maxX);
-        stage._lb.ty = clampPanValue(stage._lb.ty, maxY);
+        const slideStage = img.closest ? img.closest(".lb-slide-stage") : null;
+        const viewEl = slideStage || stage;
+        let padX = 16;
+        let padY = 12;
+        if (viewEl && typeof global.getComputedStyle === "function") {
+          const cs = global.getComputedStyle(viewEl);
+          padX = Math.max(12, ((parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)) / 2);
+          padY = Math.max(12, ((parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)) / 2);
+        }
+        const rawViewW = viewEl ? viewEl.clientWidth : stage.clientWidth;
+        const rawViewH = viewEl ? viewEl.clientHeight : stage.clientHeight;
+        const topBar = document.querySelector(".lightbox-top");
+        const topOverlap = (topBar && topBar.style.display !== "none" && viewEl)
+          ? Math.max(0, topBar.getBoundingClientRect().bottom - viewEl.getBoundingClientRect().top)
+          : 0;
+        const pv = (_lbVecDeps && _lbVecDeps.pdfVault) || XS.pdfVault;
+        let imgW = img.offsetWidth;
+        let imgH = img.offsetHeight;
+        if (pv && typeof pv.computeContainImageRect === "function" && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          const contained = pv.computeContainImageRect({ left: 0, top: 0, width: imgW, height: imgH }, img.naturalWidth, img.naturalHeight);
+          imgW = contained.width;
+          imgH = contained.height;
+        }
+        const lim = computePanLimits({
+          imgW: imgW,
+          imgH: imgH,
+          viewW: Math.max(1, rawViewW - padX * 2),
+          viewH: Math.max(1, rawViewH - padY * 2 - topOverlap),
+          scale: stage._lb.scale,
+          padX: padX,
+          padY: padY + topOverlap / 2,
+        });
+        stage._lb.tx = clampPanValue(stage._lb.tx, lim.maxX);
+        stage._lb.ty = clampPanValue(stage._lb.ty, lim.maxY);
       }
 
       function applyImgTransform(animate) {
@@ -845,6 +896,7 @@
 
   XS.lightbox = {
     clampPanValue: clampPanValue,
+    computePanLimits: computePanLimits,
     isZoomedScale: isZoomedScale,
     openLightbox: openLightbox,
     toggleLightboxGuide: toggleLightboxGuide,

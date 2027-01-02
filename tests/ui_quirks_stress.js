@@ -925,12 +925,21 @@ const CASES = [
         await page.locator('button[data-action="confirm-new-folder"]').click();
         await page.waitForTimeout(250);
 
+        const allTab12 = page.locator('#lib-folder-bar .folder-pill[data-fid="all"]');
+        if ((await page.locator('#library-list [data-action="open-book-menu"][data-book-id="q12_a"]').count()) === 0 && (await allTab12.count()) > 0) {
+          await allTab12.click();
+        }
         await page.locator('#library-list [data-action="open-book-menu"][data-book-id="q12_a"]').click();
         await page.locator('button[data-action="menu-move-book"][data-book-id="q12_a"]').click();
         await page.locator('button[data-action="confirm-move-book"][data-book-id="q12_a"]', { hasText: "解剖學" }).click();
         await page.waitForTimeout(250);
 
-        await page.locator('#lib-folder-bar .folder-pill[data-action="lib-filter-folder"]', { hasText: "解剖學" }).click();
+        const anatPill = page.locator('#lib-folder-bar .folder-pill[data-action="lib-filter-folder"]', { hasText: "解剖學" });
+        const ab = await anatPill.boundingBox();
+        await page.mouse.move(ab.x + ab.width / 2, ab.y + ab.height / 2);
+        await page.mouse.down();
+        await page.waitForTimeout(580);
+        await page.mouse.up();
         await page.waitForSelector('button[data-action="open-delete-folder"]', { state: "visible", timeout: 3000 });
         await page.locator('button[data-action="open-delete-folder"]').click();
         await page.locator('button[data-action="confirm-delete-folder"]').click();
@@ -2804,8 +2813,9 @@ const CASES = [
         await page.locator('.tab-btn[data-action="switch-tab"][data-tab="chapters"]').first().click();
         await page.waitForSelector('button[data-action="open-chapter-resplit"]', { state: "visible", timeout: 5000 });
         await page.locator('button[data-action="open-chapter-resplit"]').click();
-        await page.waitForSelector("#book-page-offset-input", { state: "visible", timeout: 5000 });
-        await page.locator("#book-page-offset-input").fill("101");
+        await page.waitForSelector("#book-page-offset-pdf-x", { state: "visible", timeout: 5000 });
+        await page.locator("#book-page-offset-pdf-x").fill("1");
+        await page.locator("#book-page-offset-book-y").fill("101");
         await page.locator('button[data-action="apply-book-page-offset"]').click();
         await page.waitForFunction(() => {
           const w = document.getElementById("toast-wrap");
@@ -2866,9 +2876,9 @@ const CASES = [
         await page.goto(url + "/", { waitUntil: "domcontentloaded" });
         await page.waitForSelector('.nav-item[data-action="open-library"]', { state: "visible", timeout: 8000 });
 
-        // 1) 開啟書櫃：驗證移除兩類生成鈕、「閱讀中」間距、最近閱讀排序與移出
+        // 1) 開啟書櫃：驗證預設停在最近閱讀分頁、移除兩類生成鈕、「閱讀中」間距、排序與清除
         await openLibrary(page);
-        await page.waitForSelector("#lib-recent-books", { state: "visible", timeout: 5000 });
+        await page.waitForSelector('#lib-folder-bar .folder-pill.active[data-fid="__recent__"]', { state: "visible", timeout: 5000 });
         assert.strictEqual(await page.locator('#library-modal [data-action="lib-gen-all"]').count(), 0, "書櫃不得存在 lib-gen-all 按鈕");
         assert.strictEqual(await page.locator('#library-list .book-card [data-action="lib-gen"]').count(), 0, "書卡不得存在 lib-gen 按鈕");
 
@@ -2879,16 +2889,20 @@ const CASES = [
         assert(badgeMargin >= 4, "「閱讀中」標籤 margin-left 須 >= 4px 不黏字，實際=" + badgeMargin);
 
         const recentOrder = await page.evaluate(() => {
-          return Array.from(document.querySelectorAll("#lib-recent-books .recent-book-row")).map((el) => el.textContent || "");
+          return Array.from(document.querySelectorAll("#library-list .book-card")).map((el) => el.textContent || "");
         });
         assert.strictEqual(recentOrder.length, 2, "最近閱讀須顯示 2 本書");
         assert(recentOrder[0].includes("教材A") && recentOrder[0].includes("10 分鐘前"), "第 1 筆須為教材A 10 分鐘前，實際=" + recentOrder[0]);
         assert(recentOrder[1].includes("教材B") && recentOrder[1].includes("3 小時前"), "第 2 筆須為教材B 3 小時前，實際=" + recentOrder[1]);
 
-        // 真實點擊移出教材B -> 最近閱讀消失，但完整書櫃清單仍保留
-        await page.locator('#lib-recent-books .recent-book-remove[data-book-id="q35_b"]').click();
-        await page.waitForFunction(() => document.querySelectorAll("#lib-recent-books .recent-book-row").length === 1, null, { timeout: 3000 });
-        assert.strictEqual(await page.locator('#library-list .book-card[data-book-id="q35_b"]').count(), 1, "移出最近閱讀不得刪除完整書櫃內的教材B");
+        // 一鍵清除最近閱讀 -> 清空最近閱讀分頁，但全部教材仍完整保留
+        await page.locator('button[data-action="clear-recent-reads"]').click();
+        await page.waitForSelector("#custom-dialog:not(.hidden)", { timeout: 4000 });
+        await page.locator('#custom-dialog button[data-action="confirm-clear-recent-reads"]').click();
+        await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 4000 });
+        assert.strictEqual(await page.locator("#library-list .book-card").count(), 0, "清除後最近閱讀應清空");
+        await page.locator('#lib-folder-bar .folder-pill[data-fid="all"]').click();
+        assert.strictEqual(await page.locator('#library-list .book-card[data-book-id="q35_b"]').count(), 1, "清除最近閱讀不得刪除全部教材內的教材B");
         await closeModalIfOpen(page, "library-modal");
 
         // 2) 同文連噴錯誤 Toast 不重複堆疊 + 通知紀錄與除錯報告驗證
@@ -2914,8 +2928,7 @@ const CASES = [
         await closeModalIfOpen(page, "settings-modal");
 
         // 3) 任務卡 10A：上傳預覽卡精簡 + 長按書名 >550ms 改名（防折疊、攔截 contextmenu、含點書名 Bio.Ch1）
-        await openLibrary(page);
-        await page.locator('#library-modal button[data-action="open-upload"]').click();
+        await page.locator('[data-action="open-upload"]').first().click();
         await page.waitForSelector("#upload-modal:not(.hidden)", { timeout: 5000 });
         const [fcQ35] = await Promise.all([
           page.waitForEvent("filechooser"),
@@ -2952,7 +2965,7 @@ const CASES = [
         assert(await page.locator('#upload-staged-area input[data-action="change-staged-chapter-count"][data-sidx="0"]').isVisible(), "長按改名鬆手後卡片須維持展開不誤折疊");
 
         // 輸入含點書名 Bio.Ch1 並確認
-        await page.locator("#rename-staged-input").fill("Bio.Ch1");
+        await page.locator("#dlg-book-title").fill("Bio.Ch1");
         await page.locator('#custom-dialog button[data-action="confirm-rename-staged"]').click();
         await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 4000 });
         const renamedTitle = ((await page.locator('[data-staged-title-idx="0"]').textContent()) || "").trim();
@@ -2972,9 +2985,9 @@ const CASES = [
         assert(afterTs > beforeTs, "切換章節後目標書 lastReadAt 須遞增: before=" + beforeTs + " after=" + afterTs);
 
         await openLibrary(page);
-        await page.waitForSelector("#lib-recent-books", { state: "visible", timeout: 5000 });
-        const recentTxtAfter = (await page.locator("#lib-recent-books").textContent()) || "";
-        assert(recentTxtAfter.includes("教材A最近十分鐘"), "教材庫最近閱讀列須可見教材A");
+        await page.waitForSelector('#lib-folder-bar .folder-pill.active[data-fid="__recent__"]', { state: "visible", timeout: 5000 });
+        const recentTxtAfter = (await page.locator("#library-list").textContent()) || "";
+        assert(recentTxtAfter.includes("教材A最近十分鐘"), "教材庫最近閱讀分頁須可見教材A");
         await closeModalIfOpen(page, "library-modal");
 
         // 5) 畫面健康體檢
@@ -3376,6 +3389,384 @@ const CASES = [
         assert.strictEqual(afterTabSwitchTop, 0, "切換分頁後外層 scrollTop 須歸零，實際=" + afterTabSwitchTop);
 
         await closeModalIfOpen(page, "chapter-adjust-modal");
+        await assertPageHealthy(page);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+
+  {
+    id: "Q39",
+    name: "主頁全區跟速收放同步 ＋ 燈箱放大 PDF 向量模式上下邊界可完整拖看",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser, { width: 390, height: 844 });
+      try {
+        const mockPdfJsStub = `
+          (function () {
+            window.pdfjsLib = {
+              GlobalWorkerOptions: {},
+              OPS: {},
+              getDocument: function () {
+                return {
+                  promise: Promise.resolve({
+                    numPages: 2,
+                    destroy: function () {},
+                    getPage: async function () {
+                      return {
+                        getViewport: function (opts) {
+                          const s = (opts && opts.scale) || 1;
+                          return { width: 600 * s, height: 1000 * s, scale: s };
+                        },
+                        render: function (params) {
+                          const c = params && params.canvasContext;
+                          if (c && c.fillRect) {
+                            c.fillStyle = "#1d9bf0";
+                            c.fillRect(0, 0, 20, 20);
+                          }
+                          return { cancel: function () {}, promise: Promise.resolve() };
+                        },
+                      };
+                    },
+                  }),
+                };
+              },
+            };
+          })();
+        `;
+        await page.addInitScript(mockPdfJsStub);
+        const tallSvg = "data:image/svg+xml;charset=utf-8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="1000"><rect width="600" height="1000" fill="#f8f9fa"/><text x="30" y="50" font-size="32">TOP</text><text x="30" y="970" font-size="32">BOTTOM</text></svg>');
+        const b = makeBook("q39_b", "Q39測試書", [0]);
+        b.chapters[0].startPage = 1;
+        b.chapters[0].endPage = 2;
+        b.chapters[0].visualPages = [1];
+        b.chapters[0].scannedPages = [];
+        const chs = makeChapters([b]);
+        chs["q39_b__0"].pageImages = { "1": tallSvg };
+        chs["q39_b__0"].posts = Array.from({ length: 12 }, (_, i) => ({
+          id: "q39_p" + i,
+          author: "AI",
+          handle: "@ai",
+          sourcePage: i === 0 ? 1 : null,
+          sourcePages: i === 0 ? [1] : [],
+          needsImage: i === 0,
+          imageCaption: i === 0 ? "直向長頁機制圖" : "",
+          imageGuides: i === 0 ? [{ page: 1, caption: "直向長頁機制圖", guide: "這是一段佔空間的獨立圖說，用來測試放大拖曳時底部面板不會擋死圖片最下緣。" }] : [],
+          text: "Q39 測試貼文 " + i + " — 內容足夠撐高閱讀流以便測試主頁連續跟速收放與回頂展開。",
+        }));
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: { xstudy_mute_toasts: "0" },
+          profile: { currentBookId: "q39_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('article.tweet-card[data-post-id="q39_p0"]', { state: "visible", timeout: 8000 });
+
+        // a) 主頁小步慢滑 vs 大步快滑，驗證 --hdr-collapse 連續隨距離變化且回頂歸零
+        const hdrMetrics = await page.evaluate(() => {
+          const readVar = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--hdr-collapse")) || 0;
+          window.scrollTo(0, 0);
+          window.handleHeaderScroll({ target: document });
+          const c0 = readVar();
+          window.scrollTo(0, 45); // 小步進剛離頂
+          window.handleHeaderScroll({ target: document });
+          const cMid = readVar();
+          window.scrollTo(0, 57); // +12px 慢滑
+          window.handleHeaderScroll({ target: document });
+          const cSlow = readVar();
+          window.scrollTo(0, 120); // +63px 快滑
+          window.handleHeaderScroll({ target: document });
+          const cFast = readVar();
+          window.scrollTo(0, 0);
+          window.handleHeaderScroll({ target: document });
+          const cTop = readVar();
+          return { c0, cMid, cSlow, cFast, cTop, rawProp: document.documentElement.style.getPropertyValue("--hdr-collapse") };
+        });
+        assert(hdrMetrics.rawProp !== "", "主頁捲動必須即時更新 --hdr-collapse CSS 變數，實際=" + JSON.stringify(hdrMetrics));
+        assert(hdrMetrics.cSlow > hdrMetrics.cMid && hdrMetrics.cFast > hdrMetrics.cSlow, "--hdr-collapse 須隨滑動距離遞增: " + JSON.stringify(hdrMetrics));
+        assert.strictEqual(hdrMetrics.cTop, 0, "回頂部時 --hdr-collapse 須歸零: " + JSON.stringify(hdrMetrics));
+
+        // b) 補綁原 PDF 並於燈箱放大至 >= 2.5x，驗證上下極限拖曳皆能完整露出頂端與底端
+        await page.locator('.tab-btn[data-tab="chapters"]').click();
+        await page.locator('button[data-action="open-chapter-resplit"]').first().waitFor({ state: "visible", timeout: 5000 });
+        await page.locator('button[data-action="open-chapter-resplit"]').first().click();
+        await page.waitForSelector("#chapter-adjust-modal:not(.hidden)", { timeout: 5000 });
+        const [fcPdf] = await Promise.all([
+          page.waitForEvent("filechooser"),
+          page.locator("#ch-mgr-pdf-btn").click(),
+        ]);
+        await fcPdf.setFiles([{ name: "q39_tall.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n%TITLE:Q39\n%%EOF") }]);
+        await page.waitForFunction(() => {
+          const el = document.getElementById("ch-mgr-pdf-status");
+          return el && el.textContent && el.textContent.includes("向量高清已就緒");
+        }, null, { timeout: 6000 });
+        await closeModalIfOpen(page, "chapter-adjust-modal");
+
+        await page.locator('.tab-btn[data-tab="recommend"]').click();
+        await page.waitForSelector('article.tweet-card[data-post-id="q39_p0"] [data-action="open-lightbox"]', { state: "visible", timeout: 5000 });
+        await page.locator('article.tweet-card[data-post-id="q39_p0"] [data-action="open-lightbox"]').first().click();
+        await page.waitForSelector("#lightbox-modal:not(.hidden)", { timeout: 5000 });
+
+        const stageBox = await page.locator(".lb-slide-stage").first().boundingBox();
+        const cx = stageBox.x + stageBox.width / 2;
+        const cy = stageBox.y + stageBox.height / 2;
+        await page.mouse.move(cx, cy);
+        for (let i = 0; i < 8; i++) await page.mouse.wheel(0, -140);
+        await page.waitForFunction(() => {
+          const st = document.querySelector(".lightbox-stage");
+          const lb = st && st._lb;
+          const ov = document.querySelector(".lb-slide .lb-vector-overlay");
+          return lb && lb.scale >= 2.5 && ov && getComputedStyle(ov).opacity === "1";
+        }, null, { timeout: 5000 });
+
+        // 向下拖曳到底（看圖片頂端）
+        await page.mouse.move(cx, cy);
+        await page.mouse.down();
+        await page.mouse.move(cx, cy + 900, { steps: 8 });
+        await page.mouse.up();
+        await page.waitForTimeout(250);
+        const topCheck = await page.evaluate(() => {
+          const topBar = document.querySelector(".lightbox-top");
+          const slideStage = document.querySelector(".lb-slide-stage");
+          const img = document.getElementById("lb-img");
+          const topR = topBar ? topBar.getBoundingClientRect() : { bottom: 0 };
+          const sR = slideStage.getBoundingClientRect();
+          const iR = img.getBoundingClientRect();
+          return { imgTop: iR.top, topBarBottom: topR.bottom, stageTop: sR.top };
+        });
+        assert(topCheck.imgTop >= topCheck.topBarBottom - 2, "放大向下拖曳到底後，圖片頂端須完整露出於頂部工具列之下: " + JSON.stringify(topCheck));
+
+        // 向上拖曳到底（看圖片底端）
+        await page.mouse.move(cx, cy);
+        await page.mouse.down();
+        await page.mouse.move(cx, cy - 1800, { steps: 10 });
+        await page.mouse.up();
+        await page.waitForTimeout(250);
+        const botCheck = await page.evaluate(() => {
+          const slideStage = document.querySelector(".lb-slide-stage");
+          const img = document.getElementById("lb-img");
+          const sR = slideStage.getBoundingClientRect();
+          const iR = img.getBoundingClientRect();
+          return { imgBottom: iR.bottom, stageBottom: sR.bottom };
+        });
+        assert(botCheck.imgBottom <= botCheck.stageBottom + 2, "放大向上拖曳到底後，圖片底端須完整露出於底部面板之上: " + JSON.stringify(botCheck));
+
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#lightbox-modal", { state: "hidden", timeout: 4000 });
+        await assertPageHealthy(page);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+
+  {
+    id: "Q40",
+    name: "頁碼偏移 X=Y＋5張非連續實圖抽樣 ＋ 上傳自動 AI 一次讀取（章數直入／書名點擊套用／統一 AI 改名視窗）",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser, { width: 390, height: 844 });
+      try {
+        await page.addInitScript(() => {
+          try { Object.defineProperty(navigator, "onLine", { get: () => true, configurable: true }); } catch (e) {}
+        });
+        // 攔截 Gemini API 回傳離線 mock JSON
+        await page.route(/generativelanguage\.googleapis\.com/, async (route) => {
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              candidates: [{
+                content: {
+                  parts: [{
+                    text: JSON.stringify({
+                      suggestedTitle: "牙周病學精華整理",
+                      suggestedChapters: 4,
+                      reason: "依四大主題切分",
+                    }),
+                  }],
+                },
+              }],
+            }),
+          });
+        });
+
+        const makePageSvg = (n) => "data:image/svg+xml;charset=utf-8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400"><rect width="300" height="400" fill="#fff"/><text x="40" y="200" font-size="36">PDF ' + n + '</text></svg>');
+        const b = makeBook("q40_b", "頁碼偏移測試書", [0]);
+        b.chapters[0].startPage = 1;
+        b.chapters[0].endPage = 20;
+        const chs = makeChapters([b]);
+        const imgs = {};
+        for (let p = 1; p <= 20; p++) imgs[String(p)] = makePageSvg(p);
+        chs["q40_b__0"].pageImages = imgs;
+        chs["q40_b__0"].posts = [{ id: "q40_p0", author: "AI", handle: "@ai", text: "Q40 貼文" }];
+
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: { xstudy_gemini_api_key: "AIzaMockKeyQ40Test12345678", xstudy_mute_toasts: "0" },
+          profile: { currentBookId: "q40_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('article.tweet-card[data-post-id="q40_p0"]', { state: "visible", timeout: 8000 });
+
+        // a) 打開上傳視窗並上傳多頁 txt，驗證背景自動 AI 讀取：章數直接變 4、原書名未改、建議書名按鈕可點套用
+        await page.locator('[data-action="open-upload"]').first().click();
+        await page.waitForSelector("#upload-modal:not(.hidden)", { timeout: 5000 });
+        const longTxt = Array.from({ length: 12 }, (_, i) => "Chapter " + (i + 1) + "\n這是第 " + (i + 1) + " 段的牙周病學詳細內容說明。".repeat(25)).join("\n\n");
+        const [fcTxt] = await Promise.all([
+          page.waitForEvent("filechooser"),
+          page.locator("#upload-dropzone").click(),
+        ]);
+        await fcTxt.setFiles([{ name: "raw_perio.txt", mimeType: "text/plain", buffer: Buffer.from(longTxt) }]);
+
+        await page.waitForSelector('[data-action="apply-staged-ai-title"]', { state: "visible", timeout: 8000 });
+        const aiBtnTxt = ((await page.locator('[data-action="apply-staged-ai-title"]').first().textContent()) || "").trim();
+        assert(aiBtnTxt.includes("牙周病學精華整理"), "須顯示 AI 建議書名按鈕: " + aiBtnTxt);
+        const beforeTitle = ((await page.locator('[data-staged-title-idx="0"]').textContent()) || "").trim();
+        assert.strictEqual(beforeTitle, "raw_perio", "AI 不得未經點擊直接覆蓋原書名，實際=" + beforeTitle);
+        const chCountVal = await page.locator('input[data-action="change-staged-chapter-count"][data-sidx="0"]').inputValue();
+        assert.strictEqual(chCountVal, "4", "未手動改過章數時須自動代入 AI 推薦 4 章，實際=" + chCountVal);
+
+        // 點擊建議書名按鈕套用
+        await page.locator('[data-action="apply-staged-ai-title"]').first().click();
+        const afterTitle = ((await page.locator('[data-staged-title-idx="0"]').textContent()) || "").trim();
+        assert.strictEqual(afterTitle, "牙周病學精華整理", "點擊建議按鈕後書名須更新");
+
+        // b) 長按待匯入書名 >550ms -> 開啟統一改名對話框（含 AI 命名鈕）
+        const tBox = await page.locator('[data-staged-title-idx="0"]').boundingBox();
+        await page.mouse.move(tBox.x + tBox.width / 2, tBox.y + tBox.height / 2);
+        await page.mouse.down();
+        await page.waitForTimeout(580);
+        await page.mouse.up();
+        await page.waitForSelector("#custom-dialog:not(.hidden)", { timeout: 4000 });
+        assert(await page.locator('#custom-dialog button[data-action="ai-staged-title"]').isVisible(), "統一改名視窗須含 AI 命名按鈕");
+        await page.locator("#custom-dialog #dlg-book-title").fill("Bio.Ch1");
+        await page.locator('#custom-dialog button[data-action="confirm-rename-staged"]').click();
+        await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 4000 });
+        assert.strictEqual(((await page.locator('[data-staged-title-idx="0"]').textContent()) || "").trim(), "Bio.Ch1", "改名須保留含點書名 Bio.Ch1");
+        await closeModalIfOpen(page, "upload-modal");
+
+        // c) 進章節管理「頁碼偏移」區驗證 X=Y 雙欄與 5 張非連續實圖縮圖
+        await page.locator('.tab-btn[data-tab="chapters"]').click();
+        await page.locator('button[data-action="open-chapter-resplit"]').first().waitFor({ state: "visible", timeout: 5000 });
+        await page.locator('button[data-action="open-chapter-resplit"]').first().click();
+        await page.waitForSelector("#chapter-adjust-modal:not(.hidden)", { timeout: 5000 });
+        await page.waitForSelector("#book-page-offset-pdf-x", { state: "visible", timeout: 4000 });
+        await page.waitForSelector("#book-page-offset-book-y", { state: "visible", timeout: 4000 });
+        const samplePages = await page.evaluate(() => {
+          return Array.from(document.querySelectorAll("[data-offset-sample-page]")).map((el) => parseInt(el.getAttribute("data-offset-sample-page"), 10));
+        });
+        assert.strictEqual(samplePages.length, 5, "須顯示 5 張抽樣縮圖，實際=" + JSON.stringify(samplePages));
+        for (let i = 1; i < samplePages.length; i++) {
+          assert(samplePages[i] - samplePages[i - 1] >= 2, "5 張縮圖頁碼必須互不連續: " + JSON.stringify(samplePages));
+        }
+        await page.locator("#book-page-offset-pdf-x").fill("12");
+        await page.locator("#book-page-offset-book-y").fill("2");
+        await page.locator('button[data-action="apply-book-page-offset"]').click();
+        await page.waitForTimeout(100);
+        const snap = await readIdb(page);
+        const savedB = snap.books.find((x) => x.id === "q40_b");
+        assert.strictEqual(savedB && savedB.pageOffset, -10, "X=12, Y=2 儲存後 pageOffset 須為 -10，實際=" + (savedB && savedB.pageOffset));
+
+        await closeModalIfOpen(page, "chapter-adjust-modal");
+        await assertPageHealthy(page);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+
+  {
+    id: "Q41",
+    name: "教材庫大瘦身活路徑（四角圓角、預設最近閱讀＋一鍵清除、長按自訂資料夾改名與刪除）",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser, { width: 390, height: 844 });
+      try {
+        const now = Date.now();
+        const b1 = makeBook("q41_a", "牙周病學", [0]);
+        b1.folderId = "f_q41";
+        b1.lastReadAt = now - 5000;
+        const b2 = makeBook("q41_b", "口腔解剖", [0]);
+        b2.folderId = "";
+        b2.lastReadAt = now - 1000;
+        const chs = makeChapters([b1, b2]);
+        await seedDevice(page, url, {
+          books: [b1, b2],
+          chapters: chs,
+          folders: [{ id: "f_q41", name: "臨床科", icon: "📁" }],
+          localStorage: { xstudy_mute_toasts: "0" },
+          profile: { currentBookId: "q41_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('article.tweet-card', { state: "visible", timeout: 8000 });
+
+        await openLibrary(page);
+        // a) 四角圓角與移除冗餘元素
+        const modalCheck = await page.evaluate(() => {
+          const box = document.querySelector("#library-modal .modal-box");
+          const cs = box ? getComputedStyle(box) : null;
+          return {
+            bl: cs ? parseFloat(cs.borderBottomLeftRadius) : 0,
+            br: cs ? parseFloat(cs.borderBottomRightRadius) : 0,
+            hasSearch: !!document.querySelector("#library-modal #lib-search"),
+            hasUpload: !!document.querySelector('#library-modal [data-action="open-upload"]'),
+            hasDelX: !!document.querySelector('#lib-folder-bar [data-action="delete-folder"]'),
+          };
+        });
+        assert(modalCheck.bl >= 12 && modalCheck.br >= 12, "教材庫下半部左右兩角須為圓角 >= 12px: " + JSON.stringify(modalCheck));
+        assert(!modalCheck.hasSearch && !modalCheck.hasUpload && !modalCheck.hasDelX, "須移除搜尋框、上傳鈕與叉叉 ×: " + JSON.stringify(modalCheck));
+
+        // b) 預設停在最近閱讀標籤＋一鍵清除不刪書
+        const activeFid = await page.evaluate(() => {
+          const el = document.querySelector("#lib-folder-bar .folder-pill.active");
+          return el ? el.getAttribute("data-fid") : "";
+        });
+        assert.strictEqual(activeFid, "__recent__", "打開教材庫須預設停在最近閱讀標籤，實際=" + activeFid);
+        await page.locator('button[data-action="clear-recent-reads"]').click();
+        await page.waitForSelector("#custom-dialog:not(.hidden)", { timeout: 4000 });
+        await page.locator('#custom-dialog button[data-action="confirm-clear-recent-reads"]').click();
+        await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 4000 });
+        const recentAfter = await page.locator("#library-list .book-card").count();
+        assert.strictEqual(recentAfter, 0, "清除最近閱讀後列表應清空，實際=" + recentAfter);
+
+        // 切回全部教材確認兩本書完好
+        await page.locator('#lib-folder-bar .folder-pill[data-fid="all"]').click();
+        await page.waitForTimeout(80);
+        const allCount = await page.locator("#library-list .book-card").count();
+        assert.strictEqual(allCount, 2, "清除最近閱讀絕不得刪除書本，實際=" + allCount);
+
+        // c) 長按自訂資料夾標籤 >550ms 改名與刪除
+        const fPill = page.locator('#lib-folder-bar .folder-pill[data-fid="f_q41"]');
+        const fb = await fPill.boundingBox();
+        await page.mouse.move(fb.x + fb.width / 2, fb.y + fb.height / 2);
+        await page.mouse.down();
+        await page.waitForTimeout(580);
+        await page.mouse.up();
+        await page.waitForSelector("#custom-dialog:not(.hidden)", { timeout: 4000 });
+        await page.locator("#custom-dialog #dlg-rn-name").fill("牙科臨床");
+        await page.locator('#custom-dialog button[data-action="confirm-rename-folder"]').click();
+        await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 4000 });
+        const renamedTxt = ((await page.locator('#lib-folder-bar .folder-pill[data-fid="f_q41"]').textContent()) || "").trim();
+        assert(renamedTxt.includes("牙科臨床"), "改名後標籤須更新為牙科臨床，實際=" + renamedTxt);
+
+        // 再次長按並刪除資料夾
+        const fb2 = await page.locator('#lib-folder-bar .folder-pill[data-fid="f_q41"]').boundingBox();
+        await page.mouse.move(fb2.x + fb2.width / 2, fb2.y + fb2.height / 2);
+        await page.mouse.down();
+        await page.waitForTimeout(580);
+        await page.mouse.up();
+        await page.waitForSelector("#custom-dialog:not(.hidden)", { timeout: 4000 });
+        await page.locator('#custom-dialog button[data-action="open-delete-folder"]').click();
+        await page.locator('#custom-dialog button[data-action="confirm-delete-folder"]').click();
+        await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 4000 });
+        assert.strictEqual(await page.locator('#lib-folder-bar .folder-pill[data-fid="f_q41"]').count(), 0, "刪除後自訂資料夾標籤須消失");
+        assert.strictEqual(await page.locator("#library-list .book-card").count(), 2, "刪除資料夾後書本須保留不丟失");
+
+        await closeModalIfOpen(page, "library-modal");
         await assertPageHealthy(page);
         assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
       } finally {

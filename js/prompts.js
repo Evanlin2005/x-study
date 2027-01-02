@@ -65,6 +65,45 @@
     }
   };
 
+  const QUIZ_OPTION_QUALITY_RULES =
+    "【四選項均質化與高仿真誘答硬規則】：(a) 長度與複雜度對等：4 個選項須採平行句構與相近細節深度，字數差距盡量控制在 25%–30% 內，嚴禁只在正確選項塞入限定條件、括號補充或專有名詞；(b) 反「最長即正確」偏誤：禁止固定讓敘述最長、最詳細或最委婉的選項為正確答案，請刻意讓錯誤誘答與正確項等長甚至略長，並將正確答案均勻分散於 4 個位置；(c) 高仿真誘答：3 個錯誤選項皆須像真實考試干擾項（相鄰概念張冠李戴、因果或方向顛倒、條件或數值微調），嚴禁荒謬常識錯、敷衍短句或「完全無關／絕對不會」等一眼秒刪字眼。";
+
+  function auditQuizOptionBalance(options, correctIndex) {
+    const opts = Array.isArray(options)
+      ? options.map(function (s) { return String(s || "").trim(); })
+      : [];
+    const idx = typeof correctIndex === "number" ? correctIndex : parseInt(correctIndex, 10);
+    if (opts.length < 2 || isNaN(idx) || idx < 0 || idx >= opts.length) {
+      return {
+        lengths: opts.map(function (s) { return s.length; }),
+        correctLength: 0,
+        avgDistractorLength: 0,
+        ratio: 1,
+        isLongestCorrect: false,
+        isLengthBiased: false,
+      };
+    }
+    const lengths = opts.map(function (s) { return s.length; });
+    const correctLength = lengths[idx];
+    const distractors = lengths.filter(function (_, i) { return i !== idx; });
+    const maxLen = Math.max.apply(null, lengths);
+    const maxCount = lengths.filter(function (n) { return n === maxLen; }).length;
+    const isLongestCorrect = correctLength === maxLen && maxCount === 1;
+    const avgDistractorLength = distractors.length
+      ? distractors.reduce(function (a, b) { return a + b; }, 0) / distractors.length
+      : 0;
+    const ratio = avgDistractorLength > 0 ? correctLength / avgDistractorLength : 1;
+    const isLengthBiased = isLongestCorrect && ratio >= 1.5 && (correctLength - avgDistractorLength) >= 12;
+    return {
+      lengths: lengths,
+      correctLength: correctLength,
+      avgDistractorLength: Math.round(avgDistractorLength * 10) / 10,
+      ratio: Math.round(ratio * 100) / 100,
+      isLongestCorrect: isLongestCorrect,
+      isLengthBiased: isLengthBiased,
+    };
+  }
+
   function normalizeGenDensity(val) {
     const s = String(val || "").trim().toUpperCase();
     return GEN_DENSITY_PRESETS[s] ? s : "D3";
@@ -225,9 +264,9 @@
       "2. 【英文教材雙語輸出鐵律】：即使原始教材為全英文或中英夾雜，所有輸出內容（貼文內文、quote 吐槽引文、🖼️ 這張原文怎麼看圖說、以及 quizzes 題幹／選項／解析）一律以流暢白話的繁體中文為主體撰寫，嚴禁整段輸出英文。原文中的核心專有名詞、學術術語、縮寫或化學／胺基酸／物理代號，首次出現時必須保留英文並緊接括號中文，統一採『English（中文）』格式（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）、Mesial（近心側）、Arg（精胺酸）），嚴禁只翻中文而遺漏原文關鍵詞，也嚴禁裸露未附中文說明的英文術語。",
       "3. 【非必要不放圖、支援多圖合併與獨立圖說鐵律】：若原文頁面僅為純文字或該圖非理解核心考點所必需，請設 needsImage=false；若該頁含關鍵圖表、結構式、代謝路徑或解剖圖譜，設 needsImage=true 並填 sourcePage（若本篇合併了跨頁概念且需同時附多張圖，請在 sourcePages 填最多 4 個頁碼，並將主圖填於 sourcePage），**同時必填 `imageCaption`（10–28 字繁中圖表主旨）**。多圖貼文（`sourcePages.length > 1`）**必須**在 `imageGuides` 陣列中為每張附圖各自產出對應 `{ page, caption, guide }`，各頁只寫該頁重點、絕不把多頁解說塞在一起；單圖亦可填 1 筆 `imageGuides` 或於文末單獨分段附上「🖼️ 這張原文怎麼看：」。【允許同圖多用】：若同一頁包含多張子圖、大型綜合代謝路徑或對照總表，多篇不同貼文**可以且應該**同時引用同一 `sourcePage`（不限一篇一圖），並各自在 `imageGuides`（或圖說）只聚焦解說與本則貼文直接相關的子區塊。【頁碼引用規則】：若原文標記含書本編輯頁碼（如 `[第12頁｜書本p.101]`），內文與圖說請引用書本頁碼（如 `p.101`），但 JSON `sourcePage`/`sourcePages`/`imageGuides.page` 仍須填入 PDF 整數頁號（如 `12`）。【圖說防胡說鐵律】：只准描述你能 100% 清晰辨識的區域、圖表主旨與明確文字標註；凡模糊或不確定之細線箭頭／微小數值，**嚴禁硬猜，不確定細節直接略過不猜，嚴禁寫『請點開大圖核對／請放大查看』等冗餘提醒**。",
       "4. quote 欄位可視需要附上一則 20~50 字的同學或教授幽默吐槽／金句引文（author、avatar、text）呼應重點（無畫龍點睛效果或極簡模式可直接省略）。",
-      "5. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），題幹帶情境感、選項具誘答力、exp 寫出清楚解析。",
+      "5. 每則貼文附帶 1 題 4 選 1 單選測驗（quizzes），題幹帶情境感、exp 寫出清楚解析。" + QUIZ_OPTION_QUALITY_RULES,
       "6. 【段落與排版】：" + densityCfg.structureRule + " 若有附圖必提供對應圖說（多圖用 `imageGuides` 逐頁獨立說明，單圖可填 `imageGuides` 或文末分段「🖼️ 這張原文怎麼看：」），只導讀清晰可辨的區塊與標註，不確定細節直接略過不猜，嚴禁輸出冗餘放大提醒。",
-      "7. 【公式排版與格式規範】：嚴禁內文輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤，亦避免輸出 `###`／`##` Markdown 標題語法或裸露行首 `* ` 項目符號（小標改用 `**粗體**`，條列改用 `1.` 或 `• `；斜體一律用 Markdown `*斜體*`，粗體用 `**粗體**`）。遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，須依學科語意與附圖核對並補齊 PDF 純文字抽取常遺漏的根號（`\\\\sqrt{...}`）、分式、次方與上下標，並使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中所有反斜線皆須正確雙重跳脫（例如 \\\\sqrt、\\\\frac、\\\\Delta、\\\\theta），一般純文字與單位維持普通字元即可。",
+      "7. 【公式排版與格式規範】：嚴禁內文輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤，禁止使用反引號（`）包裹中英文專有名詞或公式，亦避免輸出 `###`／`##` Markdown 標題語法或裸露行首 `* ` 項目符號（小標改用 `**粗體**`，條列改用 `1.` 或 `• `；斜體一律用 Markdown `*斜體*`，粗體用 `**粗體**`）。遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，須依學科語意與附圖核對並補齊 PDF 純文字抽取常遺漏的根號（`\\\\sqrt{...}`）、分式、次方與上下標，並使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中所有反斜線皆須正確雙重跳脫（例如 \\\\sqrt、\\\\frac、\\\\Delta、\\\\theta），一般純文字與單位維持普通字元即可。",
       "8. 【詳細補充（threads）規則】：" + densityCfg.threadRule + " 【嚴禁跨貼文重複鐵律】：整章先切清各篇貼文互不重疊的知識點邊界；threads 只准「縱向深挖本則貼文細節」，嚴禁劇透或複述同章其他貼文！同樣遵守『English（中文）』雙語鐵律與 LaTeX 雙重跳脫。",
       feedbackLine,
     ].filter(Boolean).join("\n\n");
@@ -382,8 +421,8 @@
       "輸出要求（繁體中文 JSON）：",
       "1. 每則貼文只專注補齊上述尚未講到的缺漏細節（相近概念可適度合併，不硬湊篇數），口吻自然流暢、俐落好懂。",
       "2. 【英文教材雙語輸出鐵律】：一律以繁體中文為主體，核心專有名詞／縮寫／代號首次出現採『English（中文）』格式。",
-      "3. 【公式排版與格式規範】：嚴禁輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤，亦避免輸出 `###`／`##` Markdown 標題語法或裸露行首 `* ` 項目符號（小標用 `**粗體**`，條列用 `1.` 或 `• `；斜體用 `*斜體*`、粗體用 `**粗體**`）；數學／物理／化學公式使用標準 LaTeX（`$...$`／`$$...$$`），JSON 反斜線須雙重跳脫（如 `\\\\sqrt`、`\\\\frac`、`\\\\Delta`）。",
-      "4. 每則補遺貼文**必須**附帶至少 1 則縱向深挖考點細節的深度解析（`threads` 陣列至少 1 則，嚴禁留空），並附帶 1 題 4 選 1 單選測驗（`quizzes`），嚴禁重複既有貼文內容。",
+      "3. 【公式排版與格式規範】：嚴禁輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤，禁止使用反引號（`）包裹中英文專有名詞或公式，亦避免輸出 `###`／`##` Markdown 標題語法或裸露行首 `* ` 項目符號（小標用 `**粗體**`，條列用 `1.` 或 `• `；斜體用 `*斜體*`、粗體用 `**粗體**`）；數學／物理／化學公式使用標準 LaTeX（`$...$`／`$$...$$`），JSON 反斜線須雙重跳脫（如 `\\\\sqrt`、`\\\\frac`、`\\\\Delta`）。",
+      "4. 每則補遺貼文**必須**附帶至少 1 則縱向深挖考點細節的深度解析（`threads` 陣列至少 1 則，嚴禁留空），並附帶 1 題 4 選 1 單選測驗（`quizzes`），嚴禁重複既有貼文內容。" + QUIZ_OPTION_QUALITY_RULES,
       "5. 【附圖與獨立圖說規則】：若 `needsImage: true`，必須填寫 `imageCaption`（10–28 字繁中圖表主旨）；多圖貼文（`sourcePages.length > 1`）**必須**在 `imageGuides` 陣列中為每張附圖各自產出對應 `{ page, caption, guide }`，各頁只寫該頁重點、絕不把多頁解說塞在一起；單圖亦可填 1 筆 `imageGuides` 或於 `text` 文末單獨分段寫「🖼️ 這張原文怎麼看：」。【允許同圖多用】：若同一頁包含多張子圖、大型綜合代謝路徑或對照總表，多篇不同貼文**可以且應該**同時引用同一 `sourcePage`（不限一篇一圖），並各自在 `imageGuides`（或圖說）只聚焦解說與本則貼文直接相關的子區塊。只描述 100% 清晰可辨的區塊與標註，不確定細節直接略過不猜，嚴禁寫『請點開大圖核對／請放大查看』等冗餘提醒。",
     ].filter(Boolean).join("\n\n");
   }
@@ -476,8 +515,35 @@
     ].filter(Boolean).join("\n\n");
   }
 
+  function buildStagedAnalyzeSchema() {
+    return {
+      type: "OBJECT",
+      properties: {
+        suggestedTitle: { type: "STRING" },
+        suggestedChapters: { type: "INTEGER" },
+        reason: { type: "STRING" },
+      },
+      required: ["suggestedTitle", "suggestedChapters", "reason"],
+    };
+  }
+
+  function buildStagedAnalyzePrompt(opts) {
+    const p = opts || {};
+    const maxCh = Math.max(1, parseInt(p.maxTargetY, 10) || 30);
+    return [
+      "你是一位專業的學術教材主編。請一次閱讀以下待匯入教材的檔名與前段／目錄摘要，同時推薦最適合的「精簡繁體中文書名」與「切分章節數」。",
+      "【原始檔名】：" + String(p.fileName || "未命名教材"),
+      "【規模資訊】：共 " + (p.totalPages || 1) + " 頁 / 約 " + (p.totalChars || 0) + " 字（可切章上限 " + maxCh + " 章）",
+      p.habitText ? ("【使用者歷史切章習慣】：\n" + p.habitText) : "",
+      "【前段／目錄摘要】：\n" + String(p.digest || "").slice(0, 8000),
+      "輸出 JSON 規則：\n1. suggestedTitle：20 字內的繁體中文乾淨書名（去除副檔名與雜訊編號）。\n2. suggestedChapters：1～" + maxCh + " 的整數。\n3. reason：1～2 句簡短繁體中文理由。",
+    ].filter(Boolean).join("\n\n");
+  }
+
   XS.prompts = {
     GEN_DENSITY_PRESETS: GEN_DENSITY_PRESETS,
+    QUIZ_OPTION_QUALITY_RULES: QUIZ_OPTION_QUALITY_RULES,
+    auditQuizOptionBalance: auditQuizOptionBalance,
     normalizeGenDensity: normalizeGenDensity,
     isGenericChapterTitle: isGenericChapterTitle,
     cleanAiChapterTitle: cleanAiChapterTitle,
@@ -491,5 +557,7 @@
     buildAiSplitPrompt: buildAiSplitPrompt,
     buildSplitRecommendSchema: buildSplitRecommendSchema,
     buildSplitRecommendPrompt: buildSplitRecommendPrompt,
+    buildStagedAnalyzeSchema: buildStagedAnalyzeSchema,
+    buildStagedAnalyzePrompt: buildStagedAnalyzePrompt,
   };
 })(globalThis);

@@ -1163,8 +1163,77 @@
     };
   }
 
+  function computePageOffsetFromPair(pdfX, bookY) {
+    const x = parseInt(pdfX, 10);
+    const y = parseInt(bookY, 10);
+    if (isNaN(x) || isNaN(y) || x < 1 || y < 1) return null;
+    return y - x;
+  }
+
+  function pickNonConsecutiveSamplePages(totalPages, count, availablePages) {
+    const target = Math.max(1, parseInt(count, 10) || 5);
+    let pool = [];
+    if (Array.isArray(availablePages) && availablePages.length > 0) {
+      const seen = new Set();
+      availablePages.forEach(function (v) {
+        const n = parseInt(v, 10);
+        if (!isNaN(n) && n >= 1 && !seen.has(n)) {
+          seen.add(n);
+          pool.push(n);
+        }
+      });
+      pool.sort(function (a, b) { return a - b; });
+    } else {
+      const tot = Math.max(0, parseInt(totalPages, 10) || 0);
+      for (let i = 1; i <= tot; i++) pool.push(i);
+    }
+    if (pool.length === 0) return [];
+    if (pool.length <= 2) return pool.slice(0, target);
+
+    // 盡量選出彼此不連續（差值 >= 2）的子集
+    const nonAdjCandidates = [];
+    for (let i = 0; i < pool.length; i++) {
+      if (nonAdjCandidates.length === 0 || pool[i] - nonAdjCandidates[nonAdjCandidates.length - 1] >= 2) {
+        nonAdjCandidates.push(pool[i]);
+      }
+    }
+    if (nonAdjCandidates.length <= target) {
+      return nonAdjCandidates;
+    }
+
+    // 分層隨機抽樣：先切 target 個區間，每區間隨機挑 1 頁且與已選頁保持 >= 2 間隔
+    const picked = [];
+    const n = pool.length;
+    for (let g = 0; g < target; g++) {
+      const start = Math.floor((g * n) / target);
+      const end = Math.max(start, Math.floor(((g + 1) * n) / target) - 1);
+      const candidates = [];
+      for (let idx = start; idx <= end; idx++) {
+        const p = pool[idx];
+        const ok = picked.every(function (prev) { return Math.abs(p - prev) >= 2; });
+        if (ok) candidates.push(p);
+      }
+      if (candidates.length > 0) {
+        picked.push(candidates[Math.floor(Math.random() * candidates.length)]);
+      } else {
+        for (let idx = 0; idx < n; idx++) {
+          const p = pool[idx];
+          const ok = picked.every(function (prev) { return Math.abs(p - prev) >= 2; });
+          if (ok) {
+            picked.push(p);
+            break;
+          }
+        }
+      }
+    }
+    picked.sort(function (a, b) { return a - b; });
+    return picked;
+  }
+
   XS.pdfSplit = {
     SPLIT_HABITS_LS_KEY: SPLIT_HABITS_LS_KEY,
+    computePageOffsetFromPair: computePageOffsetFromPair,
+    pickNonConsecutiveSamplePages: pickNonConsecutiveSamplePages,
     loadSplitHabitHistory: loadSplitHabitHistory,
     loadSplitHabits: loadSplitHabits,
     saveSplitHabits: saveSplitHabits,

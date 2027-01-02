@@ -103,9 +103,9 @@
       max-width: 540px;
       z-index: 40;
       zoom: calc(var(--ui-chrome-zoom, 1) / var(--ui-zoom, 1)) !important;
-      transform: translateY(0);
-      opacity: 1;
-      transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.26s ease;
+      transform: translateY(calc(var(--hdr-collapse, 0) * -100%));
+      opacity: calc(1 - var(--hdr-collapse, 0));
+      transition: transform 0.08s linear, opacity 0.08s linear;
     }
     .top-header.is-hidden {
       transform: translateY(-100%);
@@ -1645,10 +1645,10 @@ html.dark .round-btn-secondary:hover {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   position: sticky;
-  top: calc(var(--smart-header-h, 96px) / var(--ch-bar-zoom, 1));
+  top: calc((1 - var(--hdr-collapse, 0)) * (var(--smart-header-h, 96px) / var(--ch-bar-zoom, 1)));
   zoom: var(--ch-bar-zoom, 1);
   z-index: 25;
-  transition: top 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: top 0.08s linear;
 }
 body.header-hidden .quick-ch-bar {
   top: 0;
@@ -1685,6 +1685,11 @@ html.dark .quick-ch-select {
 .masked-secret { -webkit-text-security: disc; text-security: disc; }
 
 /* 2. 隱藏頂/底部導覽列與懸浮上傳按鈕 */
+.bottom-nav {
+  transform: translateY(calc(var(--hdr-collapse, 0) * 115%));
+  opacity: calc(1 - var(--hdr-collapse, 0));
+  transition: transform 0.08s linear, opacity 0.08s linear;
+}
 body.header-hidden .bottom-nav {
   transform: translateY(115%) !important;
   opacity: 0 !important;
@@ -1729,7 +1734,8 @@ html.dark .book-card.x-list-row:hover { background: rgba(255,255,255,0.03); }
 .chapter-row-actions button[data-action="reset-ch-rounds"]:hover { color: var(--rose, #f4212e); }
 
 /* 6. 教材庫彈窗佈局 */
-#library-modal .modal-box { display: flex; flex-direction: column; max-height: 90vh; overflow: hidden; }
+#library-modal { padding: 14px; }
+#library-modal .modal-box { display: flex; flex-direction: column; max-height: calc(100dvh - 28px); border-radius: 18px; overflow: hidden; }
 #library-modal .modal-header { flex-shrink: 0; }
 #library-modal .modal-body { display: block; flex: 1 1 auto; overflow-y: auto; min-height: 0; padding: 14px 16px 24px; }
 #chapter-adjust-modal .modal-header { flex-shrink: 0; }
@@ -1758,6 +1764,37 @@ html.dark .book-card.x-list-row:hover { background: rgba(255,255,255,0.03); }
 .post-md-li-text {
   flex: 1;
   min-width: 0;
+}
+.post-md-term {
+  background: var(--bg-soft, var(--surface-2));
+  border-radius: 4px;
+  padding: 0 4px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.96em;
+}
+.post-md-code {
+  background: var(--bg-soft, var(--surface-2));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 8px 0;
+  color: var(--text);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.post-md-quote {
+  border-left: 3px solid var(--border-strong);
+  padding: 2px 0 2px 10px;
+  margin: 6px 0;
+  color: var(--text-muted);
+  line-height: 1.55;
+}
+.post-md-hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 10px 0;
 }
 #library-modal .folder-bar { flex-shrink: 0; min-height: 38px; margin-bottom: 10px; justify-content: flex-start; padding: 2px 4px; scroll-padding-inline: 4px; }
 

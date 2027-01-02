@@ -2,6 +2,40 @@
   "use strict";
   const XS = (global.XStudy = global.XStudy || {});
 
+  function applyStagedAiAnalysisResult(item, res, opts) {
+    if (!item || !res || typeof res !== "object") {
+      return { chaptersApplied: false, titleSaved: false };
+    }
+    opts = opts || {};
+    const splitFn = typeof opts.splitFn === "function"
+      ? opts.splitFn
+      : (XS.pdfSplit && typeof XS.pdfSplit.splitPagesIntoExactChapters === "function" ? XS.pdfSplit.splitPagesIntoExactChapters : null);
+    let titleSaved = false;
+    const rawTitle = String(res.suggestedTitle || "").trim().slice(0, 60);
+    if (rawTitle) {
+      item._aiSuggestedTitle = rawTitle;
+      titleSaved = true;
+    }
+    const maxCh = Math.max(1, (Array.isArray(item.pages) && item.pages.length) || (Array.isArray(item.chapters) && item.chapters.length) || 1);
+    const reqCh = parseInt(res.suggestedChapters, 10);
+    const clampedCh = (!isNaN(reqCh) && reqCh >= 1) ? Math.min(maxCh, reqCh) : 0;
+    if (clampedCh >= 1) {
+      item._splitRec = {
+        recommendedChapters: clampedCh,
+        alternativeChapters: Math.max(1, Math.min(maxCh, clampedCh > 1 ? clampedCh - 1 : clampedCh + 1)),
+        reason: String(res.reason || "").trim(),
+      };
+    }
+    let chaptersApplied = false;
+    if (!item._manualChapterCountEdited && clampedCh >= 1 && Array.isArray(item.pages) && item.pages.length && splitFn) {
+      item.exactChapterCount = clampedCh;
+      item.chapters = splitFn(item.pages, clampedCh);
+      item._aiAutoAppliedChapters = true;
+      chaptersApplied = true;
+    }
+    return { chaptersApplied: chaptersApplied, titleSaved: titleSaved };
+  }
+
   let isRenderingStagedUploads = false;
   let stagedRenderQueued = false;
 
@@ -114,11 +148,21 @@
               '    <div style="display:flex; align-items:center; gap:6px;">',
               '      <input type="number" min="1" max="' + maxExactCh + '" value="' + item.chapters.length + '" data-action="change-staged-chapter-count" data-sidx="' + sIdx + '" class="input-box" style="width:72px; min-height:30px; padding:2px 8px; font-size:12.5px; text-align:center;" />',
               '      <span style="font-size:11.5px; color:var(--text-muted);">章</span>',
-              (item.exactChapterCount && item.exactChapterCount > 0
-                ? '      <span data-staged-exact-badge="' + sIdx + '" style="font-size:11px; font-weight:700; color:var(--xblue); border:1px solid var(--xblue); border-radius:9999px; padding:1px 7px; white-space:nowrap;">已套用 ' + item.exactChapterCount + " 章</span>"
-                : ""),
+              (item._aiAutoAppliedChapters && item.exactChapterCount && item.exactChapterCount > 0
+                ? '      <span data-staged-exact-badge="' + sIdx + '" style="font-size:11px; font-weight:700; color:var(--xblue); border:1px solid var(--xblue); border-radius:9999px; padding:1px 7px; white-space:nowrap;">AI 推薦 ' + item.exactChapterCount + " 章</span>"
+                : (item.exactChapterCount && item.exactChapterCount > 0
+                  ? '      <span data-staged-exact-badge="' + sIdx + '" style="font-size:11px; font-weight:700; color:var(--xblue); border:1px solid var(--xblue); border-radius:9999px; padding:1px 7px; white-space:nowrap;">已套用 ' + item.exactChapterCount + " 章</span>"
+                  : "")),
               "    </div>",
               "  </div>",
+              (item._aiSuggestedTitle && item._aiSuggestedTitle !== (item.title || item.fileName)
+                ? ('  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:4px 0 6px;">' +
+                    '<button type="button" class="btn btn-ghost" style="padding:3px 10px; font-size:11.5px; color:var(--xblue); border:1px solid var(--xblue); border-radius:9999px;" data-action="apply-staged-ai-title" data-sidx="' + sIdx + '">AI 建議書名：' + escapeHtml(item._aiSuggestedTitle) + "</button>" +
+                    "</div>")
+                : ""),
+              (item._aiAnalyzing
+                ? '  <div style="font-size:11.5px; color:var(--text-muted); margin:4px 0 6px;">AI 正在分析建議書名與章數…</div>'
+                : ""),
               '  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:4px 0 6px;">',
               '    <button type="button" class="btn btn-ghost" style="padding:3px 9px; font-size:11.5px; color:var(--xblue); border:1px solid var(--xblue); border-radius:9999px;" data-action="recommend-staged-split-count" data-sidx="' + sIdx + '">' + (item._splitRec ? "重新分析推薦章數" : "依習慣 AI 推薦章數") + "</button>",
               "  </div>",
@@ -286,6 +330,7 @@
   }
 
   XS.uploadStaged = {
+    applyStagedAiAnalysisResult: applyStagedAiAnalysisResult,
     renderStagedUploads: renderStagedUploads,
     reorderStagedUploads: reorderStagedUploads,
     bindStagedDragHandlers: bindStagedDragHandlers,

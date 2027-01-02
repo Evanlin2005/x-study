@@ -1587,7 +1587,7 @@
     currentBookId: DENT_SAMPLE_ID,
     activeTab: "recommend",
     selectedChapterIdx: 0,
-    libFolderFilter: "all",
+    libFolderFilter: "__recent__",
     libStatusFilter: "all",
     darkMode: false,
     maskKeywords: false,
@@ -4723,6 +4723,7 @@
       formatBookPageRange: formatBookPageRange,
       resolveBookPageLabel: resolveBookPageLabel,
       setBookPageOffset: setBookPageOffset,
+      ensurePdfJs: ensurePdfJs,
       getChapterIdx: getChapterIdx,
       findChapterByIdx: findChapterByIdx,
       chKey: chKey,
@@ -5420,6 +5421,7 @@
     const sel = document.getElementById("upload-folder-select");
     if (!sel) return;
     const defaultFid =
+      state.libFolderFilter !== "__recent__" &&
       state.libFolderFilter !== "all" &&
       state.libFolderFilter !== "uncategorized"
         ? state.libFolderFilter
@@ -5587,7 +5589,7 @@
           const chs = detectChaptersFromPages(pseudoPages, [], gran);
           fileProgressMap[fileKey] = "" + file.name + "：純文字解析完成（共 " + chs.length + " 章）";
           renderParseStatus();
-          stagedUploads.push({
+          const txtItem = {
             id: "stg_" + Date.now() + "_" + fi,
             fileName: file.name.replace(/\.[^.]+$/, ""),
             folderId: defaultFolderId,
@@ -5598,7 +5600,9 @@
             outlineItems: [],
             granularity: 2,
             chapters: chs,
-          });
+          };
+          stagedUploads.push(txtItem);
+          enqueueStagedAutoAnalyze(txtItem);
         } else if (ext === "pdf") {
           const pdfjsLib = await ensurePdfJs();
           const OPS = pdfjsLib.OPS || {};
@@ -5717,7 +5721,7 @@
             : undefined;
           fileProgressMap[fileKey] = file.name + "：PDF 解析完成（共 " + chs.length + " 章，已擷取 " + captured + " 張圖表）";
           renderParseStatus();
-          stagedUploads.push({
+          const pdfItem = {
             id: "stg_" + Date.now() + "_" + fi,
             fileName: file.name.replace(/\.[^.]+$/, ""),
             folderId: defaultFolderId,
@@ -5732,7 +5736,9 @@
             granularity: 2,
             chapters: chs,
             _pdfBlob: file,
-          });
+          };
+          stagedUploads.push(pdfItem);
+          enqueueStagedAutoAnalyze(pdfItem);
         } else {
           fileProgressMap[fileKey] = file.name + "：不支援的檔案格式：" + ext;
           renderParseStatus();
@@ -5777,16 +5783,122 @@
     };
   }
 
+  const _stagedAutoQueue = [];
+  let _stagedAutoRunning = false;
+
+  function abortStagedAiAnalyze(item) {
+    if (!item) return;
+    if (item._aiAbortCtrl && typeof item._aiAbortCtrl.abort === "function") {
+      try { item._aiAbortCtrl.abort(); } catch (e) {}
+    }
+    item._aiAbortCtrl = null;
+    item._aiAnalyzing = false;
+  }
+
+  async function analyzeStagedBookWithAI(item, opts) {
+    if (!item) return null;
+    opts = opts || {};
+    if (!getEffectiveApiKey()) return null;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return null;
+    if (!opts.forceRefresh && item._aiSuggestedTitle && item._splitRec) {
+      return {
+        suggestedTitle: item._aiSuggestedTitle,
+        suggestedChapters: item._splitRec.recommendedChapters,
+        reason: item._splitRec.reason || "",
+      };
+    }
+    const pages = Array.isArray(item.pages) ? item.pages : [];
+    const totalPages = pages.length || (Array.isArray(item.chapters) ? item.chapters.length : 1);
+    const totalChars = pages.length
+      ? pages.reduce(function (s, p) { return s + String((p && p.text) || "").length; }, 0)
+      : (item.chapters || []).reduce(function (s, c) { return s + String((c && c.rawText) || "").length; }, 0);
+    const digest = pages.length
+      ? pages.slice(0, 40).map(function (p) { return "[P." + (p.pageNum || 1) + "] " + String(p.text || "").replace(/\s+/g, " ").trim().slice(0, 180); }).join("\n")
+      : (item.chapters || []).map(function (c) { return "[" + (c.title || "") + "] " + String(c.rawText || "").replace(/\s+/g, " ").trim().slice(0, 220); }).join("\n");
+    const pdfMod = (typeof XS_PDF_SPLIT !== "undefined" && XS_PDF_SPLIT) || (globalThis.XStudy && globalThis.XStudy.pdfSplit) || null;
+    const habit = pdfMod && typeof pdfMod.collectSplitHabitSummary === "function"
+      ? pdfMod.collectSplitHabitSummary(state.books || [])
+      : null;
+    const habitText = habit && habit.sampleCount > 0
+      ? ("樣本數 " + habit.sampleCount + "，平均每章約 " + habit.avgPagesPerCh + " 頁 / " + habit.avgCharsPerCh + " 字")
+      : "";
+    const schema = XS_PROMPTS.buildStagedAnalyzeSchema();
+    const prompt = XS_PROMPTS.buildStagedAnalyzePrompt({
+      fileName: item.title || item.fileName || "未命名教材",
+      totalPages: totalPages,
+      totalChars: totalChars,
+      maxTargetY: Math.max(1, totalPages),
+      habitText: habitText,
+      digest: digest,
+    });
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    item._aiAbortCtrl = ctrl;
+    item._aiAnalyzing = true;
+    renderStagedUploads();
+    return runWithBusyButton(
+      "staged-analyze-" + String(item.id || item.fileName || "default"),
+      { btn: opts.btn || null, busyLabel: opts.btn ? "AI 命名中..." : "" },
+      async function () {
+        try {
+          const res = await callGeminiJSON(prompt, schema, null, {
+            noInternalRetry: true,
+            signal: ctrl ? ctrl.signal : undefined,
+          });
+          if (stagedUploads.indexOf(item) < 0) return null;
+          if (globalThis.XStudy && globalThis.XStudy.uploadStaged && typeof globalThis.XStudy.uploadStaged.applyStagedAiAnalysisResult === "function") {
+            globalThis.XStudy.uploadStaged.applyStagedAiAnalysisResult(item, res, {
+              splitFn: splitPagesIntoExactChapters,
+            });
+          }
+          return res;
+        } catch (err) {
+          if (err && err.name === "AbortError") return null;
+          console.error("[UploadAI] 自動分析失敗:", err);
+          return null;
+        } finally {
+          if (item._aiAbortCtrl === ctrl) item._aiAbortCtrl = null;
+          item._aiAnalyzing = false;
+          renderStagedUploads();
+        }
+      }
+    );
+  }
+
+  function enqueueStagedAutoAnalyze(item) {
+    if (!item || !getEffectiveApiKey()) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    _stagedAutoQueue.push(item);
+    if (_stagedAutoRunning) return;
+    _stagedAutoRunning = true;
+    (async function () {
+      try {
+        while (_stagedAutoQueue.length > 0) {
+          const next = _stagedAutoQueue.shift();
+          if (!next || stagedUploads.indexOf(next) < 0) continue;
+          await analyzeStagedBookWithAI(next);
+        }
+      } finally {
+        _stagedAutoRunning = false;
+      }
+    })();
+  }
+
   function openRenameStagedDialog(sIdx) {
     const item = stagedUploads && stagedUploads[sIdx];
     if (!item) return;
     const curName = item.title || item.fileName || "";
     openCustomDialog([
-      '<div style="font-size:16px; font-weight:800;">重新命名待匯入教材</div>',
-      '<input id="rename-staged-input" class="input-box" type="text" value="' + escapeHtml(curName) + '" placeholder="請輸入教材名稱" />',
+      '<div style="font-size:16px; font-weight:800;">重新命名教材</div>',
+      '<div style="margin:10px 0;">',
+      '  <label class="field-label" for="dlg-book-title">教材名稱</label>',
+      '  <input id="dlg-book-title" class="input-box" type="text" value="' + escapeHtml(curName) + '" placeholder="請輸入教材名稱" />',
+      '</div>',
+      '<div style="display:flex; gap:8px; margin-bottom:12px;">',
+      '  <button class="btn btn-ghost" style="font-size:12px; padding:4px 8px;" data-action="ai-staged-title" data-sidx="' + sIdx + '" type="button">AI 推薦命名</button>',
+      '</div>',
       '<div class="grid-2">',
       '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
-      '  <button class="btn btn-primary" data-action="confirm-rename-staged" data-sidx="' + sIdx + '" type="button">確認改名</button>',
+      '  <button class="btn btn-primary" data-action="confirm-rename-staged" data-sidx="' + sIdx + '" type="button">確認儲存</button>',
       '</div>',
     ].join(""));
   }
@@ -6028,6 +6140,7 @@
   // --- Staged Uploads Persistence ---
   async function commitStagedUploads(btn) {
     if (!stagedUploads.length) return;
+    stagedUploads.forEach(function (it) { abortStagedAiAnalyze(it); });
     return runWithBusyButton(
       "upload-commit-save",
       {
@@ -6330,6 +6443,8 @@
         const reqVal = parseInt(el.value, 10);
         const clamped = Math.max(1, Math.min(maxCh, isNaN(reqVal) ? item.chapters.length : reqVal));
         item.exactChapterCount = clamped;
+        item._manualChapterCountEdited = true;
+        item._aiAutoAppliedChapters = false;
         item.chapters = splitPagesIntoExactChapters(item.pages, clamped);
         item._expanded = true;
         renderStagedUploads();
@@ -9591,6 +9706,29 @@
   let _lastScrollY = 0;
   let _anchorY = 0;
   let _scrollDir = 0; // 1 for down, -1 for up
+  let _collapseProgress = 0; // 0 (展開) .. 1 (收合)
+
+  function stepScrollCollapseProgress(prevProgress, deltaY, scrollY, opts) {
+    opts = opts || {};
+    const topResetY = opts.topResetY !== undefined ? opts.topResetY : 40;
+    const collapseRange = Math.max(16, Number(opts.collapseRange) || 120);
+    const expandRange = Math.max(16, Number(opts.expandRange) || 96);
+    if ((Number(scrollY) || 0) <= topResetY) return 0;
+    const prev = Math.max(0, Math.min(1, Number(prevProgress) || 0));
+    const dy = Number(deltaY) || 0;
+    if (dy === 0) return prev;
+    const next = dy > 0 ? prev + dy / collapseRange : prev + dy / expandRange;
+    return Math.max(0, Math.min(1, Number(next.toFixed(4))));
+  }
+  window.stepScrollCollapseProgress = stepScrollCollapseProgress;
+
+  function applyScrollCollapseVar(val) {
+    const v = Math.max(0, Math.min(1, Number(val) || 0));
+    _collapseProgress = v;
+    if (document.documentElement && document.documentElement.style && typeof document.documentElement.style.setProperty === "function") {
+      document.documentElement.style.setProperty("--hdr-collapse", String(v));
+    }
+  }
 
   function handleHeaderScroll(e) {
     if (Date.now() < suppressHeaderUntil) {
@@ -9617,6 +9755,8 @@
     if (currentY < 0) return;
 
     const headerEl = document.querySelector(".smart-header") || document.querySelector(".top-header");
+    const deltaY = currentY - _lastScrollY;
+    applyScrollCollapseVar(stepScrollCollapseProgress(_collapseProgress, deltaY, currentY));
 
     if (currentY <= 40) {
       if (headerEl) headerEl.classList.remove("is-hidden");
@@ -9673,6 +9813,7 @@
     const headerEl = document.querySelector(".smart-header") || document.querySelector(".top-header");
     if (headerEl) headerEl.classList.remove("is-hidden");
     document.body.classList.remove("header-hidden");
+    applyScrollCollapseVar(0);
   }
   window.showTopHeader = showTopHeader;
 
@@ -10774,7 +10915,7 @@
             "請以繁體中文輸出 JSON 物件：",
             "- author: 精準的專家/解析視角稱號（例如「機轉深度剖析」、「考試陷阱防雷」、「類似考點對照」）",
             "- avatar: 1個合適的單一 Emoji（例如 🔬、💡、⚖️、⚠️、🧠）",
-            "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱（嚴禁輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤，斜體一律用 Markdown `*斜體*`）。【雙語輸出鐵律】：所有解析內容一律以流暢繁體中文為主體，凡核心專有名詞、學術術語、英文縮寫或化學／生物／物理代號首次出現時，一律保留原文並採『English（中文）』格式表示（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）），嚴禁整段英文或裸露未解釋的英文。【公式排版規則】：遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，須依學科語意核對並補齊 PDF 純文字抽取常遺漏的根號（`\\\\sqrt{...}`）、分式、次方與上下標（例如相對論勞倫茲因子分母必含 `\\\\sqrt{1-(v/c)^2}`），並使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中所有反斜線皆須正確雙重跳脫（例如 \\\\sqrt、\\\\frac、\\\\Delta、\\\\theta）。",
+            "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱（嚴禁輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤，禁止使用反引號（`）包裹中英文專有名詞或公式，斜體一律用 Markdown `*斜體*`）。【雙語輸出鐵律】：所有解析內容一律以流暢繁體中文為主體，凡核心專有名詞、學術術語、英文縮寫或化學／生物／物理代號首次出現時，一律保留原文並採『English（中文）』格式表示（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）），嚴禁整段英文或裸露未解釋的英文。【公式排版規則】：遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，須依學科語意核對並補齊 PDF 純文字抽取常遺漏的根號（`\\\\sqrt{...}`）、分式、次方與上下標（例如相對論勞倫茲因子分母必含 `\\\\sqrt{1-(v/c)^2}`），並使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中所有反斜線皆須正確雙重跳脫（例如 \\\\sqrt、\\\\frac、\\\\Delta、\\\\theta）。",
           ]
             .filter(Boolean)
             .join("\n\n");
@@ -11158,10 +11299,30 @@
 
   const LIBRARY_ACTION_HANDLERS = {
     "open-library": function (btn, ds) {
+      state.libFolderFilter = "__recent__";
       openModal("library-modal");
       renderLibraryView();
       closeDrawer();
     
+    },
+    "clear-recent-reads": function () {
+      openCustomDialog([
+        '<div style="font-size:16px; font-weight:800;">清除最近閱讀紀錄</div>',
+        '<div style="font-size:13px; color:var(--text-muted); line-height:1.5; margin:8px 0 12px;">確定要清空「最近閱讀」清單嗎？不會刪除任何已匯入的教材。</div>',
+        '<div class="grid-2">',
+        '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
+        '  <button class="btn btn-primary" data-action="confirm-clear-recent-reads" type="button">確認清除</button>',
+        '</div>',
+      ].join(""));
+    },
+    "confirm-clear-recent-reads": function () {
+      const libUi = globalThis.XStudy && globalThis.XStudy.libraryUi;
+      if (libUi && typeof libUi.clearAllRecentReads === "function") {
+        libUi.clearAllRecentReads(_getLibraryUiDeps());
+      }
+      closeCustomDialog();
+      renderLibraryView();
+      showToast("已清除所有最近閱讀紀錄", { force: true });
     },
     "lib-filter-folder": function (btn, ds) {
       state.libFolderFilter = ds.fid;
@@ -11191,25 +11352,6 @@
       stopAllGeneration();
       showToast("已停止生成");
     
-    },
-    "delete-folder": function (btn, ds) {
-      const fid = ds.fid;
-      const fname = ds.fname || "自訂資料夾";
-      if (confirm("確定要刪除資料夾「" + fname + "」嗎？資料夾內的教材會自動移回「未分類」，不會被刪除。")) {
-        deleteFolderById(fid);
-      }
-    
-    },
-    "open-book": async function (btn, ds) {
-      await openBookById(ds.bookId);
-    },
-    "remove-recent-book": function (btn, ds) {
-      const b = (state.books || []).find(function (x) { return String(x.id) === String(ds.bookId); });
-      if (!b) return;
-      b.recentDismissedAt = Date.now();
-      if (typeof persistIndexOnly === "function") persistIndexOnly();
-      renderLibraryView();
-      showToast("已從最近閱讀移出");
     },
     "queue-clear-toasts": function () {
       if (globalThis.XStudy && globalThis.XStudy.uiKit && typeof globalThis.XStudy.uiKit.clearToastHistory === "function") {
@@ -11342,7 +11484,7 @@
     },
     "confirm-rename-staged": function (btn, ds) {
       const idx = parseInt(ds.sidx, 10);
-      const inp = document.getElementById("rename-staged-input");
+      const inp = document.getElementById("dlg-book-title") || document.getElementById("rename-staged-input");
       const newName = inp ? inp.value.trim() : "";
       if (!newName) {
         showToast("教材名稱不可為空", { force: true });
@@ -11576,7 +11718,6 @@
       }
     
     },
-    "open-rename-folder": function (btn, ds) { openRenameFolderDialog(); },
     "confirm-rename-folder": function (btn, ds) {
       const folder = getFolderById(state.libFolderFilter);
       const nameEl = document.getElementById("dlg-rn-name");
@@ -11658,9 +11799,35 @@
       populateUploadFolderSelect();
     
     },
+    "apply-staged-ai-title": function (btn, ds) {
+      const sIdx = parseInt(ds.sidx, 10);
+      const item = stagedUploads[sIdx];
+      if (!item || !item._aiSuggestedTitle) return;
+      item.title = item._aiSuggestedTitle;
+      renderStagedUploads();
+      showToast("已套用建議書名：" + item.title, { force: true });
+    },
+    "ai-staged-title": async function (btn, ds) {
+      const sIdx = parseInt(ds.sidx, 10);
+      const item = stagedUploads[sIdx];
+      if (!item) return;
+      if (!getEffectiveApiKey()) {
+        showToast("請先至設定填入 Gemini API Key", { force: true });
+        return;
+      }
+      const res = await runWithBusyButton(
+        "ai-staged-title-" + sIdx,
+        { btn: btn, busyLabel: "AI 命名中..." },
+        function () { return analyzeStagedBookWithAI(item, { forceRefresh: !!(item._aiSuggestedTitle) }); }
+      );
+      const inp = document.getElementById("dlg-book-title");
+      const suggested = (res && res.suggestedTitle) || item._aiSuggestedTitle || "";
+      if (inp && suggested) inp.value = suggested;
+    },
     "rm-staged": function (btn, ds) {
       const sIdx = parseInt(ds.sidx, 10);
       const removed = stagedUploads.splice(sIdx, 1);
+      if (removed && removed[0]) abortStagedAiAnalyze(removed[0]);
       if (removed && removed[0] && removed[0].fileName) {
         Object.keys(fileProgressMap).forEach(function (k) {
           if (k.indexOf(removed[0].fileName) > -1) {
@@ -11721,6 +11888,8 @@
       const reqVal = parseInt(ds.count, 10);
       const clamped = Math.max(1, Math.min(maxCh, isNaN(reqVal) ? item.chapters.length : reqVal));
       item.exactChapterCount = clamped;
+      item._manualChapterCountEdited = true;
+      item._aiAutoAppliedChapters = false;
       item.chapters = splitPagesIntoExactChapters(item.pages, clamped);
       item._expanded = true;
       renderStagedUploads();
@@ -12152,7 +12321,7 @@
                 "請以繁體中文輸出 JSON 物件：",
                 "- author: 精準的專家/解析視角稱號（例如「機轉深度剖析」、「考試陷阱防雷」、「類似考點對照」）",
                 "- avatar: 1個合適的單一 Emoji（例如 🔬、💡、⚖️、⚠️、🧠）",
-                "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱（嚴禁輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤，斜體一律用 Markdown `*斜體*`）。【重要】：每則貼文務必產出 1 則實質有價值的深度解析，不可回傳空字串。【雙語輸出鐵律】：所有解析內容一律以流暢繁體中文為主體，凡核心專有名詞、學術術語、英文縮寫或化學／生物／物理代號首次出現時，一律保留原文並採『English（中文）』格式表示（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）），嚴禁整段英文或裸露未解釋的英文。【公式排版規則】：遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，須依學科語意核對並補齊 PDF 純文字抽取常遺漏的根號（`\\\\sqrt{...}`）、分式、次方與上下標（例如相對論勞倫茲因子分母必含 `\\\\sqrt{1-(v/c)^2}`），並使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中所有反斜線皆須正確雙重跳脫（例如 \\\\sqrt、\\\\frac、\\\\Delta、\\\\theta）。",
+                "- text: 120~250字的高含金量深入解析。以 **粗體** 標註核心關鍵詞、列點分明，點出底層機制、容易混淆的觀念或常考陷阱（嚴禁輸出 `<em>`、`<i>`、`<sub>`、`<sup>`、`<br>` 等原始 HTML 標籤，禁止使用反引號（`）包裹中英文專有名詞或公式，斜體一律用 Markdown `*斜體*`）。【重要】：每則貼文務必產出 1 則實質有價值的深度解析，不可回傳空字串。【雙語輸出鐵律】：所有解析內容一律以流暢繁體中文為主體，凡核心專有名詞、學術術語、英文縮寫或化學／生物／物理代號首次出現時，一律保留原文並採『English（中文）』格式表示（例如 Gibbs free energy（吉布斯自由能）、MCS（多選殖位點）），嚴禁整段英文或裸露未解釋的英文。【公式排版規則】：遇物理、數學、化學方程式或符號（如分數、積分、向量、希臘字母、上下標）時，須依學科語意核對並補齊 PDF 純文字抽取常遺漏的根號（`\\\\sqrt{...}`）、分式、次方與上下標（例如相對論勞倫茲因子分母必含 `\\\\sqrt{1-(v/c)^2}`），並使用標準 LaTeX 語法（行內用 $...$，獨立公式用 $$...$$）；輸出在 JSON 字串中所有反斜線皆須正確雙重跳脫（例如 \\\\sqrt、\\\\frac、\\\\Delta、\\\\theta）。",
               ]
                 .filter(Boolean)
                 .join("\n\n");

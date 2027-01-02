@@ -454,6 +454,7 @@ async function runSuite() {
         await check("U5 書櫃長按拖曳移資料夾、AI選圖示、切書切章與深讀/書籤/回饋", async () => {
           await mPage.locator('.nav-item[data-action="open-library"]').click();
           await mPage.waitForSelector("#library-modal:not(.hidden)", { timeout: 5000 });
+          await mPage.locator('#lib-folder-bar .folder-pill[data-fid="all"]').click();
 
           // 1. 長按 340ms 拖曳 book_u5_a 進「生物化學」資料夾
           const cardLoc = mPage.locator('#library-list .book-card[data-book-id="book_u5_a"]');
@@ -484,9 +485,12 @@ async function runSuite() {
           const pillText = (await pillLoc.textContent()) || "";
           assert(pillText.includes("(1)"), "拖曳後資料夾計數應變為 (1)，實際: " + pillText);
 
-          // 2. 篩選資料夾並測試「重新命名資料夾」的 AI 選 Emoji 按鈕
-          await pillLoc.click();
-          await mPage.locator('button[data-action="open-rename-folder"]').click();
+          // 2. 長按資料夾標籤開啟「重新命名資料夾」並測試 AI 選 Emoji 按鈕
+          const pBox = await pillLoc.boundingBox();
+          await mPage.mouse.move(pBox.x + pBox.width / 2, pBox.y + pBox.height / 2);
+          await mPage.mouse.down();
+          await mPage.waitForTimeout(580);
+          await mPage.mouse.up();
           await mPage.waitForSelector("#custom-dialog:not(.hidden)", { timeout: 4000 });
           const aiEmojiBtn = mPage.locator('button[data-action="ai-folder-emoji"][data-name-id="dlg-rn-name"]');
           await aiEmojiBtn.waitFor({ state: "visible", timeout: 3000 });
@@ -672,9 +676,7 @@ async function runSuite() {
 
         await check("U7 雙PDF多檔上傳折疊與指定章數、優先閱讀直達、佇列置頂/長按拖曳與重切分轉背景", async () => {
           // 1. 透過真實 filechooser 一次上傳 2 份 .pdf 檔（走真實 ext === "pdf" 流程與 canvas 擷取）
-          await mPage.locator('.nav-item[data-action="open-library"]').click();
-          await mPage.waitForSelector("#library-modal:not(.hidden)", { timeout: 5000 });
-          await mPage.locator('#library-modal button[data-action="open-upload"]').click();
+          await mPage.locator('[data-action="open-upload"]').first().click();
           await mPage.waitForSelector("#upload-modal:not(.hidden)", { timeout: 5000 });
 
           const [fc] = await Promise.all([
@@ -781,7 +783,9 @@ async function runSuite() {
           };
 
           // 1A) 第一次重複上傳 -> 取消覆蓋（另存為新教材）
-          await mPage.locator('#library-modal button[data-action="open-upload"]').click();
+          await mPage.locator('#library-modal button[data-action="close-modal"]').click();
+          await mPage.waitForSelector("#library-modal", { state: "hidden", timeout: 4000 });
+          await mPage.locator('[data-action="open-upload"]').first().click();
           await mPage.waitForSelector("#upload-modal:not(.hidden)", { timeout: 5000 });
           const [fcDup1] = await Promise.all([
             mPage.waitForEvent("filechooser"),
@@ -800,13 +804,16 @@ async function runSuite() {
           await mPage.waitForSelector("#upload-modal", { state: "hidden", timeout: 8000 });
           assert(mDlgMsgs.some((m) => m.includes("要覆蓋它嗎")), "重複上傳儲存時未彈出覆蓋確認窗: " + JSON.stringify(mDlgMsgs));
 
+          await mPage.locator('.nav-item[data-action="open-library"]').click();
+          await mPage.waitForSelector("#library-modal:not(.hidden)", { timeout: 5000 });
+          await mPage.locator('#lib-folder-bar .folder-pill[data-fid="all"]').click();
           const booksAfterSaveAs = await mPage.locator("#library-list .book-card").count();
           assert.strictEqual(booksAfterSaveAs, booksBefore + 1, "取消覆蓋應另存為新教材（總數 +1），實際: " + booksAfterSaveAs);
 
-          // 1B) 第二次重複上傳 -> 第 1 本自動優先存入後已關閉書櫃，先重開書櫃再上傳並確認覆蓋（書本總數不變）
-          await mPage.locator('.nav-item[data-action="open-library"]').click();
-          await mPage.waitForSelector("#library-modal:not(.hidden)", { timeout: 5000 });
-          await mPage.locator('#library-modal button[data-action="open-upload"]').click();
+          // 1B) 第二次重複上傳 -> 關閉書櫃後從主頁入口開啟上傳並確認覆蓋（書本總數不變）
+          await mPage.locator('#library-modal button[data-action="close-modal"]').click();
+          await mPage.waitForSelector("#library-modal", { state: "hidden", timeout: 4000 });
+          await mPage.locator('[data-action="open-upload"]').first().click();
           await mPage.waitForSelector("#upload-modal:not(.hidden)", { timeout: 5000 });
           const staleCardsCount = await mPage.locator("#upload-staged-area .step-card").count();
           assert.strictEqual(staleCardsCount, 0, "重新開啟上傳視窗不應殘留前次暫存卡片，實際: " + staleCardsCount);

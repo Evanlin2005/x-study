@@ -498,6 +498,49 @@
     const expandedCovSet = new Set();
     const supCheckMap = Object.create(null); // chIdx -> boolean (initialized lazily)
     const omitCheckMap = Object.create(null); // chIdx -> boolean
+    let offsetSamplePages = [];
+    let offsetSampleNonce = 0;
+
+    function collectAvailableOffsetImages() {
+      const map = {};
+      book.chapters.forEach(function (ch, idx) {
+        const chIdx = resolveChapterIdx(deps, ch, idx);
+        const cache = chapterCache[chKey(book.id, chIdx)];
+        if (cache && cache.pageImages && typeof cache.pageImages === "object") {
+          Object.keys(cache.pageImages).forEach(function (k) {
+            const p = parseInt(k, 10);
+            if (!isNaN(p) && p >= 1 && cache.pageImages[k] && !map[p]) {
+              map[p] = cache.pageImages[k];
+            }
+          });
+        }
+      });
+      return map;
+    }
+
+    function pickOffsetSamples(forceResample) {
+      const pdfSplitMod = global.XStudy && global.XStudy.pdfSplit;
+      const imgMap = collectAvailableOffsetImages();
+      const availPages = Object.keys(imgMap).map(Number).filter(function (n) { return !isNaN(n) && n >= 1; });
+      const totalPages = Math.max(
+        Number(book.totalPages) || 0,
+        availPages.length ? Math.max.apply(null, availPages) : 0,
+        book.chapters.reduce(function (m, c) { return Math.max(m, Number(c.endPage) || 0); }, 0)
+      );
+      if (forceResample || offsetSamplePages.length === 0) {
+        if (pdfSplitMod && typeof pdfSplitMod.pickNonConsecutiveSamplePages === "function") {
+          offsetSamplePages = pdfSplitMod.pickNonConsecutiveSamplePages(
+            totalPages,
+            5,
+            availPages.length >= 2 ? availPages : null
+          );
+        } else {
+          offsetSamplePages = availPages.slice(0, 5);
+        }
+        offsetSampleNonce++;
+      }
+      return { pages: offsetSamplePages, imgMap: imgMap };
+    }
 
     function getSelectionMetrics(selArr) {
       let minP = Infinity, maxP = -Infinity, totalChars = 0, hasBusy = false;
@@ -819,15 +862,43 @@
       html += '<button type="button" class="btn btn-full" data-action="confirm-chapter-resplit" style="width:100%; min-height:42px; border-radius:9999px; border:none; background:var(--xblue); color:#fff; font-weight:700; font-size:14px; cursor:' + (canSubmit ? "pointer" : "not-allowed") + "; opacity:" + (canSubmit ? "1" : "0.45") + ';" ' + (!canSubmit ? "disabled" : "") + ">開始重新切章</button>";
 
       const curOffLbl = typeof deps.resolveBookPageLabel === "function" ? deps.resolveBookPageLabel(book, 1) : "";
+      const sampleInfo = pickOffsetSamples(false);
+      const initPdfX = sampleInfo.pages.length ? sampleInfo.pages[0] : 1;
+      const initBookY = (typeof book.pageOffset === "number" && !isNaN(book.pageOffset))
+        ? Math.max(1, initPdfX + book.pageOffset)
+        : (curOffLbl && /^\d+$/.test(curOffLbl) ? Math.max(1, initPdfX + (parseInt(curOffLbl, 10) - 1)) : "");
       html += '<div class="step-card" style="margin-top:12px; padding:10px 12px;">';
-      html += '<div style="font-weight:800; font-size:12.5px; margin-bottom:6px;">書本編輯頁碼偏移（選填）</div>';
+      html += '<div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:6px;">';
+      html += '<div style="font-weight:800; font-size:12.5px;">書本編輯頁碼偏移（選填）</div>';
+      html += '<button type="button" class="btn btn-ghost" style="font-size:11.5px; padding:2px 8px; min-height:auto;" data-action="refresh-offset-samples">換 5 張</button>';
+      html += '</div>';
       html += '<div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:12px; color:var(--text-muted);">';
-      html += '<span>PDF 第 1 頁 = 書本第</span>';
-      html += '<input type="number" min="1" max="9999" id="book-page-offset-input" value="' + esc(curOffLbl && /^\d+$/.test(curOffLbl) ? curOffLbl : "") + '" placeholder="如 101" style="width:68px; text-align:center; padding:4px 6px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:700; font-size:12.5px;">';
+      html += '<span>PDF 第</span>';
+      html += '<input type="number" min="1" max="9999" id="book-page-offset-pdf-x" value="' + esc(String(initPdfX)) + '" style="width:60px; text-align:center; padding:4px 6px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:700; font-size:12.5px;">';
+      html += '<span>頁 ＝ 書本第</span>';
+      html += '<input type="number" min="1" max="9999" id="book-page-offset-book-y" value="' + esc(initBookY !== "" ? String(initBookY) : "") + '" placeholder="如 2" style="width:60px; text-align:center; padding:4px 6px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:700; font-size:12.5px;">';
       html += '<span>頁</span>';
       html += '<button type="button" class="btn btn-primary" style="padding:3px 10px; font-size:12px; min-height:auto;" data-action="apply-book-page-offset">套用</button>';
       html += '<button type="button" class="btn btn-ghost" style="padding:3px 10px; font-size:12px; min-height:auto;" data-action="clear-book-page-offset">清除</button>';
-      html += '</div></div>';
+      html += '</div>';
+      if (sampleInfo.pages.length > 0) {
+        html += '<div id="offset-sample-grid" data-nonce="' + offsetSampleNonce + '" style="display:flex; gap:6px; overflow-x:auto; margin-top:8px; padding-bottom:2px;">';
+        sampleInfo.pages.forEach(function (pn) {
+          const thumbSrc = sampleInfo.imgMap[pn] || "";
+          html += '<button type="button" data-action="pick-offset-sample" data-offset-sample-page="' + pn + '" style="flex:0 0 84px; padding:3px; border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--text); cursor:pointer; text-align:center;">';
+          html += '<div style="width:100%; height:96px; border-radius:5px; overflow:hidden; background:var(--bg-soft); display:flex; align-items:center; justify-content:center;">';
+          if (thumbSrc) {
+            html += '<img src="' + esc(thumbSrc) + '" alt="PDF 第 ' + pn + ' 頁" style="width:100%; height:100%; object-fit:contain;" />';
+          } else {
+            html += '<span style="font-size:10.5px; color:var(--text-muted);">載入中</span>';
+          }
+          html += '</div>';
+          html += '<div style="font-size:10.5px; font-weight:700; margin-top:3px; color:var(--text-muted);">PDF 第 ' + pn + ' 頁</div>';
+          html += '</button>';
+        });
+        html += '</div>';
+      }
+      html += '</div>';
       body.innerHTML = html;
       lastRenderedBookId = curBookId;
       lastRenderedTab = activeMgrTab;
@@ -837,6 +908,43 @@
         if (resplitScroller && prevInnerScroll["resplit-list"] !== undefined) {
           resplitScroller.scrollTop = prevInnerScroll["resplit-list"];
         }
+      }
+      // 若有缺少縮圖且本機已綁原 PDF，背景輕量渲染（不寫回 PersistentDB）
+      if (pdfVaultMod && typeof pdfVaultMod.acquireDoc === "function" && sampleInfo.pages.some(function (pn) { return !sampleInfo.imgMap[pn]; })) {
+        const snapNonce = offsetSampleNonce;
+        const snapBid = String(book.id);
+        Promise.resolve(pdfVaultMod.acquireDoc(snapBid, deps.ensurePdfJs)).then(async function (doc) {
+          if (!doc || String(body.dataset.resplitBookId || "") !== snapBid || offsetSampleNonce !== snapNonce) return;
+          for (let i = 0; i < sampleInfo.pages.length; i++) {
+            const pn = sampleInfo.pages[i];
+            if (sampleInfo.imgMap[pn]) continue;
+            try {
+              const pg = await doc.getPage(pn);
+              const vp0 = pg.getViewport({ scale: 1 });
+              const sc = Math.min(1.2, 480 / Math.max(1, vp0.width));
+              const vp = pg.getViewport({ scale: sc });
+              const cv = document.createElement("canvas");
+              cv.width = Math.max(1, Math.round(vp.width));
+              cv.height = Math.max(1, Math.round(vp.height));
+              const ctx = cv.getContext("2d");
+              if (ctx) {
+                ctx.fillStyle = "#ffffff";
+                ctx.fillRect(0, 0, cv.width, cv.height);
+                await pg.render({ canvasContext: ctx, viewport: vp }).promise;
+                const dataUrl = cv.toDataURL("image/jpeg", 0.78);
+                const btnEl = body.querySelector('[data-offset-sample-page="' + pn + '"]');
+                if (btnEl && offsetSampleNonce === snapNonce) {
+                  const box = btnEl.querySelector("div");
+                  if (box) box.innerHTML = '<img src="' + dataUrl + '" alt="PDF 第 ' + pn + ' 頁" style="width:100%; height:100%; object-fit:contain;" />';
+                }
+              }
+            } catch (err) {
+              console.error("[Chapters] 頁碼偏移縮圖渲染失敗 (p." + pn + "):", err);
+            }
+          }
+        }).catch(function (err) {
+          console.error("[Chapters] 讀取原 PDF 縮圖失敗:", err);
+        });
       }
     }
 
@@ -960,15 +1068,30 @@
             renderModalContent();
           });
         }
+      } else if (action === "refresh-offset-samples") {
+        pickOffsetSamples(true);
+        renderModalContent();
+        return;
+      } else if (action === "pick-offset-sample") {
+        const pn = parseInt(btn.getAttribute("data-offset-sample-page"), 10);
+        const inpX = document.getElementById("book-page-offset-pdf-x");
+        if (inpX && !isNaN(pn) && pn >= 1) inpX.value = String(pn);
+        return;
       } else if (action === "apply-book-page-offset") {
-        const inp = document.getElementById("book-page-offset-input");
-        const parsedStart = inp ? parseInt(inp.value, 10) : NaN;
-        if (isNaN(parsedStart) || parsedStart < 1) {
-          deps.showToast("請輸入大於等於 1 的書本起始頁碼", { force: true });
+        const inpX = document.getElementById("book-page-offset-pdf-x");
+        const inpY = document.getElementById("book-page-offset-book-y");
+        const pdfX = inpX ? parseInt(inpX.value, 10) : NaN;
+        const bookY = inpY ? parseInt(inpY.value, 10) : NaN;
+        const pdfSplitMod = global.XStudy && global.XStudy.pdfSplit;
+        const offsetVal = (pdfSplitMod && typeof pdfSplitMod.computePageOffsetFromPair === "function")
+          ? pdfSplitMod.computePageOffsetFromPair(pdfX, bookY)
+          : ((!isNaN(pdfX) && !isNaN(bookY) && pdfX >= 1 && bookY >= 1) ? (bookY - pdfX) : null);
+        if (offsetVal === null) {
+          deps.showToast("請輸入有效的 PDF 頁碼與書本頁碼（皆需 >= 1）", { force: true });
           return;
         }
         if (typeof deps.setBookPageOffset === "function") {
-          deps.setBookPageOffset(book.id, parsedStart - 1);
+          deps.setBookPageOffset(book.id, offsetVal);
           renderModalContent();
         }
         return;

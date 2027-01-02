@@ -1459,6 +1459,7 @@ const CASES = [
         await waitIdle(devB, 400, 8000);
         await devB.page.locator('.nav-item[data-action="open-library"]').click();
         await devB.page.waitForSelector("#library-modal:not(.hidden)", { timeout: 5000 });
+        await devB.page.locator('#lib-folder-bar .folder-pill[data-fid="all"]').click();
         await devB.page.locator('#library-list .book-card[data-book-id="s17_b"]').click();
         await devB.page.waitForSelector("#library-modal", { state: "hidden", timeout: 5000 });
         await devB.page.waitForSelector('article.tweet-card[data-post-id="s17_p0"] [data-action="open-lightbox"]', { state: "visible", timeout: 6000 });

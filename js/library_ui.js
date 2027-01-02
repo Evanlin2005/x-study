@@ -215,8 +215,96 @@
     return diffDay + " 天前";
   }
 
+  function isCustomFolderId(fid, folders) {
+    const id = String(fid || "");
+    if (!id || id === "__recent__" || id === "all" || id === "uncategorized") return false;
+    return Array.isArray(folders) && folders.some(function (f) { return f && String(f.id) === id; });
+  }
+
+  function clearAllRecentReads(deps) {
+    const state = deps.getState();
+    const now = Date.now();
+    let count = 0;
+    (state.books || []).forEach(function (b) {
+      if (!b || !(Number(b.lastReadAt) > 0)) return;
+      const dismissed = Number(b.recentDismissedAt) || 0;
+      if (dismissed < Number(b.lastReadAt)) {
+        b.recentDismissedAt = Math.max(now, Number(b.lastReadAt));
+        count++;
+      }
+    });
+    if (count > 0) {
+      if (typeof deps.persistIndexOnly === "function") deps.persistIndexOnly();
+      if (typeof deps.enqueueIndexSync === "function") deps.enqueueIndexSync();
+    }
+    return count;
+  }
+
+  function bindFolderPillLongPress(deps) {
+    if (typeof document === "undefined" || global.__libFolderLpBound) return;
+    global.__libFolderLpBound = true;
+    let timer = null;
+    let startX = 0;
+    let startY = 0;
+    let targetFid = "";
+    let suppressClickUntil = 0;
+    const clear = function () {
+      if (timer) { clearTimeout(timer); timer = null; }
+      targetFid = "";
+    };
+    document.addEventListener("pointerdown", function (ev) {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      const pill = ev.target && ev.target.closest ? ev.target.closest('#lib-folder-bar .folder-pill[data-action="lib-filter-folder"]') : null;
+      if (!pill) return;
+      const fid = pill.getAttribute("data-fid") || "";
+      const state = deps.getState();
+      if (!isCustomFolderId(fid, state.folders)) return;
+      clear();
+      startX = ev.clientX;
+      startY = ev.clientY;
+      targetFid = fid;
+      timer = setTimeout(function () {
+        const fidNow = targetFid;
+        clear();
+        if (!fidNow) return;
+        suppressClickUntil = Date.now() + 500;
+        if (typeof navigator !== "undefined" && navigator.vibrate) {
+          try { navigator.vibrate(12); } catch (_) {}
+        }
+        state.libFolderFilter = fidNow;
+        openRenameFolderDialog(deps);
+      }, 500);
+    });
+    document.addEventListener("pointermove", function (ev) {
+      if (!timer) return;
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 10) clear();
+    });
+    document.addEventListener("pointerup", clear);
+    document.addEventListener("pointercancel", clear);
+    document.addEventListener("contextmenu", function (ev) {
+      const pill = ev.target && ev.target.closest ? ev.target.closest('#lib-folder-bar .folder-pill[data-action="lib-filter-folder"]') : null;
+      if (!pill) return;
+      const fid = pill.getAttribute("data-fid") || "";
+      const state = deps.getState();
+      if (isCustomFolderId(fid, state.folders)) {
+        ev.preventDefault();
+      }
+    });
+    document.addEventListener("click", function (ev) {
+      if (suppressClickUntil && Date.now() < suppressClickUntil) {
+        const inFolderBar = ev.target && ev.target.closest && ev.target.closest("#lib-folder-bar");
+        if (inFolderBar) {
+          ev.stopImmediatePropagation();
+          ev.preventDefault();
+          suppressClickUntil = 0;
+        }
+      }
+    }, true);
+  }
+
   function renderLibraryView(deps) {
     bindLibraryDragToFolder(deps);
+    bindFolderPillLongPress(deps);
     const state = deps.getState();
     const esc = deps.escapeHtml;
     const chapterCache = deps.getChapterCache();
@@ -224,8 +312,6 @@
     const genQueue = deps.getGenQueue();
     const activeGenTask = deps.getActiveGenTask();
     const folderBar = document.getElementById("lib-folder-bar");
-    const folderActions = document.getElementById("lib-folder-actions");
-    const folderLabel = document.getElementById("lib-active-folder-label");
     const list = document.getElementById("library-list");
     if (!folderBar || !list) return;
 
@@ -234,65 +320,52 @@
       if (f && f.id) folderMap[f.id] = f;
     });
     const folderCounts = Object.create(null);
-    let uncatCount = 0;
     (state.books || []).forEach(function (b) {
       if (b && b.folderId && folderMap[b.folderId]) {
         folderCounts[b.folderId] = (folderCounts[b.folderId] || 0) + 1;
-      } else {
-        uncatCount++;
       }
     });
+    const recentBooks = (state.books || [])
+      .filter(function (b) {
+        if (!b || !(Number(b.lastReadAt) > 0)) return false;
+        const dismissed = Number(b.recentDismissedAt) || 0;
+        return dismissed < Number(b.lastReadAt);
+      })
+      .sort(function (a, b) {
+        return (Number(b.lastReadAt) || 0) - (Number(a.lastReadAt) || 0);
+      });
     const totalCount = state.books.length;
+    const activeFilter = state.libFolderFilter || "__recent__";
 
     let fHtml =
       '<button class="folder-pill ' +
-      (state.libFolderFilter === "all" ? "active" : "") +
-      '" data-action="lib-filter-folder" data-fid="all" type="button">全部教材 (' +
-      totalCount +
-      ")</button>";
+      (activeFilter === "__recent__" ? "active" : "") +
+      '" data-action="lib-filter-folder" data-fid="__recent__" type="button">最近閱讀' +
+      (recentBooks.length ? " (" + recentBooks.length + ")" : "") +
+      "</button>";
     fHtml +=
       '<button class="folder-pill ' +
-      (state.libFolderFilter === "uncategorized" ? "active" : "") +
-      '" data-action="lib-filter-folder" data-fid="uncategorized" type="button">未分類 (' +
-      uncatCount +
+      (activeFilter === "all" ? "active" : "") +
+      '" data-action="lib-filter-folder" data-fid="all" type="button">全部教材 (' +
+      totalCount +
       ")</button>";
     (state.folders || []).forEach(function (f) {
       const cnt = folderCounts[f.id] || 0;
       fHtml +=
         '<button class="folder-pill ' +
-        (state.libFolderFilter === f.id ? "active" : "") +
+        (activeFilter === f.id ? "active" : "") +
         '" data-action="lib-filter-folder" data-fid="' +
         esc(f.id) +
-        '" type="button" style="display:inline-flex; align-items:center; gap:6px;">' +
-        esc(f.icon + " " + f.name) +
+        '" type="button" title="長按可改名或刪除">' +
+        esc((f.icon ? f.icon + " " : "") + f.name) +
         " (" +
         cnt +
         ")" +
-        '<span data-action="delete-folder" data-fid="' + esc(f.id) + '" data-fname="' + esc(f.name) + '" style="font-size:12px; opacity:0.8; padding:0 2px; cursor:pointer;" onclick="event.stopPropagation();" title="刪除資料夾">×</span>' +
         "</button>";
     });
     fHtml +=
-      '<button class="folder-pill" style="color:var(--xblue); border-color:var(--xblue);" data-action="open-new-folder" type="button">+ 新增資料夾</button>';
+      '<button class="folder-pill" style="color:var(--xblue); border-color:var(--xblue); font-weight:800;" data-action="open-new-folder" type="button" aria-label="新增資料夾">＋</button>';
     folderBar.innerHTML = fHtml;
-
-    const activeCustomFolder = deps.getFolderById(state.libFolderFilter);
-    if (folderActions) {
-      folderActions.classList.toggle("hidden", !activeCustomFolder);
-      if (activeCustomFolder && folderLabel) {
-        folderLabel.textContent =
-          activeCustomFolder.icon + " " + activeCustomFolder.name;
-      }
-    }
-
-    document
-      .querySelectorAll("#lib-status-filters button")
-      .forEach(function (b) {
-        const active = b.dataset.status === state.libStatusFilter;
-        b.className = active ? "pill pill-blue" : "pill pill-sync";
-      });
-
-    const qEl = document.getElementById("lib-search");
-    const q = ((qEl && qEl.value) || "").trim().toLowerCase();
 
     const bookStatsMap = Object.create(null);
     const getCachedBookStats = function (b) {
@@ -300,39 +373,25 @@
       return bookStatsMap[b.id];
     };
 
-    const filtered = state.books.filter(function (b) {
-      if (
-        state.libFolderFilter === "uncategorized" &&
-        b.folderId &&
-        folderMap[b.folderId]
-      )
-        return false;
-      if (
-        state.libFolderFilter !== "all" &&
-        state.libFolderFilter !== "uncategorized" &&
-        b.folderId !== state.libFolderFilter
-      )
-        return false;
-      const stats = getCachedBookStats(b);
-      if (state.libStatusFilter === "ready" && stats.readyCount === 0)
-        return false;
-      if (
-        state.libStatusFilter === "pending" &&
-        stats.readyCount >= stats.totalCh
-      )
-        return false;
-      if (
-        q &&
-        !b.title.toLowerCase().includes(q) &&
-        !(b.contentHash || "").toLowerCase().includes(q)
-      )
-        return false;
-      return true;
-    });
+    let filtered;
+    if (activeFilter === "__recent__") {
+      filtered = recentBooks;
+    } else {
+      filtered = state.books.filter(function (b) {
+        if (activeFilter === "uncategorized" && b.folderId && folderMap[b.folderId]) return false;
+        if (activeFilter !== "all" && activeFilter !== "uncategorized" && b.folderId !== activeFilter) return false;
+        return true;
+      });
+    }
+
+    const recentBarHtml = (activeFilter === "__recent__" && recentBooks.length > 0)
+      ? '<div style="display:flex; justify-content:flex-end; margin-bottom:2px;"><button type="button" class="btn btn-ghost" style="min-height:28px; padding:2px 10px; font-size:12px; color:var(--text-muted);" data-action="clear-recent-reads">清除最近閱讀</button></div>'
+      : "";
 
     if (!filtered.length) {
-      list.innerHTML =
-        '<div style="padding:36px 16px; text-align:center; color:var(--text-muted); font-size:13.5px; font-weight:700;">此資料夾目前沒有符合條件的教材<br><span style="font-size:12px; font-weight:500;">點右上角「+ 上傳」或把其他教材移進來</span></div>';
+      list.innerHTML = activeFilter === "__recent__"
+        ? '<div style="padding:36px 16px; text-align:center; color:var(--text-muted); font-size:13.5px; font-weight:700;">目前沒有最近閱讀紀錄<br><span style="font-size:12px; font-weight:500;">點上方「全部教材」開啟書本後將自動出現在此</span></div>'
+        : '<div style="padding:36px 16px; text-align:center; color:var(--text-muted); font-size:13.5px; font-weight:700;">此資料夾目前沒有符合條件的教材</div>';
       return;
     }
 
@@ -345,7 +404,7 @@
 
     const ellipsisIcon = getMoreHorizIcon();
 
-    list.innerHTML = filtered
+    list.innerHTML = recentBarHtml + filtered
       .map(function (b) {
         const stats = getCachedBookStats(b);
         const readyCount = stats.readyCount;
@@ -383,40 +442,6 @@
         ].join("");
       })
       .join("");
-
-    if (!q) {
-      const recentBooks = (state.books || [])
-        .filter(function (b) {
-          if (!b || !(Number(b.lastReadAt) > 0)) return false;
-          const dismissed = Number(b.recentDismissedAt) || 0;
-          return dismissed < Number(b.lastReadAt);
-        })
-        .sort(function (a, b) {
-          return (Number(b.lastReadAt) || 0) - (Number(a.lastReadAt) || 0);
-        })
-        .slice(0, 5);
-      if (recentBooks.length > 0) {
-        const recentHtml = [
-          '<div class="recent-books-section" id="lib-recent-books">',
-          '  <div class="recent-books-heading">最近閱讀</div>',
-          '  <div class="recent-books-list">',
-          recentBooks.map(function (b) {
-            return (
-              '<div class="recent-book-row" data-book-id="' + esc(b.id) + '">' +
-              '  <button type="button" class="recent-book-open" data-action="open-book" data-book-id="' + esc(b.id) + '">' +
-              '    <span class="recent-book-title">' + esc(b.title) + '</span>' +
-              '    <span class="recent-book-time">' + esc(formatRelativeReadTime(b.lastReadAt)) + '</span>' +
-              '  </button>' +
-              '  <button type="button" class="recent-book-remove" data-action="remove-recent-book" data-book-id="' + esc(b.id) + '" aria-label="從最近閱讀移出" title="從最近閱讀移出">✕</button>' +
-              '</div>'
-            );
-          }).join(""),
-          '  </div>',
-          '</div>',
-        ].join("");
-        list.innerHTML = recentHtml + list.innerHTML;
-      }
-    }
   }
 
   function openNewFolderDialog(deps) {
@@ -482,6 +507,7 @@
         "</div>",
         '<div style="display:flex; gap:8px; margin:10px 0;">',
         '  <button class="btn btn-ghost" style="font-size:12px; padding:4px 8px;" data-action="ai-folder-emoji" data-name-id="dlg-rn-name" data-icon-id="dlg-rn-icon" type="button">AI 選 Emoji</button>',
+        '  <button class="btn btn-danger" style="font-size:12px; padding:4px 8px; margin-left:auto;" data-action="open-delete-folder" type="button">刪除資料夾</button>',
         "</div>",
         '<div class="grid-2">',
         '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
@@ -551,6 +577,8 @@
   }
 
   XS.libraryUi = {
+    isCustomFolderId: isCustomFolderId,
+    clearAllRecentReads: clearAllRecentReads,
     formatRelativeReadTime: formatRelativeReadTime,
     computeBookChapterStats: computeBookChapterStats,
     moveBookToFolder: moveBookToFolder,
