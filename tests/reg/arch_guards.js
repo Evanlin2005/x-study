@@ -688,7 +688,7 @@ module.exports = async function run_arch_guards(h) {
       if (gLines > 80) {
         failures.push("GEMINI.md 行數超標：" + gLines + " 行（上限 80）");
       }
-      for (const anchor of ["Red-First", "REF_ARCH.md", "CONCEPTS.md", "v162", "npm run verify"]) {
+      for (const anchor of ["Red-First", "REF_ARCH.md", "CONCEPTS.md", "v163", "npm run verify"]) {
         if (!gSrc.includes(anchor)) {
           failures.push("GEMINI.md 缺少關鍵錨點: " + anchor);
         }

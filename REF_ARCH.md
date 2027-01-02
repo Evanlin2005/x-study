@@ -117,18 +117,18 @@
 
 - **斷層 A（無防呆高危批次與自動排隊｜v156 部分收斂）**：已封死「全部生成／清空佇列」確認防呆、`gen-ch` 延遲載入跨書防覆蓋與非連續章節共用索引（E11/E19/E21）；持續巡檢其餘章節與上傳批次動作。
 - **斷層 B（跨裝置分檔同步分裂｜v162 強化收斂）**：已補齊 `PersistentDB.clearAll`＋`__xstudyResetting` 防復活、雲端空章節 `[]` 防倒退熔斷（E20/E21）、`autoSync` 全路徑尊重、`_dirtySeq`／`_delSeq` 雙佇列序號條件清除、`hasPending` 納入 `deletedBooks`、`load_all` 圖片失敗不升版不洗圖、被動停留 `localOnly`、取消讚／書籤／轉推逐筆 LWW 防復活（`E44`/`S15`），並於 v162 納入 `E54`/`S16` 雙機最終一致性 7 點收斂（未上傳新書防蒸發、待刪書防復活、資料夾與單調欄位保護、分章／同底稿補遺合併、衝突後有限自動重推、`online` 喚醒與 `detectSyncRegression` 雲端合併防誤報）；持續關注真實 Google Drive 限流與實機 OAuth 續期。
-- **斷層 C（單檔大程式碼耦合｜任務卡 1 持續清債）**：已完成三輪無打包拆檔（12 支 `js/*.js`＋`ACTION_HANDLERS` 查表＋`js/runtime.js`＋`tests/reg/` 模組化＋`E31`/`E32`/`E33`）；任務卡 1 已移除歷史隱藏舊連線包與 13 個零引用 `ACTION_HANDLERS`，達成 **`index.html` 孤兒 `data-action` 歸 0、`ACTION_HANDLERS` 未引用歸 0**，並上線 `E45` 防偷點守門（棘輪鎖 `allow-dom-click <= 9`）。
+- **斷層 C（單檔大程式碼耦合｜任務卡 1 持續清債）**：已完成三輪無打包拆檔（13 支 `js/*.js`，含 v163 新增 `js/pdf_vault.js` 獨立雙表本機 PDF 金庫 `pdfs`/`meta`＋Drive 側掛分塊同步＋`ACTION_HANDLERS` 查表＋`js/runtime.js`＋`tests/reg/` 模組化＋`E31`/`E32`/`E33`）；任務卡 1 已移除歷史隱藏舊連線包與 13 個零引用 `ACTION_HANDLERS`，達成 **`index.html` 孤兒 `data-action` 歸 0、`ACTION_HANDLERS` 未引用歸 0**，並上線 `E45` 防偷點守門（棘輪鎖 `allow-dom-click <= 9`）。
 - **斷層 D（耗時按鈕缺乏統一生命週期｜v159 強化收斂）**：全站雲端／備份／時光機與 AI 互動耗時函式皆已納入共用引擎 `js/ui_kit.js`（`runWithBusyButton`／`startDriveOpProgress`），並由 `E17`＋`E34` 雙守門；未來新增任何雲端或 AI 耗時按鈕須持續接入共用引擎並補入清單。
 - **斷層 E（長佇列與大教材效能邊界｜v159 6B 強化）**：書櫃（`js/library_ui.js` `renderLibraryView`）與雙佇列面板已完成線性化與 50 筆上限渲染（E10/E19/E20），`js/upload_staged.js`（`renderStagedUploads`）已完成 `Map` 線性查重、資料夾 `<option>` 預建消除巢狀迴圈與單次拖曳監聽綁定；後續持續關注大檔上傳／重切分邊界。
 
 ---
 
-## 8. 現行版本基準與工具箱（v162）
+## 8. 現行版本基準與工具箱（v163）
 
-- **目前版本與基準**：`v162`（`schemaVersion: 6`，與 `app.js` 內的 `APP_VERSION = "v6.0"` 為不同用途，勿混淆）。
-- **版本號全同步點**：使用 `node scripts/bump_version.js <新整數版號>`（支援 `--dry-run`），自動同步更新 `index.html`（`styles.css?v=162`、全部 12 支 `js/*.js?v=162`、`app.js?v=162`）、`app.js`（`var APP_VER = "v162";`、`getSyncAppVerNum()` 回傳 `162`）、`sw.js`（`// sw-v162`、`caches.open("xstudy-v162")`），並將高版本鎖測試（`tests/cloud_sync_stress.js` `S13`、`tests/ui_quirks_stress.js` `Q11`）改測「新版 +1」（`163`）；`tests/cloud_sync_stress.js` 預設假資料與 `tests/reg/` 刻意維持 `156`，用來驗證舊版相容讀取。全站資源 `?v=` 與 `sw-vXXX` 一致性由 `E31` 永久守門。
-- **v162 測試基線與守門（`E31–E55`、`Q0–Q36`、`S0–S16`、87/87 離線回歸基準）**：
-  - 永久回歸守門涵蓋 `E31–E55`（含 `E45` 防偷點、`E46` 文件瘦身守門、`E47–E53` 渲染／閱讀流／章節管理／多圖燈箱／編輯頁碼／跨章索引與除錯報告、`E54` 雙機最終一致性、`E55` 高風險連動檢查矩陣）。
+- **目前版本與基準**：`v163`（`schemaVersion: 6`，與 `app.js` 內的 `APP_VERSION = "v6.0"` 為不同用途，勿混淆）。
+- **版本號全同步點**：使用 `node scripts/bump_version.js <新整數版號>`（支援 `--dry-run`），自動同步更新 `index.html`（`styles.css?v=163`、全部 13 支 `js/*.js?v=163`、`app.js?v=163`）、`app.js`（`var APP_VER = "v163";`、`getSyncAppVerNum()` 回傳 `163`）、`sw.js`（`// sw-v163`、`caches.open("xstudy-v163")`），並將高版本鎖測試（`tests/cloud_sync_stress.js` `S13`、`tests/ui_quirks_stress.js` `Q11`）改測「新版 +1」（`164`）；`tests/cloud_sync_stress.js` 預設假資料與 `tests/reg/` 刻意維持 `156`，用來驗證舊版相容讀取。全站資源 `?v=` 與 `sw-vXXX` 一致性由 `E31` 永久守門。
+- **v163 測試基線與守門（`E1–E57`、`89/89` 離線回歸、`S0–S17`、`Q1–Q37`、`U1–U8` 雙視窗，合計 `160/160`）**：
+  - 永久回歸守門涵蓋 `E1–E57`（含 `E45` 防偷點、`E46` 文件瘦身守門、`E47–E53` 渲染／閱讀流／章節管理／多圖燈箱／編輯頁碼／跨章索引與除錯報告、`E54` 雙機最終一致性、`E55` 高風險連動檢查矩陣、`E56` 本機獨立 PDF 金庫與向量重繪、`E57` 獨立 PDF 雲端同步防呆）。
   - 四軌全量壓測指令：`npm run test:all`（含 `npm test`、`npm run test:ui`、`npm run test:sync`、`npm run test:quirks`；`package.json` 的 `test:sync`／`test:quirks` 預設帶 `--all`）。
 - **提速工具箱**：
   - `node scripts/code_index.js <關鍵字>`：秒查函式、`ACTION_HANDLERS` 鍵值與 HTML ID 精準行號。

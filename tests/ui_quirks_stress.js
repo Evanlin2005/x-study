@@ -798,7 +798,7 @@ const CASES = [
   },
   {
     id: "Q11",
-    name: "異常狀態誠實顯示：離線編輯、Token 401、雲端高版本鎖 v163 不得亮已同步綠燈",
+    name: "異常狀態誠實顯示：離線編輯、Token 401、雲端高版本鎖 v164 不得亮已同步綠燈",
     async run(browser, url) {
       // (a) 離線編輯
       {
@@ -859,7 +859,7 @@ const CASES = [
           await ctx.close();
         }
       }
-      // (c) 高版本鎖 v163
+      // (c) 高版本鎖 v164
       {
         const fakeDrive = createFakeGoogleDrive();
         const { ctx, page } = await createPageCtx(browser);
@@ -873,7 +873,7 @@ const CASES = [
           let text = await resp.text();
           if (u.includes("alt=media") && text.includes('"syncRev"')) {
             const j = JSON.parse(text);
-            j.lastWriterAppVerNum = 163;
+            j.lastWriterAppVerNum = 164;
             j.syncRev = 5;
             text = JSON.stringify(j);
           }
@@ -893,13 +893,13 @@ const CASES = [
           await page.locator('#stab-cloud button[data-action="drive-push"]').click();
           await page.waitForTimeout(1000);
           blockedWrites = 0;
-          // 再次上載會讀到被改寫為 v163 的雲端 index.json -> 應阻擋
+          // 再次上載會讀到被改寫為 v164 的雲端 index.json -> 應阻擋
           await page.locator('#stab-cloud button[data-action="drive-push"]').click();
           await page.waitForTimeout(800);
-          assert.strictEqual(blockedWrites, 0, "(c) 遇雲端 v163 版本鎖仍發出寫入請求!");
+          assert.strictEqual(blockedWrites, 0, "(c) 遇雲端 v164 版本鎖仍發出寫入請求!");
           const badge = (await page.locator("#cloud-status-badge").innerText()).trim();
           const diag = (await page.locator("#drive-diag-box").innerText()).trim();
-          assert(!/全量上載完成/.test(diag) && !/已同步/.test(badge), "(c) 被 v163 鎖擋下後不應仍顯示已同步/完成: badge=" + badge + " diag=" + diag);
+          assert(!/全量上載完成/.test(diag) && !/已同步/.test(badge), "(c) 被 v164 鎖擋下後不應仍顯示已同步/完成: badge=" + badge + " diag=" + diag);
         } finally {
           await ctx.close();
         }
