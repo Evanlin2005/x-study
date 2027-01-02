@@ -905,4 +905,77 @@ module.exports = async function run_core_render(h) {
       cleanupTimers();
     }
   });
+
+  await runTest("E50. 多圖獨立圖說 imageGuides、移除系統 P.X 膠囊與過濾放大核對廢話守門", async () => {
+    const { api, sandbox, cleanupTimers } = createEnv();
+    try {
+      const pr = sandbox.XStudy && sandbox.XStudy.postRender;
+      const prompts = sandbox.XStudy && sandbox.XStudy.prompts;
+      assert(pr && prompts, "postRender 與 prompts 須已載入");
+
+      // 測試 1：Prompt 契約（含 imageGuides 規範，且明文禁止輸出放大核對廢話）
+      const chPrompt = prompts.buildGenPostsPrompt({ title: "測試章", rawText: "原文" });
+      const supPrompt = prompts.buildCoverageSupplementPrompt({
+        title: "測試章", rawText: "原文", missingDetails: [{ page: "P.1", topic: "T", detail: "D" }]
+      });
+      assert(chPrompt.includes("imageGuides") && supPrompt.includes("imageGuides"), "buildGenPostsPrompt 與 buildCoverageSupplementPrompt 皆須包含 imageGuides 規範");
+      assert(!chPrompt.includes("請點開大圖核對") && !supPrompt.includes("請點開大圖核對") || (chPrompt.includes("嚴禁") && supPrompt.includes("嚴禁")), "Prompt 須禁止輸出點開大圖核對廢話");
+      assert(!/老實寫明「[^」]*點開大圖核對|老實註明點開大圖核對/.test(chPrompt + supPrompt), "Prompt 嚴禁再要求 AI 輸出「請點開大圖核對」");
+
+      // 測試 2：sanitizePosts 正規化 imageGuides + cleanImgGuideBoilerplate 濾除廢話句
+      assert.strictEqual(typeof pr.cleanImgGuideBoilerplate, "function", "須匯出 cleanImgGuideBoilerplate");
+      const cleaned = pr.cleanImgGuideBoilerplate("左上角顯示反應曲線上升。圖中細部箭頭／微小標註請點開大圖核對。右側為抑制劑對照。");
+      assert(!cleaned.includes("請點開大圖核對"), "須濾掉「請點開大圖核對」廢話句，實際=" + cleaned);
+      assert(cleaned.includes("反應曲線上升") && cleaned.includes("抑制劑對照"), "濾淨後須保留正常圖表解說，實際=" + cleaned);
+
+      const sanitized = pr.sanitizePosts([
+        {
+          id: "p_ig_1", author: "AI", avatar: "🧬", text: "多圖貼文",
+          sourcePage: 10, sourcePages: [10, 11], needsImage: true,
+          imageGuides: [
+            { page: "10", caption: "圖說甲標題", guide: "圖說甲解析" },
+            { page: 11, caption: "圖說乙標題", guide: "圖說乙解析" },
+            { page: 0, caption: "無效頁", guide: "應被過濾" }
+          ]
+        },
+        {
+          id: "p_ig_old", author: "AI", avatar: "🧬", text: "舊貼文無 imageGuides",
+          sourcePage: 12, needsImage: true, imageCaption: "舊標題"
+        }
+      ]);
+      assert(Array.isArray(sanitized[0].imageGuides) && sanitized[0].imageGuides.length === 2, "sanitizePosts 須保留有效 imageGuides 並過濾無效頁碼");
+      assert.strictEqual(sanitized[0].imageGuides[0].page, 10, "page 須轉為數字");
+      assert.strictEqual(sanitized[0].imageGuides[0].caption, "圖說甲標題", "caption 須保留");
+      assert.strictEqual(sanitized[1].imageCaption, "舊標題", "舊貼文不得被破壞");
+
+      // 測試 3：createTweetHTML 不得包含 .media-page-badge
+      const bid = "bk_e50_img";
+      api.state.books = [{ id: bid, title: "E50書", chapters: [{ index: 0, title: "Ch0", status: "ready", postCount: 2 }] }];
+      api.state.currentBookId = bid;
+      api.state.selectedChapterIdx = 0;
+      api.chapterCache[bid + "__0"] = {
+        bookId: bid, index: 0, title: "Ch0",
+        pageImages: { 10: "data:image/png;base64,AAA", 11: "data:image/png;base64,BBB" },
+        posts: sanitized
+      };
+      const multiPost = Object.assign({}, sanitized[0], { _bookId: bid, _chIdx: 0 });
+      const html = api.createTweetHTML(multiPost, false);
+      assert(!html.includes("media-page-badge"), "createTweetHTML 不得再輸出 .media-page-badge 黑色頁碼膠囊");
+
+      // 測試 4：getPostImages 獨立圖說解析 + 舊文退路
+      const imgs = api.getPostImages(multiPost);
+      assert.strictEqual(imgs.length, 2, "應取得 2 張圖片");
+      assert.strictEqual(imgs[0].caption, "圖說甲標題");
+      assert.strictEqual(imgs[0].guide, "圖說甲解析");
+      assert.strictEqual(imgs[1].caption, "圖說乙標題");
+      assert.strictEqual(imgs[1].guide, "圖說乙解析");
+
+      const oldPost = Object.assign({}, sanitized[1], { _bookId: bid, _chIdx: 0, sourcePage: 10, sourcePages: [10], text: "舊文\n\n🖼️ 這張原文怎麼看：共享圖說內容。" });
+      const oldImgs = api.getPostImages(oldPost);
+      assert.strictEqual(oldImgs[0].caption, "舊標題", "舊貼文無 imageGuides 須退回 imageCaption");
+      assert(oldImgs[0].guide.includes("共享圖說內容"), "舊貼文無 imageGuides 須退回共享 guide");
+    } finally {
+      cleanupTimers();
+    }
+  });
 };

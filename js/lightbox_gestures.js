@@ -11,6 +11,20 @@
     return (Number(scale) || 1) > 1.02;
   }
 
+  function stripGuidePrefix(raw) {
+    return String(raw || "")
+      .replace(/^\s*(?:🖼️\s*)?\*{0,2}(?:這張原文怎麼看|原文圖表導讀|原文圖說|圖表導讀|圖說)\s*[:：]\*{0,2}\s*/, "")
+      .trim();
+  }
+
+  function cleanGuideBoilerplate(raw) {
+    const pr = XS.postRender;
+    if (pr && typeof pr.cleanImgGuideBoilerplate === "function") {
+      return pr.cleanImgGuideBoilerplate(raw);
+    }
+    return String(raw || "").trim();
+  }
+
   function openLightbox(postId, imgGuide, fallbackSrc, triggerBtn, pageNum, deps) {
     deps = deps || {};
     let p = null;
@@ -32,13 +46,37 @@
         }
       }
     }
+
     const getPostImageFn = deps.getPostImage || function () { return ""; };
     const getPostImagesFn = typeof deps.getPostImages === "function" ? deps.getPostImages : null;
+    const splitImgGuideFn = deps.splitImgGuide || function (t) { return { body: t, guide: "" }; };
+    const renderHighlightTextFn = deps.renderHighlightText || function (s) { return s; };
+    const closeModalFn = deps.closeModal || function () {};
+    const openModalFn = deps.openModal || function () {};
+
+    let fallbackCaption = (p && p.imageCaption) || "";
+    if (!fallbackCaption && triggerBtn) {
+      const mediaCard = triggerBtn.closest(".media-card");
+      const mediaCapEl = mediaCard && mediaCard.querySelector(".media-caption");
+      if (mediaCapEl) fallbackCaption = mediaCapEl.textContent.trim();
+    }
+    const sharedGuideRaw = imgGuide || (p ? splitImgGuideFn(p.text).guide : "");
+    const sharedGuideClean = cleanGuideBoilerplate(stripGuidePrefix(sharedGuideRaw));
+
     let galleryItems = [];
     if (p && getPostImagesFn) {
       const rawImgs = getPostImagesFn(p);
       if (Array.isArray(rawImgs)) {
-        galleryItems = rawImgs.filter(function (im) { return im && im.url; });
+        galleryItems = rawImgs.filter(function (im) { return im && im.url; }).map(function (im) {
+          const hasOwnGuide = im.guide !== undefined && im.guide !== null && String(im.guide).trim() !== "";
+          const gClean = cleanGuideBoilerplate(stripGuidePrefix(hasOwnGuide ? im.guide : sharedGuideClean));
+          return {
+            page: im.page,
+            url: im.url,
+            caption: String((im.caption !== undefined && im.caption !== null && String(im.caption).trim()) ? im.caption : fallbackCaption).trim(),
+            guide: gClean,
+          };
+        });
       }
     }
     if (!galleryItems.length) {
@@ -47,38 +85,115 @@
         const pg = pageNum !== null && pageNum !== undefined && !isNaN(Number(pageNum))
           ? Number(pageNum)
           : (p && p.sourcePage ? Number(p.sourcePage) : null);
-        galleryItems = [{ page: pg, url: singleUrl }];
+        galleryItems = [{ page: pg, url: singleUrl, caption: String(fallbackCaption || "").trim(), guide: sharedGuideClean }];
       }
     }
     if (!galleryItems.length) return;
+
     let startIdx = 0;
     if (pageNum !== null && pageNum !== undefined && !isNaN(Number(pageNum))) {
       const targetPg = Number(pageNum);
       const foundIdx = galleryItems.findIndex(function (im) { return Number(im.page) === targetPg; });
       if (foundIdx >= 0) startIdx = foundIdx;
     }
-    const imgUrl = galleryItems[startIdx].url;
 
     if (typeof deps.setCurrentLightboxPostId === "function") {
       deps.setCurrentLightboxPostId(p ? p.id : (postId || ""));
     }
 
-    const closeModalFn = deps.closeModal || function () {};
-    const openModalFn = deps.openModal || function () {};
-    const renderHighlightTextFn = deps.renderHighlightText || function (s) { return s; };
-    const splitImgGuideFn = deps.splitImgGuide || function (t) { return { body: t, guide: "" }; };
-
-    const img = document.getElementById("lb-img");
     const stage = document.querySelector(".lightbox-stage");
     const topBar = document.querySelector(".lightbox-top");
-
-    let captionText = (p && p.imageCaption) || "";
-    if (!captionText && triggerBtn) {
-      const mediaCard = triggerBtn.closest(".media-card");
-      const mediaCapEl = mediaCard && mediaCard.querySelector(".media-caption");
-      if (mediaCapEl) captionText = mediaCapEl.textContent.trim();
+    let track = document.getElementById("lb-carousel-track");
+    if (stage && !track) {
+      stage.innerHTML = '<div class="lb-carousel-viewport"><div class="lb-carousel-track" id="lb-carousel-track"></div></div>';
+      track = document.getElementById("lb-carousel-track");
     }
-    const cleanCaption = String(captionText || "").trim();
+
+    function bindGuideHandle(handleEl, panelEl) {
+      if (!handleEl || !panelEl || handleEl._v118Bound) return;
+      let startY = 0;
+      let startX = 0;
+      let pDown = false;
+      let pMoved = false;
+
+      handleEl.addEventListener("pointerdown", function (e) {
+        e.stopPropagation();
+        startY = e.clientY;
+        startX = e.clientX;
+        pDown = true;
+        pMoved = false;
+        try { handleEl.setPointerCapture(e.pointerId); } catch (err) {}
+      });
+      handleEl.addEventListener("pointermove", function (e) {
+        if (!pDown) return;
+        e.stopPropagation();
+        if (Math.hypot(e.clientX - startX, e.clientY - startY) > 8) pMoved = true;
+      });
+      const onEnd = function (e) {
+        if (!pDown) return;
+        e.stopPropagation();
+        pDown = false;
+        const dy = e.clientY - startY;
+        const dx = e.clientX - startX;
+        try { handleEl.releasePointerCapture(e.pointerId); } catch (err) {}
+        if (!pMoved || Math.hypot(dx, dy) <= 8) {
+          panelEl.classList.toggle("collapsed");
+        } else if (dy > 20) {
+          panelEl.classList.add("collapsed");
+        } else if (dy < -20) {
+          panelEl.classList.remove("collapsed");
+        }
+      };
+      handleEl.addEventListener("pointerup", onEnd);
+      handleEl.addEventListener("pointercancel", onEnd);
+      handleEl._v118Bound = true;
+    }
+
+    function getActiveImg() {
+      return document.getElementById("lb-img");
+    }
+
+    function syncActiveSlideIds(activeIdx) {
+      if (!track) return;
+      const slides = track.querySelectorAll(".lb-slide");
+      slides.forEach(function (sl, i) {
+        const isAct = i === activeIdx;
+        const imgEl = sl.querySelector(".lightbox-img");
+        const panelEl = sl.querySelector(".lightbox-guide-panel");
+        const handleEl = sl.querySelector(".lb-guide-handle");
+        const contentEl = sl.querySelector(".lb-guide-content");
+        if (imgEl) {
+          if (isAct) imgEl.id = "lb-img";
+          else if (imgEl.id === "lb-img") imgEl.removeAttribute("id");
+          imgEl.style.transition = "none";
+          imgEl.style.transform = "translate3d(0px, 0px, 0) scale(1)";
+          imgEl.style.opacity = "1";
+          imgEl.style.cursor = "";
+        }
+        if (panelEl) {
+          if (isAct) panelEl.id = "lightbox-guide-panel";
+          else if (panelEl.id === "lightbox-guide-panel") panelEl.removeAttribute("id");
+        }
+        if (handleEl) {
+          if (isAct) handleEl.id = "lb-guide-handle";
+          else if (handleEl.id === "lb-guide-handle") handleEl.removeAttribute("id");
+        }
+        if (contentEl) {
+          if (isAct) contentEl.id = "lightbox-img-guide";
+          else if (contentEl.id === "lightbox-img-guide") contentEl.removeAttribute("id");
+        }
+      });
+    }
+
+    function applyTrackTransform(curIdx, offsetPx, animate) {
+      if (!track) return;
+      track.style.transition = animate ? "transform 0.26s cubic-bezier(0.22, 1, 0.36, 1)" : "none";
+      if (offsetPx) {
+        track.style.transform = "translate3d(calc(-" + (curIdx * 100) + "% + " + offsetPx + "px), 0, 0)";
+      } else {
+        track.style.transform = "translate3d(-" + (curIdx * 100) + "%, 0, 0)";
+      }
+    }
 
     function syncLightboxTopBar(gal) {
       if (!topBar) return;
@@ -86,18 +201,15 @@
       const curIdx = (gal && gal.index) || 0;
       const curItem = items[curIdx] || null;
       const countText = items.length > 1 ? ((curIdx + 1) + " / " + items.length) : "";
-      const pageText = (curItem && curItem.page !== null && curItem.page !== undefined && !isNaN(Number(curItem.page)))
-        ? ("P." + curItem.page)
-        : "";
-      const metaPrefix = [countText, pageText].filter(Boolean).join(" · ");
+      const capText = (curItem && curItem.caption) ? String(curItem.caption).trim() : "";
       const cap = document.getElementById("lb-caption");
       if (cap) {
-        if (metaPrefix && cleanCaption) {
-          cap.innerHTML = metaPrefix + " — " + renderHighlightTextFn(cleanCaption);
-        } else if (metaPrefix) {
-          cap.textContent = metaPrefix;
-        } else if (cleanCaption) {
-          cap.innerHTML = renderHighlightTextFn(cleanCaption);
+        if (countText && capText) {
+          cap.innerHTML = countText + " — " + renderHighlightTextFn(capText);
+        } else if (countText) {
+          cap.textContent = countText;
+        } else if (capText) {
+          cap.innerHTML = renderHighlightTextFn(capText);
         } else {
           cap.innerHTML = "";
         }
@@ -117,7 +229,7 @@
             if (!btnEl || !stage || !stage._lbGallery) return;
             ev.stopPropagation();
             const dir = btnEl.getAttribute("data-lb-nav") === "prev" ? -1 : 1;
-            switchGalleryBy(dir);
+            if (typeof stage._switchGalleryBy === "function") stage._switchGalleryBy(dir);
           });
         }
         navWrap.style.display = "flex";
@@ -128,28 +240,69 @@
       } else if (navWrap) {
         navWrap.style.display = "none";
       }
-      topBar.style.display = (metaPrefix || cleanCaption) ? "flex" : "none";
+      topBar.style.display = (countText || capText) ? "flex" : "none";
     }
 
     function switchGalleryBy(delta) {
-      if (!stage || !img || !stage._lbGallery) return false;
+      if (!stage || !track || !stage._lbGallery) return false;
       const gal = stage._lbGallery;
       if (!Array.isArray(gal.items) || gal.items.length <= 1) return false;
       const nextIdx = gal.index + delta;
       if (nextIdx < 0 || nextIdx >= gal.items.length) return false;
       gal.index = nextIdx;
-      const nextItem = gal.items[nextIdx];
       stage._lb = { scale: 1, tx: 0, ty: 0 };
-      img.style.transition = "transform 0.16s ease, opacity 0.16s ease";
-      img.style.opacity = "0.25";
-      img.src = nextItem.url;
-      img.style.transform = "translate3d(0px, 0px, 0) scale(1)";
-      img.style.cursor = "";
-      requestAnimationFrame(function () {
-        img.style.opacity = "1";
-      });
+      syncActiveSlideIds(nextIdx);
+      applyTrackTransform(nextIdx, 0, true);
       syncLightboxTopBar(gal);
       return true;
+    }
+
+    // 建立並排輪播軌道：每張 slide 各自持有圖片舞台與底部獨立圖說
+    if (track) {
+      track.innerHTML = "";
+      galleryItems.forEach(function (it, idx) {
+        const slide = document.createElement("div");
+        slide.className = "lb-slide";
+        slide.setAttribute("data-slide-idx", String(idx));
+
+        const stageWrap = document.createElement("div");
+        stageWrap.className = "lb-slide-stage";
+        const imgEl = document.createElement("img");
+        imgEl.className = "lightbox-img";
+        imgEl.src = it.url;
+        imgEl.alt = it.caption || "原文高畫質圖表預覽";
+        imgEl.draggable = false;
+        imgEl.style.width = "100%";
+        imgEl.addEventListener("dragstart", function (e) { e.preventDefault(); });
+        imgEl.addEventListener("dblclick", function (e) {
+          e.preventDefault();
+          closeModalFn("lightbox-modal");
+        });
+        stageWrap.appendChild(imgEl);
+        slide.appendChild(stageWrap);
+
+        const panelEl = document.createElement("div");
+        panelEl.className = "lightbox-guide-panel lb-slide-guide-panel";
+        const handleEl = document.createElement("div");
+        handleEl.className = "lb-guide-handle";
+        handleEl.setAttribute("aria-label", "上下滑動收放圖說");
+        handleEl.innerHTML = '<span class="lb-guide-bar"></span>';
+        const contentEl = document.createElement("div");
+        contentEl.className = "lb-guide-content";
+        if (it.guide) {
+          contentEl.innerHTML = renderHighlightTextFn(it.guide);
+          panelEl.style.display = "";
+        } else {
+          contentEl.innerHTML = "";
+          panelEl.style.display = "none";
+        }
+        panelEl.appendChild(handleEl);
+        panelEl.appendChild(contentEl);
+        bindGuideHandle(handleEl, panelEl);
+        slide.appendChild(panelEl);
+
+        track.appendChild(slide);
+      });
     }
 
     if (stage) {
@@ -157,64 +310,100 @@
       stage._lbGallery = { items: galleryItems, index: startIdx };
       stage._switchGalleryBy = switchGalleryBy;
       stage._syncLightboxTopBar = syncLightboxTopBar;
-    }
-
-    if (img) {
-      img.src = imgUrl;
-      img.draggable = false;
-      img.style.width = "100%";
-      img.style.transition = "none";
-      img.style.transform = "translate3d(0px, 0px, 0) scale(1)";
-      img.style.opacity = "1";
-      img.style.cursor = "";
-    }
-
-    if (stage) {
       stage.scrollTop = 0;
       stage.scrollLeft = 0;
-      stage.style.alignItems = "center";
-      stage.style.justifyContent = "center";
+    }
 
-      if (!stage._v118Bound && img) {
-        let lastTapTime = 0;
-        let lastTapX = 0;
-        let lastTapY = 0;
-        let downX = 0;
-        let downY = 0;
-        let downTime = 0;
-        let startTx = 0;
-        let startTy = 0;
-        let startDist = 0;
-        let startScale = 1;
-        let startMidX = 0;
-        let startMidY = 0;
-        let moved = false;
-        let isSwipingClose = false;
-        let isSwipingNav = false;
-        let isSwipingDownClose = false;
-        let lastDx = 0;
-        let lastDy = 0;
-        let lastTouchEndTime = 0;
-        let mode = "none";
+    syncActiveSlideIds(startIdx);
+    applyTrackTransform(startIdx, 0, false);
+    syncLightboxTopBar(stage ? stage._lbGallery : { items: galleryItems, index: startIdx });
 
-        function hasMultiGallery() {
-          return !!(stage._lbGallery && Array.isArray(stage._lbGallery.items) && stage._lbGallery.items.length > 1);
+    if (stage && !stage._v118Bound) {
+      let lastTapTime = 0;
+      let lastTapX = 0;
+      let lastTapY = 0;
+      let downX = 0;
+      let downY = 0;
+      let downTime = 0;
+      let startTx = 0;
+      let startTy = 0;
+      let startDist = 0;
+      let startScale = 1;
+      let startMidX = 0;
+      let startMidY = 0;
+      let moved = false;
+      let isSwipingClose = false;
+      let isSwipingNav = false;
+      let isSwipingDownClose = false;
+      let lastDx = 0;
+      let lastDy = 0;
+      let lastTouchEndTime = 0;
+      let mode = "none";
+      let touchStartedInGuide = false;
+
+      function hasMultiGallery() {
+        return !!(stage._lbGallery && Array.isArray(stage._lbGallery.items) && stage._lbGallery.items.length > 1);
+      }
+
+      function isInGuidePanel(target) {
+        return !!(target && target.closest && target.closest(".lightbox-guide-panel"));
+      }
+
+      function clampPan() {
+        const img = getActiveImg();
+        if (!img) return;
+        const maxX = Math.max(0, (img.offsetWidth * stage._lb.scale - stage.clientWidth) / 2);
+        const maxY = Math.max(0, (img.offsetHeight * stage._lb.scale - stage.clientHeight) / 2);
+        stage._lb.tx = clampPanValue(stage._lb.tx, maxX);
+        stage._lb.ty = clampPanValue(stage._lb.ty, maxY);
+      }
+
+      function applyImgTransform(animate) {
+        const img = getActiveImg();
+        if (!img) return;
+        img.style.transition = animate ? "transform 0.2s ease, opacity 0.2s ease" : "none";
+        img.style.transform = "translate3d(" + stage._lb.tx + "px, " + stage._lb.ty + "px, 0) scale(" + stage._lb.scale + ")";
+      }
+
+      stage.addEventListener("touchstart", function (e) {
+        touchStartedInGuide = isInGuidePanel(e.target);
+        if (touchStartedInGuide) { mode = "none"; return; }
+        if (e.touches.length >= 2) {
+          mode = "pinch";
+          const t1 = e.touches[0];
+          const t2 = e.touches[1];
+          startDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
+          startScale = stage._lb.scale;
+          startTx = stage._lb.tx;
+          startTy = stage._lb.ty;
+          startMidX = (t1.clientX + t2.clientX) / 2;
+          startMidY = (t1.clientY + t2.clientY) / 2;
+          lastTapTime = 0;
+          isSwipingClose = false;
+          isSwipingNav = false;
+        } else if (e.touches.length === 1) {
+          const t = e.touches[0];
+          downX = t.clientX;
+          downY = t.clientY;
+          downTime = Date.now();
+          startTx = stage._lb.tx;
+          startTy = stage._lb.ty;
+          moved = false;
+          isSwipingClose = false;
+          isSwipingNav = false;
+          isSwipingDownClose = false;
+          lastDx = 0;
+          lastDy = 0;
+          mode = isZoomedScale(stage._lb.scale) ? "pan" : "swipe";
         }
+      }, { passive: false });
 
-        function clampPan() {
-          const maxX = Math.max(0, (img.offsetWidth * stage._lb.scale - stage.clientWidth) / 2);
-          const maxY = Math.max(0, (img.offsetHeight * stage._lb.scale - stage.clientHeight) / 2);
-          stage._lb.tx = clampPanValue(stage._lb.tx, maxX);
-          stage._lb.ty = clampPanValue(stage._lb.ty, maxY);
-        }
-
-        function applyImgTransform(animate) {
-          img.style.transition = animate ? "transform 0.2s ease, opacity 0.2s ease" : "none";
-          img.style.transform = "translate3d(" + stage._lb.tx + "px, " + stage._lb.ty + "px, 0) scale(" + stage._lb.scale + ")";
-        }
-
-        stage.addEventListener("touchstart", function (e) {
-          if (e.touches.length >= 2) {
+      stage.addEventListener("touchmove", function (e) {
+        if (touchStartedInGuide) return;
+        e.preventDefault();
+        const img = getActiveImg();
+        if (e.touches.length >= 2) {
+          if (mode !== "pinch") {
             mode = "pinch";
             const t1 = e.touches[0];
             const t2 = e.touches[1];
@@ -224,369 +413,252 @@
             startTy = stage._lb.ty;
             startMidX = (t1.clientX + t2.clientX) / 2;
             startMidY = (t1.clientY + t2.clientY) / 2;
-            lastTapTime = 0;
-            isSwipingClose = false;
-          } else if (e.touches.length === 1) {
-            const t = e.touches[0];
-            downX = t.clientX;
-            downY = t.clientY;
-            downTime = Date.now();
-            startTx = stage._lb.tx;
-            startTy = stage._lb.ty;
-            moved = false;
-            isSwipingClose = false;
-            isSwipingNav = false;
-            isSwipingDownClose = false;
-            lastDx = 0;
-            lastDy = 0;
-            mode = isZoomedScale(stage._lb.scale) ? "pan" : "swipe";
-          }
-        }, { passive: false });
-
-        stage.addEventListener("touchmove", function (e) {
-          e.preventDefault();
-          if (e.touches.length >= 2) {
-            if (mode !== "pinch") {
-              mode = "pinch";
-              const t1 = e.touches[0];
-              const t2 = e.touches[1];
-              startDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
-              startScale = stage._lb.scale;
-              startTx = stage._lb.tx;
-              startTy = stage._lb.ty;
-              startMidX = (t1.clientX + t2.clientX) / 2;
-              startMidY = (t1.clientY + t2.clientY) / 2;
-            } else {
-              const t1 = e.touches[0];
-              const t2 = e.touches[1];
-              const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
-              const midX = (t1.clientX + t2.clientX) / 2;
-              const midY = (t1.clientY + t2.clientY) / 2;
-              stage._lb.scale = Math.max(1, Math.min(10, startScale * (dist / startDist)));
-              if (!isZoomedScale(stage._lb.scale)) {
-                stage._lb.scale = 1;
-                stage._lb.tx = 0;
-                stage._lb.ty = 0;
-              } else {
-                stage._lb.tx = startTx + (midX - startMidX);
-                stage._lb.ty = startTy + (midY - startMidY);
-                clampPan();
-              }
-              applyImgTransform(false);
-            }
-          } else if (e.touches.length === 1 && mode !== "pinch") {
-            const t = e.touches[0];
-            const dx = t.clientX - downX;
-            const dy = t.clientY - downY;
-            lastDx = dx;
-            lastDy = dy;
-            if (Math.hypot(dx, dy) > 10) {
-              moved = true;
-            }
-            if (mode === "pan") {
-              stage._lb.tx = startTx + dx;
-              stage._lb.ty = startTy + dy;
-              clampPan();
-              applyImgTransform(false);
-            } else if (mode === "swipe") {
-              if (hasMultiGallery()) {
-                if (dy > 16 && Math.abs(dy) > Math.abs(dx) * 1.25 && !isSwipingNav) {
-                  isSwipingDownClose = true;
-                } else if (Math.abs(dx) > Math.abs(dy) * 1.25 && Math.abs(dx) > 14 && !isSwipingDownClose) {
-                  isSwipingNav = true;
-                }
-                if (isSwipingNav) {
-                  const gal = stage._lbGallery;
-                  const atEdge = (dx > 0 && gal.index <= 0) || (dx < 0 && gal.index >= gal.items.length - 1);
-                  const effDx = atEdge ? dx * 0.28 : dx;
-                  img.style.transition = "none";
-                  img.style.transform = "translate3d(" + effDx + "px, 0px, 0) scale(1)";
-                  img.style.opacity = "1";
-                } else if (isSwipingDownClose) {
-                  img.style.transition = "none";
-                  img.style.transform = "translate3d(0px, " + dy + "px, 0) scale(1)";
-                  img.style.opacity = String(Math.max(0.3, 1 - (Math.abs(dy) / (stage.clientHeight || 500)) * 0.7));
-                }
-              } else {
-                if (Math.abs(dx) > Math.abs(dy) * 1.25 && Math.abs(dx) > 14) {
-                  isSwipingClose = true;
-                }
-                if (isSwipingClose) {
-                  img.style.transition = "none";
-                  img.style.transform = "translate3d(" + dx + "px, 0px, 0) scale(1)";
-                  const absDx = Math.abs(dx);
-                  const op = Math.max(0.3, 1 - (absDx / (stage.clientWidth || 400)) * 0.7);
-                  img.style.opacity = op;
-                }
-              }
-            }
-          }
-        }, { passive: false });
-
-        stage.addEventListener("touchend", function (e) {
-          lastTouchEndTime = Date.now();
-          if (e.touches.length > 0) {
-            mode = "none";
-            return;
-          }
-          if (mode === "pinch") {
-            if (stage._lb.scale < 1.06) {
+          } else {
+            const t1 = e.touches[0];
+            const t2 = e.touches[1];
+            const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+            const midX = (t1.clientX + t2.clientX) / 2;
+            const midY = (t1.clientY + t2.clientY) / 2;
+            stage._lb.scale = Math.max(1, Math.min(10, startScale * (dist / startDist)));
+            if (!isZoomedScale(stage._lb.scale)) {
               stage._lb.scale = 1;
               stage._lb.tx = 0;
               stage._lb.ty = 0;
-              applyImgTransform(true);
+            } else {
+              stage._lb.tx = startTx + (midX - startMidX);
+              stage._lb.ty = startTy + (midY - startMidY);
+              clampPan();
             }
-          } else if (isSwipingNav) {
-            const dt = Math.max(Date.now() - downTime, 1);
-            const triggerSwitch = Math.abs(lastDx) >= 55 || (Math.abs(lastDx) >= 32 && Math.abs(lastDx) / dt >= 0.35);
-            if (triggerSwitch && typeof stage._switchGalleryBy === "function") {
-              const switched = stage._switchGalleryBy(lastDx < 0 ? 1 : -1);
-              if (!switched) {
-                applyImgTransform(true);
-                img.style.opacity = "1";
+            applyImgTransform(false);
+          }
+        } else if (e.touches.length === 1 && mode !== "pinch") {
+          const t = e.touches[0];
+          const dx = t.clientX - downX;
+          const dy = t.clientY - downY;
+          lastDx = dx;
+          lastDy = dy;
+          if (Math.hypot(dx, dy) > 10) moved = true;
+          if (mode === "pan") {
+            stage._lb.tx = startTx + dx;
+            stage._lb.ty = startTy + dy;
+            clampPan();
+            applyImgTransform(false);
+          } else if (mode === "swipe") {
+            if (hasMultiGallery()) {
+              if (dy > 16 && Math.abs(dy) > Math.abs(dx) * 1.25 && !isSwipingNav) {
+                isSwipingDownClose = true;
+              } else if (Math.abs(dx) > Math.abs(dy) * 1.25 && Math.abs(dx) > 14 && !isSwipingDownClose) {
+                isSwipingNav = true;
               }
-            } else {
-              applyImgTransform(true);
-              img.style.opacity = "1";
-            }
-          } else if (isSwipingDownClose) {
-            if (lastDy >= 90 && Math.abs(lastDy) > Math.abs(lastDx) * 1.25) {
-              img.style.transition = "transform 0.18s ease, opacity 0.18s ease";
-              img.style.transform = "translate3d(0px, " + (stage.clientHeight || 500) + "px, 0) scale(1)";
-              img.style.opacity = "0";
-              setTimeout(function () {
-                closeModalFn("lightbox-modal");
-                stage._lb = { scale: 1, tx: 0, ty: 0 };
-                img.style.transform = "";
-                img.style.opacity = "1";
-                img.style.transition = "";
-              }, 180);
-            } else {
-              applyImgTransform(true);
-              img.style.opacity = "1";
-            }
-          } else if (isSwipingClose) {
-            const dt = Math.max(Date.now() - downTime, 1);
-            if (Math.abs(lastDx) >= 110 || (Math.abs(lastDx) >= 58 && Math.abs(lastDx) / dt >= 0.48)) {
-              const dir = lastDx > 0 ? 1 : -1;
-              img.style.transition = "transform 0.18s ease, opacity 0.18s ease";
-              img.style.transform = "translate3d(" + (dir * (stage.clientWidth || 400)) + "px, 0px, 0) scale(1)";
-              img.style.opacity = "0";
-              setTimeout(function () {
-                closeModalFn("lightbox-modal");
-                stage._lb = { scale: 1, tx: 0, ty: 0 };
-                img.style.transform = "";
-                img.style.opacity = "1";
-                img.style.transition = "";
-              }, 180);
-            } else {
-              applyImgTransform(true);
-              img.style.opacity = "1";
-            }
-          } else if (!moved && mode !== "none") {
-            if (e.target === stage) {
-              closeModalFn("lightbox-modal");
-            } else {
-              const t = e.changedTouches[0] || e.touches[0];
-              const cx = t ? t.clientX : downX;
-              const cy = t ? t.clientY : downY;
-              const now = Date.now();
-              const dt = now - lastTapTime;
-              const dist = Math.hypot(cx - lastTapX, cy - lastTapY);
-              if (dt >= 40 && dt <= 380 && dist < 48) {
-                e.preventDefault();
-                lastTapTime = 0;
-                closeModalFn("lightbox-modal");
-              } else {
-                lastTapTime = now;
-                lastTapX = cx;
-                lastTapY = cy;
+              if (isSwipingNav) {
+                const gal = stage._lbGallery;
+                const atEdge = (dx > 0 && gal.index <= 0) || (dx < 0 && gal.index >= gal.items.length - 1);
+                const effDx = atEdge ? dx * 0.28 : dx;
+                applyTrackTransform(gal.index, effDx, false);
+              } else if (isSwipingDownClose && img) {
+                img.style.transition = "none";
+                img.style.transform = "translate3d(0px, " + dy + "px, 0) scale(1)";
+                img.style.opacity = String(Math.max(0.3, 1 - (Math.abs(dy) / (stage.clientHeight || 500)) * 0.7));
+              }
+            } else if (img) {
+              if (Math.abs(dx) > Math.abs(dy) * 1.25 && Math.abs(dx) > 14) {
+                isSwipingClose = true;
+              }
+              if (isSwipingClose) {
+                img.style.transition = "none";
+                img.style.transform = "translate3d(" + dx + "px, 0px, 0) scale(1)";
+                const absDx = Math.abs(dx);
+                img.style.opacity = Math.max(0.3, 1 - (absDx / (stage.clientWidth || 400)) * 0.7);
               }
             }
           }
-          mode = "none";
-        }, { passive: false });
+        }
+      }, { passive: false });
 
-        stage.addEventListener("touchcancel", function () {
-          lastTouchEndTime = Date.now();
+      stage.addEventListener("touchend", function (e) {
+        if (touchStartedInGuide) { touchStartedInGuide = false; mode = "none"; return; }
+        lastTouchEndTime = Date.now();
+        const img = getActiveImg();
+        if (e.touches.length > 0) {
           mode = "none";
-          applyImgTransform(true);
-          img.style.opacity = "1";
-        }, { passive: false });
-
-        stage.addEventListener("wheel", function (e) {
-          e.preventDefault();
-          const factor = e.ctrlKey ? (1 - e.deltaY * 0.01) : (e.deltaY < 0 ? 1.15 : 0.88);
-          const oldScale = stage._lb.scale;
-          let newScale = Math.max(1, Math.min(10, oldScale * factor));
-          if (!isZoomedScale(newScale)) {
-            newScale = 1;
+          return;
+        }
+        if (mode === "pinch") {
+          if (stage._lb.scale < 1.06) {
+            stage._lb.scale = 1;
             stage._lb.tx = 0;
             stage._lb.ty = 0;
+            applyImgTransform(true);
+          }
+        } else if (isSwipingNav) {
+          const dt = Math.max(Date.now() - downTime, 1);
+          const triggerSwitch = Math.abs(lastDx) >= 55 || (Math.abs(lastDx) >= 32 && Math.abs(lastDx) / dt >= 0.35);
+          if (triggerSwitch && typeof stage._switchGalleryBy === "function") {
+            const switched = stage._switchGalleryBy(lastDx < 0 ? 1 : -1);
+            if (!switched) {
+              applyTrackTransform(stage._lbGallery.index, 0, true);
+            }
           } else {
-            stage._lb.scale = newScale;
-            clampPan();
+            applyTrackTransform(stage._lbGallery.index, 0, true);
           }
-          stage._lb.scale = newScale;
-          img.style.cursor = isZoomedScale(stage._lb.scale) ? "grab" : "";
-          applyImgTransform(false);
-        }, { passive: false });
-
-        let mousePanning = false;
-        let mouseMoved = false;
-        let mouseDownX = 0;
-        let mouseDownY = 0;
-        let mouseStartTx = 0;
-        let mouseStartTy = 0;
-        let suppressStageClick = false;
-
-        img.addEventListener("dragstart", function (e) {
-          e.preventDefault();
-        });
-
-        stage.addEventListener("mousedown", function (e) {
-          suppressStageClick = false;
-          if (e.button !== 0) return;
-          if (Date.now() - lastTouchEndTime < 450) return;
-          if (!isZoomedScale(stage._lb.scale)) return;
-          if (e.target !== img && e.target !== stage) return;
-          e.preventDefault();
-          mousePanning = true;
-          mouseMoved = false;
-          mouseDownX = e.clientX;
-          mouseDownY = e.clientY;
-          mouseStartTx = stage._lb.tx;
-          mouseStartTy = stage._lb.ty;
-          img.style.cursor = "grabbing";
-        });
-
-        window.addEventListener("mousemove", function (e) {
-          if (!mousePanning) return;
-          const dx = e.clientX - mouseDownX;
-          const dy = e.clientY - mouseDownY;
-          if (Math.hypot(dx, dy) > 4) mouseMoved = true;
-          stage._lb.tx = mouseStartTx + dx;
-          stage._lb.ty = mouseStartTy + dy;
-          clampPan();
-          applyImgTransform(false);
-        });
-
-        function endMousePan() {
-          if (!mousePanning) return;
-          mousePanning = false;
-          img.style.cursor = isZoomedScale(stage._lb.scale) ? "grab" : "";
-          if (mouseMoved) suppressStageClick = true;
-        }
-        window.addEventListener("mouseup", endMousePan);
-        window.addEventListener("blur", endMousePan);
-
-        img.addEventListener("dblclick", function (e) {
-          e.preventDefault();
-          closeModalFn("lightbox-modal");
-        });
-
-        stage.addEventListener("click", function (e) {
-          if (suppressStageClick) {
-            suppressStageClick = false;
-            return;
+        } else if (isSwipingDownClose && img) {
+          if (lastDy >= 90 && Math.abs(lastDy) > Math.abs(lastDx) * 1.25) {
+            img.style.transition = "transform 0.18s ease, opacity 0.18s ease";
+            img.style.transform = "translate3d(0px, " + (stage.clientHeight || 500) + "px, 0) scale(1)";
+            img.style.opacity = "0";
+            setTimeout(function () {
+              closeModalFn("lightbox-modal");
+              stage._lb = { scale: 1, tx: 0, ty: 0 };
+              img.style.transform = "";
+              img.style.opacity = "1";
+              img.style.transition = "";
+            }, 180);
+          } else {
+            applyImgTransform(true);
+            img.style.opacity = "1";
           }
-          if (Date.now() - lastTouchEndTime < 450) return;
-          if (e.target === stage) {
+        } else if (isSwipingClose && img) {
+          const dt = Math.max(Date.now() - downTime, 1);
+          if (Math.abs(lastDx) >= 110 || (Math.abs(lastDx) >= 58 && Math.abs(lastDx) / dt >= 0.48)) {
+            const dir = lastDx > 0 ? 1 : -1;
+            img.style.transition = "transform 0.18s ease, opacity 0.18s ease";
+            img.style.transform = "translate3d(" + (dir * (stage.clientWidth || 400)) + "px, 0px, 0) scale(1)";
+            img.style.opacity = "0";
+            setTimeout(function () {
+              closeModalFn("lightbox-modal");
+              stage._lb = { scale: 1, tx: 0, ty: 0 };
+              img.style.transform = "";
+              img.style.opacity = "1";
+              img.style.transition = "";
+            }, 180);
+          } else {
+            applyImgTransform(true);
+            img.style.opacity = "1";
+          }
+        } else if (!moved && mode !== "none") {
+          const isBg = e.target === stage || (e.target && e.target.classList && (e.target.classList.contains("lb-slide-stage") || e.target.classList.contains("lb-carousel-viewport")));
+          if (isBg) {
             closeModalFn("lightbox-modal");
+          } else {
+            const t = e.changedTouches[0] || e.touches[0];
+            const cx = t ? t.clientX : downX;
+            const cy = t ? t.clientY : downY;
+            const now = Date.now();
+            const dt = now - lastTapTime;
+            const dist = Math.hypot(cx - lastTapX, cy - lastTapY);
+            if (dt >= 40 && dt <= 380 && dist < 48) {
+              e.preventDefault();
+              lastTapTime = 0;
+              closeModalFn("lightbox-modal");
+            } else {
+              lastTapTime = now;
+              lastTapX = cx;
+              lastTapY = cy;
+            }
           }
-        });
+        }
+        mode = "none";
+      }, { passive: false });
 
-        window.addEventListener("keydown", function (e) {
-          const modal = document.getElementById("lightbox-modal");
-          if (!modal || modal.classList.contains("hidden")) return;
-          if (!hasMultiGallery() || isZoomedScale(stage._lb.scale)) return;
-          if (e.key === "ArrowRight") {
-            e.preventDefault();
-            if (typeof stage._switchGalleryBy === "function") stage._switchGalleryBy(1);
-          } else if (e.key === "ArrowLeft") {
-            e.preventDefault();
-            if (typeof stage._switchGalleryBy === "function") stage._switchGalleryBy(-1);
-          }
-        });
+      stage.addEventListener("touchcancel", function () {
+        touchStartedInGuide = false;
+        lastTouchEndTime = Date.now();
+        mode = "none";
+        if (stage._lbGallery) applyTrackTransform(stage._lbGallery.index, 0, true);
+        applyImgTransform(true);
+        const img = getActiveImg();
+        if (img) img.style.opacity = "1";
+      }, { passive: false });
 
-        stage._v118Bound = true;
-      }
-    }
+      stage.addEventListener("wheel", function (e) {
+        if (isInGuidePanel(e.target)) return;
+        e.preventDefault();
+        const img = getActiveImg();
+        const factor = e.ctrlKey ? (1 - e.deltaY * 0.01) : (e.deltaY < 0 ? 1.15 : 0.88);
+        const oldScale = stage._lb.scale;
+        let newScale = Math.max(1, Math.min(10, oldScale * factor));
+        if (!isZoomedScale(newScale)) {
+          newScale = 1;
+          stage._lb.tx = 0;
+          stage._lb.ty = 0;
+        } else {
+          stage._lb.scale = newScale;
+          clampPan();
+        }
+        stage._lb.scale = newScale;
+        if (img) img.style.cursor = isZoomedScale(stage._lb.scale) ? "grab" : "";
+        applyImgTransform(false);
+      }, { passive: false });
 
-    const guideHandle = document.getElementById("lb-guide-handle");
-    const guidePanel = document.getElementById("lightbox-guide-panel");
-    const guideEl = document.getElementById("lightbox-img-guide");
+      let mousePanning = false;
+      let mouseMoved = false;
+      let mouseDownX = 0;
+      let mouseDownY = 0;
+      let mouseStartTx = 0;
+      let mouseStartTy = 0;
+      let suppressStageClick = false;
 
-    if (guidePanel) {
-      guidePanel.classList.remove("collapsed");
-    }
-    if (guideEl) {
-      guideEl.style.display = "";
-    }
-
-    if (stage && typeof stage._syncLightboxTopBar === "function") {
-      stage._syncLightboxTopBar(stage._lbGallery);
-    }
-
-    const activeGuide = imgGuide || (p ? splitImgGuideFn(p.text).guide : "");
-    const cleanGuide = String(activeGuide || "")
-      .replace(/^\s*(?:🖼️\s*)?\*{0,2}(?:這張原文怎麼看|原文圖表導讀|原文圖說|圖表導讀|圖說)\s*[:：]?\*{0,2}\s*/, "")
-      .trim();
-    if (guidePanel && guideEl) {
-      if (cleanGuide) {
-        guideEl.innerHTML = renderHighlightTextFn(cleanGuide);
-        guidePanel.style.display = "";
-      } else {
-        guideEl.innerHTML = "";
-        guidePanel.style.display = "none";
-      }
-    }
-
-    if (guideHandle && guidePanel && !guideHandle._v118Bound) {
-      let startY = 0;
-      let startX = 0;
-      let pDown = false;
-      let pMoved = false;
-
-      guideHandle.addEventListener("pointerdown", function (e) {
-        e.stopPropagation();
-        startY = e.clientY;
-        startX = e.clientX;
-        pDown = true;
-        pMoved = false;
-        try { guideHandle.setPointerCapture(e.pointerId); } catch (err) {}
+      stage.addEventListener("mousedown", function (e) {
+        suppressStageClick = false;
+        if (e.button !== 0 || isInGuidePanel(e.target)) return;
+        if (Date.now() - lastTouchEndTime < 450) return;
+        if (!isZoomedScale(stage._lb.scale)) return;
+        const img = getActiveImg();
+        e.preventDefault();
+        mousePanning = true;
+        mouseMoved = false;
+        mouseDownX = e.clientX;
+        mouseDownY = e.clientY;
+        mouseStartTx = stage._lb.tx;
+        mouseStartTy = stage._lb.ty;
+        if (img) img.style.cursor = "grabbing";
       });
 
-      guideHandle.addEventListener("pointermove", function (e) {
-        if (!pDown) return;
-        e.stopPropagation();
-        const dy = e.clientY - startY;
-        const dx = e.clientX - startX;
-        if (Math.hypot(dx, dy) > 8) {
-          pMoved = true;
+      window.addEventListener("mousemove", function (e) {
+        if (!mousePanning) return;
+        const dx = e.clientX - mouseDownX;
+        const dy = e.clientY - mouseDownY;
+        if (Math.hypot(dx, dy) > 4) mouseMoved = true;
+        stage._lb.tx = mouseStartTx + dx;
+        stage._lb.ty = mouseStartTy + dy;
+        clampPan();
+        applyImgTransform(false);
+      });
+
+      function endMousePan() {
+        if (!mousePanning) return;
+        mousePanning = false;
+        const img = getActiveImg();
+        if (img) img.style.cursor = isZoomedScale(stage._lb.scale) ? "grab" : "";
+        if (mouseMoved) suppressStageClick = true;
+      }
+      window.addEventListener("mouseup", endMousePan);
+      window.addEventListener("blur", endMousePan);
+
+      stage.addEventListener("click", function (e) {
+        if (suppressStageClick) {
+          suppressStageClick = false;
+          return;
+        }
+        if (Date.now() - lastTouchEndTime < 450) return;
+        const isBg = e.target === stage || (e.target && e.target.classList && (e.target.classList.contains("lb-slide-stage") || e.target.classList.contains("lb-carousel-viewport")));
+        if (isBg) closeModalFn("lightbox-modal");
+      });
+
+      window.addEventListener("keydown", function (e) {
+        const modal = document.getElementById("lightbox-modal");
+        if (!modal || modal.classList.contains("hidden")) return;
+        if (!hasMultiGallery() || isZoomedScale(stage._lb.scale)) return;
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          if (typeof stage._switchGalleryBy === "function") stage._switchGalleryBy(1);
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          if (typeof stage._switchGalleryBy === "function") stage._switchGalleryBy(-1);
         }
       });
 
-      const handlePointerEnd = function (e) {
-        if (!pDown) return;
-        e.stopPropagation();
-        pDown = false;
-        const dy = e.clientY - startY;
-        const dx = e.clientX - startX;
-        try { guideHandle.releasePointerCapture(e.pointerId); } catch (err) {}
-
-        if (!pMoved || Math.hypot(dx, dy) <= 8) {
-          guidePanel.classList.toggle("collapsed");
-        } else if (dy > 20) {
-          guidePanel.classList.add("collapsed");
-        } else if (dy < -20) {
-          guidePanel.classList.remove("collapsed");
-        }
-      };
-
-      guideHandle.addEventListener("pointerup", handlePointerEnd);
-      guideHandle.addEventListener("pointercancel", handlePointerEnd);
-      guideHandle._v118Bound = true;
+      stage._v118Bound = true;
     }
 
     openModalFn("lightbox-modal");

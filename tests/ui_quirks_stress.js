@@ -1961,8 +1961,8 @@ const CASES = [
         assert.notStrictEqual(stateA.panelDisplay, "none", "貼文 A #lightbox-guide-panel 須可見");
         assert(stateA.guideText.includes("左上方箭頭代表正回饋調控"), "貼文 A 圖說須包含「左上方箭頭代表正回饋調控」，實際=" + stateA.guideText);
         assert(stateA.guideH > 10, "貼文 A 圖說可視高度須 > 10px，實際=" + stateA.guideH);
-        assert.notStrictEqual(stateA.topDisplay, "none", "貼文 A .lightbox-top 須維持可見以顯示頁碼");
-        assert(stateA.topText.includes("P."), "貼文 A .lightbox-top 須顯示頁碼 P.，實際=" + stateA.topText);
+        assert.strictEqual(stateA.topDisplay, "none", "貼文 A 單圖且無 imageCaption 時 .lightbox-top 須自動隱藏（不再顯示系統 P.X）");
+        assert(!stateA.topText.includes("P."), "貼文 A .lightbox-top 不得再顯示系統頁碼 P.，實際=" + stateA.topText);
         await page.keyboard.press("Escape");
         await page.waitForSelector("#lightbox-modal", { state: "hidden", timeout: 3000 });
 
@@ -2597,6 +2597,129 @@ const CASES = [
         // 點擊 #custom-dialog 外部灰區左上角 (8, 8) 自動關閉
         await page.mouse.click(8, 8);
         await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 3000 });
+
+        // 6) 畫面健康體檢
+        await assertPageHealthy(page);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
+  {
+    id: "Q33",
+    name: "燈箱多圖並排滑動軌道、獨立圖說、過濾放大核對廢話與移除系統 P.X 膠囊",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser, { width: 390, height: 844 });
+      try {
+        const mkSvg = (color, label) =>
+          "data:image/svg+xml;utf8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="${color}"/><text x="50%" y="50%" fill="#fff" font-size="36" text-anchor="middle">${label}</text></svg>`);
+        const img10 = mkSvg("#1d9bf0", "IMG10");
+        const img11 = mkSvg("#10b981", "IMG11");
+
+        const b = makeBook("q33_b", "並排燈箱測試書", [0]);
+        const chs = makeChapters([b]);
+        chs["q33_b__0"].pageImages = { "10": img10, "11": img11 };
+        chs["q33_b__0"].posts = [
+          {
+            id: "q33_multi",
+            author: "AI 助教",
+            handle: "@ai",
+            sourcePage: 10,
+            sourcePages: [10, 11],
+            needsImage: true,
+            imageCaption: "總覽標題",
+            imageGuides: [
+              { page: 10, caption: "甲圖專屬標題", guide: "圖說甲：專屬第一張解析。圖中細部箭頭請點開大圖核對。" },
+              { page: 11, caption: "乙圖專屬標題", guide: "圖說乙：專屬第二張解析。" },
+            ],
+            text: "雙圖對照說明貼文。",
+          },
+        ];
+
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: { xstudy_mute_toasts: "1" },
+          profile: { currentBookId: "q33_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('[data-action="open-lightbox"][data-id="q33_multi"][data-page="10"]', { state: "visible", timeout: 8000 });
+
+        // 1) 主頁預覽卡片上不得存在 .media-page-badge
+        assert.strictEqual(await page.locator(".media-page-badge").count(), 0, "主頁多圖預覽不得存在 .media-page-badge 黑色頁碼膠囊");
+
+        // 2) 開啟燈箱驗證頂部列去 P.10、第 1 張獨立圖說與廢話過濾
+        await page.locator('[data-action="open-lightbox"][data-id="q33_multi"][data-page="10"]').click();
+        await page.waitForSelector("#lightbox-modal:not(.hidden)", { state: "visible", timeout: 5000 });
+
+        const top0 = (await page.locator(".lightbox-top").textContent()) || "";
+        assert(top0.includes("1 / 2") && top0.includes("甲圖專屬標題"), "頂部列須顯示 1 / 2 與甲圖專屬標題，實際=" + top0);
+        assert(!top0.includes("P.10"), "頂部列不得顯示系統頁碼 P.10，實際=" + top0);
+
+        const guide0 = (await page.locator("#lightbox-img-guide").textContent()) || "";
+        assert(guide0.includes("圖說甲：專屬第一張解析"), "第 1 張圖說區須顯示圖說甲，實際=" + guide0);
+        assert(!guide0.includes("請點開大圖核對"), "第 1 張圖說區不得殘留「請點開大圖核對」廢話，實際=" + guide0);
+        assert(!guide0.includes("圖說乙：專屬第二張解析"), "第 1 張面板內不得混入第 2 張圖說");
+
+        // 3) 驗證 .lb-carousel-track 內 2 張 .lb-slide 真正並排存在
+        const layout = await page.evaluate(() => {
+          const slides = Array.from(document.querySelectorAll(".lb-carousel-track .lb-slide"));
+          if (slides.length < 2) return { count: slides.length };
+          const r0 = slides[0].getBoundingClientRect();
+          const r1 = slides[1].getBoundingClientRect();
+          return { count: slides.length, dx: Math.round(r1.x - r0.x), width: Math.round(r0.width) };
+        });
+        assert.strictEqual(layout.count, 2, "軌道內須有 2 張並排 .lb-slide");
+        assert(Math.abs(layout.dx - layout.width) <= 4, "第 2 張 slide 須緊貼於第 1 張右側，實際=" + JSON.stringify(layout));
+
+        // 4) 左滑手勢跟手位移並切至第 2 張
+        const midTransform = await page.evaluate(() => {
+          const st = document.querySelector(".lightbox-stage");
+          const tr = document.getElementById("lb-carousel-track");
+          if (!st || !tr) return "";
+          const mkT = (x, y) => new Touch({ identifier: 1, target: st, clientX: x, clientY: y, pageX: x, pageY: y });
+          st.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [mkT(260, 300)], changedTouches: [mkT(260, 300)] }));
+          st.dispatchEvent(new TouchEvent("touchmove", { bubbles: true, cancelable: true, touches: [mkT(160, 300)], changedTouches: [mkT(160, 300)] }));
+          const tDuring = tr.style.transform;
+          st.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true, touches: [], changedTouches: [mkT(160, 300)] }));
+          return tDuring;
+        });
+        assert(midTransform.includes("-100px") || midTransform.includes("calc("), "左滑過程軌道須跟手位移，實際=" + midTransform);
+
+        await page.waitForTimeout(320);
+        const top1 = (await page.locator(".lightbox-top").textContent()) || "";
+        assert(top1.includes("2 / 2") && top1.includes("乙圖專屬標題"), "切至第 2 張頂部須顯示 2 / 2 與乙圖專屬標題，實際=" + top1);
+        assert(!top1.includes("P.11"), "頂部列不得顯示系統頁碼 P.11，實際=" + top1);
+        const guide1 = (await page.locator("#lightbox-img-guide").textContent()) || "";
+        assert(guide1.includes("圖說乙：專屬第二張解析"), "第 2 張圖說須正確切換，實際=" + guide1);
+
+        // 5) 縮放後左右滑不得誤切圖
+        await page.evaluate(() => {
+          const st = document.querySelector(".lightbox-stage");
+          if (!st) return;
+          st.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: true }));
+          st.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: true }));
+          const mkT = (x, y) => new Touch({ identifier: 1, target: st, clientX: x, clientY: y, pageX: x, pageY: y });
+          st.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [mkT(100, 300)], changedTouches: [mkT(100, 300)] }));
+          st.dispatchEvent(new TouchEvent("touchmove", { bubbles: true, cancelable: true, touches: [mkT(280, 300)], changedTouches: [mkT(280, 300)] }));
+          st.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true, touches: [], changedTouches: [mkT(280, 300)] }));
+        });
+        await page.waitForTimeout(150);
+        const topAfterZoomPan = (await page.locator(".lightbox-top").textContent()) || "";
+        assert(topAfterZoomPan.includes("2 / 2"), "縮放狀態平移不得誤切圖，實際=" + topAfterZoomPan);
+
+        // 5B) 關閉燈箱後重開多圖貼文，真實點擊頂部「下一張」按鈕驗證無舊閉包並平滑切到 2 / 2
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#lightbox-modal", { state: "hidden", timeout: 3000 });
+        await page.locator('[data-action="open-lightbox"][data-id="q33_multi"][data-page="10"]').click();
+        await page.waitForSelector("#lightbox-modal:not(.hidden)", { state: "visible", timeout: 5000 });
+        await page.locator('[data-lb-nav="next"]').click();
+        await page.waitForTimeout(320);
+        const topAfterBtn = (await page.locator(".lightbox-top").textContent()) || "";
+        assert(topAfterBtn.includes("2 / 2") && topAfterBtn.includes("乙圖專屬標題"), "重開後點下一張鈕須切至 2 / 2 與乙圖專屬標題，實際=" + topAfterBtn);
+        const guideAfterBtn = (await page.locator("#lightbox-img-guide").textContent()) || "";
+        assert(guideAfterBtn.includes("圖說乙：專屬第二張解析"), "重開後點下一張鈕須顯示第 2 張獨立圖說，實際=" + guideAfterBtn);
 
         // 6) 畫面健康體檢
         await assertPageHealthy(page);

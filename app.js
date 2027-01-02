@@ -2877,11 +2877,40 @@
       var sp = parseInt(post.sourcePage, 10);
       if (!isNaN(sp) && sp > 0) pages.push(sp);
     }
+    const cleanGuideFn = (globalThis.XStudy && globalThis.XStudy.postRender && typeof globalThis.XStudy.postRender.cleanImgGuideBoilerplate === "function")
+      ? globalThis.XStudy.postRender.cleanImgGuideBoilerplate
+      : function (s) { return String(s || ""); };
+    const sharedRawGuide = (post.text && typeof splitImgGuide === "function") ? (splitImgGuide(post.text).guide || "") : "";
+    const sharedGuide = cleanGuideFn(String(sharedRawGuide || "")
+      .replace(/^\s*(?:🖼️\s*)?\*{0,2}(?:這張原文怎麼看|原文圖表導讀|原文圖說|圖表導讀|圖說)\s*[:：]\*{0,2}\s*/, "")
+      .trim());
+    const guideByPage = Object.create(null);
+    if (Array.isArray(post.imageGuides)) {
+      post.imageGuides.forEach(function (g) {
+        if (!g || typeof g !== "object") return;
+        const gp = parseInt(g.page, 10);
+        if (!isNaN(gp) && gp > 0) {
+          guideByPage[gp] = {
+            caption: String(g.caption || "").trim(),
+            guide: cleanGuideFn(String(g.guide || "").trim()),
+          };
+        }
+      });
+    }
+    const fallbackCap = String(post.imageCaption || "").trim();
     const out = [];
     for (let i = 0; i < pages.length && out.length < 4; i++) {
       const pg = pages[i];
       const url = ch.pageImages[pg] || ch.pageImages[String(pg)] || null;
-      if (url) out.push({ page: pg, url: url });
+      if (url) {
+        const entry = guideByPage[pg] || null;
+        out.push({
+          page: pg,
+          url: url,
+          caption: (entry && entry.caption) ? entry.caption : fallbackCap,
+          guide: (entry && entry.guide !== undefined) ? entry.guide : sharedGuide,
+        });
+      }
     }
     return out;
   }
@@ -7778,11 +7807,32 @@
               pid = "sup_" + book.id + "_" + numIdx + "_" + nowTag + "_" + i + "_" + suffix;
             }
             existingIds.add(pid);
+            const validSupPages = Array.isArray(p.sourcePages) ? p.sourcePages.map(function (n) { return parseInt(n, 10); }).filter(function (n) { return !isNaN(n) && n > 0; }) : [];
+            if (!validSupPages.length && p.sourcePage) {
+              const spNum = parseInt(p.sourcePage, 10);
+              if (!isNaN(spNum) && spNum > 0) validSupPages.push(spNum);
+            }
+            const filteredImageGuides = Array.isArray(p.imageGuides)
+              ? p.imageGuides
+                  .map(function (g) {
+                    if (!g || typeof g !== "object") return null;
+                    const gp = parseInt(g.page, 10);
+                    if (isNaN(gp) || validSupPages.indexOf(gp) === -1) return null;
+                    return {
+                      page: gp,
+                      caption: String(g.caption || "").trim(),
+                      guide: String(g.guide || "").trim(),
+                    };
+                  })
+                  .filter(Boolean)
+                  .slice(0, 4)
+              : undefined;
             return Object.assign({}, p, {
               id: pid,
               chapter: title,
               _bookId: book.id,
               _chIdx: numIdx,
+              imageGuides: filteredImageGuides,
               isCoverageSupplement: true,
             });
           });
@@ -8201,6 +8251,21 @@
           imageCaption: String(
             item.imageCaption || title + " 第 " + sp + " 頁圖表",
           ),
+          imageGuides: Array.isArray(item.imageGuides)
+            ? item.imageGuides
+                .map(function (g) {
+                  if (!g || typeof g !== "object") return null;
+                  const gp = parseInt(g.page, 10);
+                  if (isNaN(gp) || finalPages.indexOf(gp) === -1) return null;
+                  return {
+                    page: gp,
+                    caption: String(g.caption || "").trim(),
+                    guide: String(g.guide || "").trim(),
+                  };
+                })
+                .filter(Boolean)
+                .slice(0, 4)
+            : undefined,
           quote:
             item.quote && item.quote.text
               ? {

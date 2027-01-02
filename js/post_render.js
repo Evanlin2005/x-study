@@ -68,6 +68,21 @@
         })(),
         needsImage: !!p.needsImage,
         imageCaption: p.imageCaption || "",
+        imageGuides: Array.isArray(p.imageGuides)
+          ? p.imageGuides
+              .map(function (g) {
+                if (!g || typeof g !== "object") return null;
+                const pg = parseInt(g.page, 10);
+                if (isNaN(pg) || pg <= 0) return null;
+                return {
+                  page: pg,
+                  caption: String(g.caption || "").trim(),
+                  guide: String(g.guide || "").trim(),
+                };
+              })
+              .filter(Boolean)
+              .slice(0, 4)
+          : undefined,
         quote: quoteRaw
           ? {
               avatar: sanitizeAvatar(
@@ -271,6 +286,16 @@
     return highlighted;
   }
 
+  function cleanImgGuideBoilerplate(str) {
+    let s = String(str || "");
+    if (!s) return "";
+    // 保守濾除既有的「請點開大圖核對／請放大核對／請放大查看」整句或括號冗餘提醒
+    s = s.replace(/[（(][^）)]*(?:請?點開大圖核對|請?放大核對|請?放大查看)[^）)]*[）)]/g, "");
+    s = s.replace(/[^。！？\r\n]*(?:請?點開大圖核對|請?放大核對|請?放大查看)[^。！？\r\n]*[。！？]?/g, "");
+    s = s.replace(/\n{3,}/g, "\n\n").replace(/[ \t]{2,}/g, " ").trim();
+    return s;
+  }
+
   function splitImgGuide(text) {
     if (!text) return { body: "", guide: "" };
     const raw = String(text);
@@ -399,10 +424,9 @@
                       '<button class="media-img-wrap media-grid-item" data-action="open-lightbox" data-id="' +
                       escapeHtml(post.id) +
                       '" data-page="' + im.page +
-                      '" data-img-guide="' + escapeHtml(guide) +
+                      '" data-img-guide="' + escapeHtml(im.guide || guide) +
                       '" type="button">' +
                       '<img class="media-img" src="' + im.url + '" alt="原文圖表 P.' + im.page + '" loading="eager" decoding="sync" />' +
-                      '<span class="media-page-badge">P.' + im.page + "</span>" +
                       "</button>"
                     );
                   }).join("") +
@@ -508,6 +532,7 @@
     escapeHtml: escapeHtml,
     fixMathExpr: fixMathExpr,
     renderHighlightText: renderHighlightText,
+    cleanImgGuideBoilerplate: cleanImgGuideBoilerplate,
     splitImgGuide: splitImgGuide,
     createTweetHTML: createTweetHTML,
   };

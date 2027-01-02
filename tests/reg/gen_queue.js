@@ -108,7 +108,7 @@ module.exports = async function run_gen_queue(h) {
     assert(frontendSrc.includes("爛教材主動補洞"), "Prompt 須含爛教材主動補洞規則");
     assert(frontendSrc.includes("（補充背景）"), "Prompt 須區分原文與補充背景");
     assert(frontendSrc.includes("圖說防胡說鐵律"), "Prompt 須含圖說防胡說鐵律");
-    assert(frontendSrc.includes("圖中細部箭頭／微小標註請點開大圖核對"), "細線不確定時須引導點開大圖核對");
+    assert(frontendSrc.includes("不確定細節直接略過不猜"), "細線不確定時須略過不猜且禁廢話提醒");
   });
 
   await runTest("D9. 佇列 ETA 採悲觀預測（1.35x＋圖頁加成）、第 1 篇後不卡死、超時誠實標示", async () => {
