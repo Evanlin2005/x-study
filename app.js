@@ -4191,7 +4191,8 @@
 
     let parts = [];
     if (ch && ch.startPage) {
-      parts.push(pageIcon + " P." + ch.startPage + "-" + ch.endPage);
+      const _edRange = formatBookPageRange(book, ch.startPage, ch.endPage);
+      parts.push(pageIcon + " " + (_edRange || ("P." + ch.startPage + "-" + ch.endPage)));
     }
     if (rounds > 0) {
       parts.push(roundIcon + " " + rounds);
@@ -4328,6 +4329,10 @@
       getSplitRecCache: function () { return window.__splitRecCache || {}; },
       recommendSplitCountWithAI: recommendSplitCountWithAI,
       getDensityPresets: function () { return GEN_DENSITY_PRESETS; },
+      formatBookPage: formatBookPage,
+      formatBookPageRange: formatBookPageRange,
+      resolveBookPageLabel: resolveBookPageLabel,
+      setBookPageOffset: setBookPageOffset,
       getChapterIdx: getChapterIdx,
       findChapterByIdx: findChapterByIdx,
       chKey: chKey,
@@ -5195,6 +5200,7 @@
             if (useTextOnly) effectiveImgMode = "none";
           }
           const outlineItems = await extractOutlineItems(pdf);
+          const pdfPageLabels = typeof pdf.getPageLabels === "function" ? await pdf.getPageLabels().catch(function () { return null; }) : null;
           let pages = [];
           const pageImages = {};
           let captured = 0;
@@ -5288,6 +5294,9 @@
           const fullText = pages.map(function (pg) { return pg.text; }).join("\n");
           const gran = 2;
           const chs = detectChaptersFromPages(pages, outlineItems, gran);
+          const detectedLabels = (globalThis.XStudy && globalThis.XStudy.pdfSplit && typeof globalThis.XStudy.pdfSplit.detectEditorialPageLabels === "function")
+            ? globalThis.XStudy.pdfSplit.detectEditorialPageLabels(pages, pdfPageLabels)
+            : null;
           fileProgressMap[fileKey] = file.name + "：PDF 解析完成（共 " + chs.length + " 章，已擷取 " + captured + " 張圖表）";
           renderParseStatus();
           stagedUploads.push({
@@ -5299,6 +5308,8 @@
             pageImages: pageImages,
             pages: pages,
             outlineItems: outlineItems,
+            pageLabels: detectedLabels && detectedLabels.source === "pdf-labels" ? detectedLabels.labels : undefined,
+            detectedPageOffset: detectedLabels && detectedLabels.source === "printed-offset" ? detectedLabels.offset : undefined,
             granularity: 2,
             chapters: chs,
           });
@@ -5610,6 +5621,12 @@
       }
       if (item.exactChapterCount && item.exactChapterCount > 0) {
         newBook._exactChapterCount = Number(item.exactChapterCount);
+      }
+      if (item.pageLabels && typeof item.pageLabels === "object") {
+        newBook.pageLabels = Object.assign({}, item.pageLabels);
+      }
+      if (typeof item.detectedPageOffset === "number" && !isNaN(item.detectedPageOffset)) {
+        newBook.detectedPageOffset = item.detectedPageOffset;
       }
       if (globalThis.XStudy && globalThis.XStudy.pdfSplit && typeof globalThis.XStudy.pdfSplit.recordSplitHabit === "function") {
         const stTotalPages = (Array.isArray(item.pages) && item.pages.length) || item.chapters.reduce(function (s, c) { return Math.max(s, (c && c.endPage) || 1); }, 1);
@@ -6399,6 +6416,33 @@
     renderFeed(true);
   }
 
+  function resolveBookPageLabel(book, pdfPage) {
+    const fn = globalThis.XStudy && globalThis.XStudy.pdfSplit && globalThis.XStudy.pdfSplit.resolveBookPageLabel;
+    return typeof fn === "function" ? fn(book, pdfPage) : "";
+  }
+  function formatBookPage(book, pdfPage) {
+    const fn = globalThis.XStudy && globalThis.XStudy.pdfSplit && globalThis.XStudy.pdfSplit.formatBookPage;
+    return typeof fn === "function" ? fn(book, pdfPage) : "";
+  }
+  function formatBookPageRange(book, startP, endP) {
+    const fn = globalThis.XStudy && globalThis.XStudy.pdfSplit && globalThis.XStudy.pdfSplit.formatBookPageRange;
+    return typeof fn === "function" ? fn(book, startP, endP) : "";
+  }
+  function setBookPageOffset(bookId, offsetOrNull) {
+    const b = (state.books || []).find(function (x) { return String(x.id) === String(bookId); });
+    if (!b) return;
+    if (offsetOrNull === null || offsetOrNull === undefined || isNaN(Number(offsetOrNull))) {
+      delete b.pageOffset;
+      showToast("已清除手動書本頁碼偏移", { force: true });
+    } else {
+      b.pageOffset = Math.round(Number(offsetOrNull));
+      showToast("已套用書本頁碼偏移（PDF 第 1 頁 = p." + (1 + b.pageOffset) + "）", { force: true });
+    }
+    if (typeof persistIndexOnly === "function") persistIndexOnly();
+    if (typeof updateHeader === "function") updateHeader();
+    if (state.activeTab === "chapters" && typeof renderChaptersTab === "function") renderChaptersTab();
+  }
+
   function openLightbox(postId, imgGuide, fallbackSrc, triggerBtn, pageNum) {
     return globalThis.XStudy.lightbox.openLightbox(postId, imgGuide, fallbackSrc, triggerBtn, pageNum, {
       getPostsForCurrentBook: getPostsForCurrentBook,
@@ -6410,6 +6454,7 @@
       openModal: openModal,
       renderHighlightText: renderHighlightText,
       splitImgGuide: splitImgGuide,
+      formatBookPage: function (pg) { return formatBookPage(getCurrentBook(), pg); },
     });
   }
 
@@ -8209,7 +8254,10 @@
       const rawText = stripTocLines(
         String(data.rawText || "").replace(
           /^=== \[PAGE (\d+)\] ===/gm,
-          "\n[第$1頁]\n",
+          function (_, pStr) {
+            const ed = formatBookPage(book, parseInt(pStr, 10));
+            return "\n[第" + pStr + "頁" + (ed ? ("｜書本" + ed) : "") + "]\n";
+          },
         ),
       );
       const imgPages = Object.keys(data.pageImages || {})
@@ -9324,7 +9372,7 @@
               "你是一位專業的學術教材主編。請完整閱讀以下從第 " + firstP + " 頁到第 " + lastP + " 頁的逐頁摘要，依語意與主題邊界，將整個範圍不遺漏、不重疊地切分為正好 " + safeTargetY + " 個連續章節。",
               "【硬性規則】：",
               "1. 必須剛好回傳 " + safeTargetY + " 個章節物件。",
-              "2. 第 1 章 startPage 必須為 " + firstP + "，最後 1 章 endPage 必須為 " + lastP + "，相鄰章節須嚴格遞增且不可重疊或反轉（startPage <= endPage）。",
+              "2. 第 1 章 startPage 必須為 " + firstP + "，最後 1 章 endPage 必須為 " + lastP + "，相鄰章節須嚴格遞增（startPage <= endPage）；若某頁上半屬前章、下半屬後章，可共用該交界頁碼。",
               "3. 每章 title 必須對應「該章實際涵蓋頁碼區間」的內容，嚴禁把前段主題重複命名到後半章節，也不可用「第 1 章」「Part 1」敷衍命名。",
               "【逐頁內容摘要（全範圍共 " + pageEntries.length + " 頁）】：\n" + digest
             ].join("\n\n");

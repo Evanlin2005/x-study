@@ -697,7 +697,8 @@
         const cache = chapterCache[chKey(book.id, chIdx)];
         const postCount = cache && Array.isArray(cache.posts) ? cache.posts.length : (ch.postCount || 0);
         const isChecked = selectedSet.has(chIdx);
-        const pgTxt = ch.startPage ? ("P." + ch.startPage + "-" + (ch.endPage || ch.startPage) + " · ") : "";
+        const edRange = typeof deps.formatBookPageRange === "function" ? deps.formatBookPageRange(book, ch.startPage, ch.endPage) : "";
+        const pgTxt = edRange ? (edRange + " · ") : (ch.startPage ? ("P." + ch.startPage + "-" + (ch.endPage || ch.startPage) + " · ") : "");
         html += '<label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer; padding:4px 6px; border-radius:6px; background:' + (isChecked ? "var(--surface-2)" : "transparent") + ';">';
         html += '<input type="checkbox" data-action="toggle-ch-check" data-ch="' + chIdx + '" ' + (isChecked ? "checked" : "") + ' style="width:16px; height:16px; accent-color:var(--xblue);">';
         html += '<span style="flex:1; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + esc(ch.title || ("第 " + (chIdx + 1) + " 章")) + "</span>";
@@ -755,6 +756,17 @@
 
       const canSubmit = selArr.length > 0;
       html += '<button type="button" class="btn btn-full" data-action="confirm-chapter-resplit" style="width:100%; min-height:42px; border-radius:9999px; border:none; background:var(--xblue); color:#fff; font-weight:700; font-size:14px; cursor:' + (canSubmit ? "pointer" : "not-allowed") + "; opacity:" + (canSubmit ? "1" : "0.45") + ';" ' + (!canSubmit ? "disabled" : "") + ">開始重新切章</button>";
+
+      const curOffLbl = typeof deps.resolveBookPageLabel === "function" ? deps.resolveBookPageLabel(book, 1) : "";
+      html += '<div class="step-card" style="margin-top:12px; padding:10px 12px;">';
+      html += '<div style="font-weight:800; font-size:12.5px; margin-bottom:6px;">書本編輯頁碼偏移（選填）</div>';
+      html += '<div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:12px; color:var(--text-muted);">';
+      html += '<span>PDF 第 1 頁 = 書本第</span>';
+      html += '<input type="number" min="1" max="9999" id="book-page-offset-input" value="' + esc(curOffLbl && /^\d+$/.test(curOffLbl) ? curOffLbl : "") + '" placeholder="如 101" style="width:68px; text-align:center; padding:4px 6px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-weight:700; font-size:12.5px;">';
+      html += '<span>頁</span>';
+      html += '<button type="button" class="btn btn-primary" style="padding:3px 10px; font-size:12px; min-height:auto;" data-action="apply-book-page-offset">套用</button>';
+      html += '<button type="button" class="btn btn-ghost" style="padding:3px 10px; font-size:12px; min-height:auto;" data-action="clear-book-page-offset">清除</button>';
+      html += '</div></div>';
       body.innerHTML = html;
     }
 
@@ -878,6 +890,24 @@
             renderModalContent();
           });
         }
+      } else if (action === "apply-book-page-offset") {
+        const inp = document.getElementById("book-page-offset-input");
+        const parsedStart = inp ? parseInt(inp.value, 10) : NaN;
+        if (isNaN(parsedStart) || parsedStart < 1) {
+          deps.showToast("請輸入大於等於 1 的書本起始頁碼", { force: true });
+          return;
+        }
+        if (typeof deps.setBookPageOffset === "function") {
+          deps.setBookPageOffset(book.id, parsedStart - 1);
+          renderModalContent();
+        }
+        return;
+      } else if (action === "clear-book-page-offset") {
+        if (typeof deps.setBookPageOffset === "function") {
+          deps.setBookPageOffset(book.id, null);
+          renderModalContent();
+        }
+        return;
       } else if (action === "confirm-chapter-resplit") {
         const input = document.getElementById("ch-resplit-target-input");
         if (input) {

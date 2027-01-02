@@ -2729,6 +2729,117 @@ const CASES = [
       }
     },
   },
+  {
+    id: "Q34",
+    name: "同圖多用獨立圖說＋書本編輯頁碼手動偏移（持久化與章節頁／燈箱顯示 p.102）",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser, { width: 390, height: 844 });
+      try {
+        const mkSvg = (color, label) =>
+          "data:image/svg+xml;utf8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="${color}"/><text x="50%" y="50%" fill="#fff" font-size="36" text-anchor="middle">${label}</text></svg>`);
+        const sharedImg = mkSvg("#1d9bf0", "PAGE2");
+
+        const b = makeBook("q34_b", "編輯頁碼測試書", [0, 1]);
+        b.chapters[0].startPage = 1;
+        b.chapters[0].endPage = 3;
+        b.chapters[1].startPage = 4;
+        b.chapters[1].endPage = 6;
+        const chs = makeChapters([b]);
+        chs["q34_b__0"].pageImages = { "2": sharedImg };
+        chs["q34_b__0"].posts = [
+          {
+            id: "q34_pA",
+            author: "AI 甲",
+            handle: "@ai",
+            sourcePage: 2,
+            sourcePages: [2],
+            needsImage: true,
+            imageCaption: "甲圖標題",
+            imageGuides: [{ page: 2, caption: "甲圖標題", guide: "共用第 2 頁但聚焦甲考點" }],
+            text: "第一則引用第 2 頁綜合圖。",
+          },
+          {
+            id: "q34_pB",
+            author: "AI 乙",
+            handle: "@ai",
+            sourcePage: 2,
+            sourcePages: [2],
+            needsImage: true,
+            imageCaption: "乙圖標題",
+            imageGuides: [{ page: 2, caption: "乙圖標題", guide: "共用第 2 頁但聚焦乙考點" }],
+            text: "第二則引用同一張第 2 頁綜合圖。",
+          },
+        ];
+        chs["q34_b__1"].posts = [{ id: "q34_pC", author: "AI", handle: "@ai", text: "第二章內容" }];
+
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: { xstudy_mute_toasts: "1" },
+          profile: { currentBookId: "q34_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('[data-action="open-lightbox"][data-id="q34_pA"]', { state: "visible", timeout: 8000 });
+
+        // 1) 未設定編輯頁碼：兩則共用第 2 頁圖的貼文皆可開啟燈箱、顯示各自圖說，且不出現 P.2 / p.2
+        await page.locator('[data-action="open-lightbox"][data-id="q34_pA"]').click();
+        await page.waitForSelector("#lightbox-modal:not(.hidden)", { state: "visible", timeout: 4000 });
+        const topA0 = (await page.locator(".lightbox-top").textContent()) || "";
+        const guideA0 = (await page.locator("#lightbox-img-guide").textContent()) || "";
+        assert(!topA0.includes("P.2") && !topA0.includes("p.2"), "未設編輯頁碼時頂部不得出現 P.2/p.2，實際=" + topA0);
+        assert(guideA0.includes("聚焦甲考點"), "貼文甲須顯示專屬圖說，實際=" + guideA0);
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#lightbox-modal", { state: "hidden", timeout: 3000 });
+
+        await page.locator('[data-action="open-lightbox"][data-id="q34_pB"]').click();
+        await page.waitForSelector("#lightbox-modal:not(.hidden)", { state: "visible", timeout: 4000 });
+        const guideB0 = (await page.locator("#lightbox-img-guide").textContent()) || "";
+        assert(guideB0.includes("聚焦乙考點"), "貼文乙須顯示專屬圖說（同圖多用），實際=" + guideB0);
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#lightbox-modal", { state: "hidden", timeout: 3000 });
+
+        // 2) 前往章節頁 -> 章節管理 -> 設定 PDF 第 1 頁 = 書本第 101 頁 -> 套用
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.waitForTimeout(120);
+        await page.locator('.tab-btn[data-action="switch-tab"][data-tab="chapters"]').first().click();
+        await page.waitForSelector('button[data-action="open-chapter-resplit"]', { state: "visible", timeout: 5000 });
+        await page.locator('button[data-action="open-chapter-resplit"]').click();
+        await page.waitForSelector("#book-page-offset-input", { state: "visible", timeout: 5000 });
+        await page.locator("#book-page-offset-input").fill("101");
+        await page.locator('button[data-action="apply-book-page-offset"]').click();
+        await page.waitForFunction(() => {
+          const w = document.getElementById("toast-wrap");
+          return !!(w && w.textContent && w.textContent.includes("p.101"));
+        }, null, { timeout: 4000 });
+        await closeModalIfOpen(page, "chapter-adjust-modal");
+
+        const chListTxt = (await page.locator("#feed-container").textContent()) || "";
+        assert(chListTxt.includes("p.101-103") && chListTxt.includes("p.104-106"), "章節列表須更新為 p.101-103 與 p.104-106，實際=" + chListTxt);
+
+        // 重整頁面驗證持久化保留
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await page.waitForSelector('.tab-btn[data-action="switch-tab"][data-tab="chapters"]', { state: "visible", timeout: 8000 });
+        await page.locator('.tab-btn[data-action="switch-tab"][data-tab="chapters"]').first().click();
+        await page.waitForTimeout(200);
+        const chListReloaded = (await page.locator("#feed-container").textContent()) || "";
+        assert(chListReloaded.includes("p.101-103") && chListReloaded.includes("p.104-106"), "重整後仍須持久保留 p.101-103 / p.104-106");
+
+        // 3) 回主頁開第 2 頁附圖燈箱 -> 頂部列須顯示 p.102
+        await page.locator('.tab-btn[data-action="switch-tab"][data-tab="recommend"]').first().click();
+        await page.waitForSelector('[data-action="open-lightbox"][data-id="q34_pA"]', { state: "visible", timeout: 5000 });
+        await page.locator('[data-action="open-lightbox"][data-id="q34_pA"]').click();
+        await page.waitForSelector("#lightbox-modal:not(.hidden)", { state: "visible", timeout: 4000 });
+        const topA1 = (await page.locator(".lightbox-top").textContent()) || "";
+        assert(topA1.includes("p.102"), "設定偏移後第 2 頁燈箱頂部須顯示 p.102，實際=" + topA1);
+
+        // 4) 畫面健康體檢
+        await assertPageHealthy(page);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
 ];
 
 async function main() {

@@ -201,13 +201,17 @@
       const curIdx = (gal && gal.index) || 0;
       const curItem = items[curIdx] || null;
       const countText = items.length > 1 ? ((curIdx + 1) + " / " + items.length) : "";
+      const editorialPageText = (typeof deps.formatBookPage === "function" && curItem && curItem.page !== null && curItem.page !== undefined)
+        ? String(deps.formatBookPage(curItem.page) || "").trim()
+        : "";
+      const metaPrefix = [countText, editorialPageText].filter(Boolean).join(" · ");
       const capText = (curItem && curItem.caption) ? String(curItem.caption).trim() : "";
       const cap = document.getElementById("lb-caption");
       if (cap) {
-        if (countText && capText) {
-          cap.innerHTML = countText + " — " + renderHighlightTextFn(capText);
-        } else if (countText) {
-          cap.textContent = countText;
+        if (metaPrefix && capText) {
+          cap.innerHTML = metaPrefix + " — " + renderHighlightTextFn(capText);
+        } else if (metaPrefix) {
+          cap.textContent = metaPrefix;
         } else if (capText) {
           cap.innerHTML = renderHighlightTextFn(capText);
         } else {
@@ -240,7 +244,7 @@
       } else if (navWrap) {
         navWrap.style.display = "none";
       }
-      topBar.style.display = (countText || capText) ? "flex" : "none";
+      topBar.style.display = (metaPrefix || capText) ? "flex" : "none";
     }
 
     function switchGalleryBy(delta) {

@@ -225,6 +225,142 @@
     return null;
   }
 
+  function splitPageAtMidHeadings(pg) {
+    if (!pg || !pg.text) return [pg];
+    const rawLines = Array.isArray(pg.lines) ? pg.lines : String(pg.text).split(/\r?\n/);
+    const lines = rawLines.map(function (l) { return String(l || "").trim(); });
+    if (lines.length < 3) return [pg];
+    const splitPoints = [];
+    for (let i = 1; i < lines.length; i++) {
+      const ln = lines[i];
+      if (!ln || ln.length < 2 || ln.length > 88 || isLikelyMeasurementOrRefLine(ln)) continue;
+      const h = detectHeadingOnLines([ln]);
+      if (!h) continue;
+      const beforeText = lines.slice(0, i).join("\n").trim();
+      const afterText = lines.slice(i).join("\n").trim();
+      if (beforeText.length >= 120 && afterText.length >= 120) {
+        splitPoints.push(i);
+      }
+    }
+    if (!splitPoints.length) return [pg];
+    const segments = [];
+    let prev = 0;
+    for (let s = 0; s < splitPoints.length; s++) {
+      const cut = splitPoints[s];
+      const segLines = lines.slice(prev, cut).filter(Boolean);
+      const segText = segLines.join("\n").trim();
+      if (segText) {
+        segments.push({
+          pageNum: pg.pageNum,
+          text: segText,
+          lines: segLines,
+          hasVisual: !!pg.hasVisual,
+          isScanned: !!pg.isScanned,
+        });
+      }
+      prev = cut;
+    }
+    const tailLines = lines.slice(prev).filter(Boolean);
+    const tailText = tailLines.join("\n").trim();
+    if (tailText) {
+      segments.push({
+        pageNum: pg.pageNum,
+        text: tailText,
+        lines: tailLines,
+        hasVisual: !!pg.hasVisual,
+        isScanned: !!pg.isScanned,
+      });
+    }
+    return segments.length > 1 ? segments : [pg];
+  }
+
+  function detectEditorialPageLabels(pages, pdfPageLabels) {
+    const pageList = Array.isArray(pages) ? pages : [];
+    const total = pageList.length;
+    if (Array.isArray(pdfPageLabels) && pdfPageLabels.length > 0 && (total === 0 || pdfPageLabels.length === total)) {
+      const isTrivial = pdfPageLabels.every(function (lbl, i) {
+        return String(lbl || "").trim() === String(i + 1);
+      });
+      if (!isTrivial) {
+        const labels = {};
+        let hasAny = false;
+        pdfPageLabels.forEach(function (lbl, i) {
+          const v = String(lbl || "").trim();
+          if (v) {
+            labels[String(i + 1)] = v;
+            hasAny = true;
+          }
+        });
+        if (hasAny) return { source: "pdf-labels", labels: labels };
+      }
+    }
+    const offsetCounts = Object.create(null);
+    let candidateCount = 0;
+    const edgeRe = /^(?:(?:page|p\.?)\s*|\-\s*)?(\d{1,4})(?:\s*\-)?$/i;
+    pageList.forEach(function (pg, idx) {
+      const pNum = parseInt(pg && pg.pageNum, 10) || (idx + 1);
+      const rawLines = Array.isArray(pg && pg.lines)
+        ? pg.lines
+        : String((pg && pg.text) || "").split(/\r?\n/);
+      const nonEmpty = rawLines.map(function (l) { return String(l || "").trim(); }).filter(Boolean);
+      if (!nonEmpty.length) return;
+      const edgeLines = nonEmpty.slice(0, 2).concat(nonEmpty.slice(-2));
+      for (let i = 0; i < edgeLines.length; i++) {
+        const m = edgeLines[i].match(edgeRe);
+        if (!m) continue;
+        const printed = parseInt(m[1], 10);
+        if (isNaN(printed) || printed <= 0) continue;
+        const offset = printed - pNum;
+        offsetCounts[offset] = (offsetCounts[offset] || 0) + 1;
+        candidateCount++;
+        break;
+      }
+    });
+    if (candidateCount < 3) return null;
+    let bestOffset = null;
+    let bestHits = 0;
+    Object.keys(offsetCounts).forEach(function (k) {
+      const hits = offsetCounts[k];
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestOffset = parseInt(k, 10);
+      }
+    });
+    if (bestOffset !== null && bestHits >= 3 && (bestHits / candidateCount) >= 0.6) {
+      return { source: "printed-offset", offset: bestOffset };
+    }
+    return null;
+  }
+
+  function resolveBookPageLabel(book, pdfPage) {
+    const pNum = parseInt(pdfPage, 10);
+    if (!book || isNaN(pNum) || pNum <= 0) return "";
+    if (typeof book.pageOffset === "number" && !isNaN(book.pageOffset)) {
+      const val = pNum + book.pageOffset;
+      return val >= 1 ? String(val) : "";
+    }
+    if (book.pageLabels && typeof book.pageLabels === "object" && book.pageLabels[String(pNum)]) {
+      return String(book.pageLabels[String(pNum)]).trim();
+    }
+    if (typeof book.detectedPageOffset === "number" && !isNaN(book.detectedPageOffset)) {
+      const dVal = pNum + book.detectedPageOffset;
+      return dVal >= 1 ? String(dVal) : "";
+    }
+    return "";
+  }
+
+  function formatBookPage(book, pdfPage) {
+    const lbl = resolveBookPageLabel(book, pdfPage);
+    return lbl ? ("p." + lbl) : "";
+  }
+
+  function formatBookPageRange(book, startP, endP) {
+    const s = resolveBookPageLabel(book, startP);
+    const e = resolveBookPageLabel(book, endP !== undefined && endP !== null ? endP : startP);
+    if (!s || !e) return "";
+    return s === e ? ("p." + s) : ("p." + s + "-" + e);
+  }
+
   function splitPageByEmptyLines(pg, targetChars, maxChars) {
     if (!pg || !pg.text || pg.text.length <= maxChars) return [pg];
     const lines = pg.lines || pg.text.split(/\r?\n/);
@@ -271,13 +407,22 @@
 
   function detectChaptersFromPages(pages, outlineItems, granularity) {
     if (!Array.isArray(pages) || !pages.length) return [];
-    const cleanedPages = cleanRepeatedPageArtifacts(pages);
+    let cleanedPages = cleanRepeatedPageArtifacts(pages);
     const gran = parseInt(granularity || 2, 10);
     const targetMap = { 1: 600, 2: 1400, 3: 2400, 4: 3800, 5: Infinity };
     const minSubMap = { 1: 0, 2: 450, 3: 900, 4: 1600, 5: Infinity };
     const targetChars = targetMap[gran] !== undefined ? targetMap[gran] : 1400;
     const minSubChars = minSubMap[gran] !== undefined ? minSubMap[gran] : 450;
     const maxChars = gran < 5 ? Math.round(targetChars * 1.45) : Infinity;
+
+    if (gran < 5) {
+      const expandedMid = [];
+      cleanedPages.forEach(function (pg) {
+        const parts = splitPageAtMidHeadings(pg);
+        for (let i = 0; i < parts.length; i++) expandedMid.push(parts[i]);
+      });
+      cleanedPages = expandedMid;
+    }
 
     const pageNumToIdx = {};
     cleanedPages.forEach(function (pg, idx) {
@@ -481,6 +626,7 @@
     }
     const firstP = pageEntries[0].pageNum;
     const lastP = pageEntries[pageEntries.length - 1].pageNum;
+    let prevSp = -Infinity;
     let prevEp = -Infinity;
     let prevEndIdx = -1;
     let totalGapPages = 0;
@@ -493,9 +639,10 @@
       if (isNaN(sp) || isNaN(ep) || sp > ep) {
         throw new Error("AI 回傳無效頁碼區間");
       }
-      if (k > 0 && sp <= prevEp) {
+      if (k > 0 && (sp < prevEp || (sp === prevSp && ep === prevEp))) {
         throw new Error("AI 回傳頁碼重疊或反轉");
       }
+      const isSharedBoundary = k > 0 && sp === prevEp;
       if (sp > lastP || ep < firstP) {
         throw new Error("AI 回傳頁碼超出全書範圍");
       }
@@ -506,6 +653,8 @@
         totalGapPages += sIdx;
         if (sIdx > 1) throw new Error("AI 遺漏開頭頁面");
         sIdx = 0;
+      } else if (isSharedBoundary) {
+        sIdx = prevEndIdx;
       } else {
         const gap = sIdx - prevEndIdx - 1;
         if (gap > 1) throw new Error("AI 遺漏中間頁面");
@@ -532,6 +681,7 @@
       if (totalGapPages > 2) {
         throw new Error("AI 遺漏頁數過多");
       }
+      prevSp = sp;
       prevEp = ep;
       prevEndIdx = eIdx;
       ranges.push({ sIdx: sIdx, eIdx: eIdx, rawTitle: String(item.title || "").trim() });
@@ -914,6 +1064,11 @@
     detectAlternatingBilingualPages: detectAlternatingBilingualPages,
     isLikelyMeasurementOrRefLine: isLikelyMeasurementOrRefLine,
     detectHeadingOnLines: detectHeadingOnLines,
+    splitPageAtMidHeadings: splitPageAtMidHeadings,
+    detectEditorialPageLabels: detectEditorialPageLabels,
+    resolveBookPageLabel: resolveBookPageLabel,
+    formatBookPage: formatBookPage,
+    formatBookPageRange: formatBookPageRange,
     splitPageByEmptyLines: splitPageByEmptyLines,
     detectChaptersFromPages: detectChaptersFromPages,
     splitPagesIntoExactChapters: splitPagesIntoExactChapters,

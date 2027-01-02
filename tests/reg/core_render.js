@@ -978,4 +978,108 @@ module.exports = async function run_core_render(h) {
       cleanupTimers();
     }
   });
+
+  await runTest("E51. 半頁跨章切分、AI 交界頁共用、同圖多用與書本編輯頁碼偵測／偏移守門", async () => {
+    const { api, sandbox, cleanupTimers } = createEnv();
+    try {
+      const pdfSplit = sandbox.XStudy && sandbox.XStudy.pdfSplit;
+      const prompts = sandbox.XStudy && sandbox.XStudy.prompts;
+      assert(pdfSplit && prompts, "pdfSplit 與 prompts 須已載入");
+
+      // 測試 1：半頁跨章切分 + 普通條列不誤切
+      assert.strictEqual(typeof pdfSplit.splitPageAtMidHeadings, "function", "須匯出 splitPageAtMidHeadings");
+      const topHalf = "上半部是糖解作用與丙酮酸代謝的基礎原理說明，".repeat(12); // >200 字
+      const botHalf = "下半部進入氧化磷酸化與電子傳遞鏈的質子梯度機制，".repeat(12); // >200 字
+      const midHeadingPage = {
+        pageNum: 5,
+        hasVisual: true,
+        isScanned: false,
+        text: topHalf + "\n1.2 Oxidative Phosphorylation\n" + botHalf,
+        lines: [topHalf, "1.2 Oxidative Phosphorylation", botHalf],
+      };
+      const chapters1 = pdfSplit.detectChaptersFromPages([
+        { pageNum: 4, hasVisual: false, isScanned: false, text: "Chapter 1 Glycolysis\n" + "前章導論內容說明。".repeat(25), lines: ["Chapter 1 Glycolysis", "前章導論內容說明。".repeat(25)] },
+        midHeadingPage,
+        { pageNum: 6, hasVisual: false, isScanned: false, text: "後續頁補充 ATP 合成酶的旋轉催化細節。".repeat(25), lines: ["後續頁補充 ATP 合成酶的旋轉催化細節。".repeat(25)] },
+      ], [], 2);
+      assert(chapters1.length >= 2, "半頁出現明確小節標題時須切出至少 2 章，實際=" + chapters1.length);
+      assert(chapters1[0].rawText.includes("上半部") && !chapters1[0].rawText.includes("下半部進入氧化磷酸化"), "前章 rawText 須僅含上半部不含下半部");
+      assert(chapters1[1].rawText.includes("下半部進入氧化磷酸化") && !chapters1[1].rawText.includes("上半部是糖解作用"), "後章 rawText 須僅含下半部不含上半部");
+      assert(chapters1[0].endPage >= 5 && chapters1[1].startPage <= 5, "前後兩章皆須包含交界頁 pageNum: 5");
+
+      const bulletPage = {
+        pageNum: 7, hasVisual: false, isScanned: false,
+        text: topHalf + "\n1. 條件甲\n2. 條件乙\n" + botHalf,
+        lines: [topHalf, "1. 條件甲", "2. 條件乙", botHalf],
+      };
+      assert.strictEqual(pdfSplit.splitPageAtMidHeadings(bulletPage).length, 1, "普通短條列 1. 條件甲 / 2. 條件乙 不得誤切");
+
+      // 測試 2：AI 切章合法共用交界頁（Ch1: 1-5, Ch2: 5-9 合法；Ch1: 1-6, Ch2: 5-9 擋下）
+      const pages9 = Array.from({ length: 9 }, (_, i) => ({
+        pageNum: i + 1, text: "第 " + (i + 1) + " 頁內容。", hasVisual: false, isScanned: false,
+      }));
+      const aiOk = pdfSplit.validateAndBuildAiSplitChapters([
+        { title: "第一章", startPage: 1, endPage: 5 },
+        { title: "第二章", startPage: 5, endPage: 9 },
+      ], pages9);
+      assert.strictEqual(aiOk.length, 2, "相鄰兩章共用單一交界頁 5 須合法放行");
+      assert.strictEqual(aiOk[0].endPage, 5);
+      assert.strictEqual(aiOk[1].startPage, 5);
+
+      let threwOverlap = false;
+      try {
+        pdfSplit.validateAndBuildAiSplitChapters([
+          { title: "第一章", startPage: 1, endPage: 6 },
+          { title: "第二章", startPage: 5, endPage: 9 },
+        ], pages9);
+      } catch (e) {
+        threwOverlap = true;
+      }
+      assert.strictEqual(threwOverlap, true, "真正倒退重疊 (1-6 vs 5-9) 必須拋錯擋下");
+
+      // 測試 3：同圖多用契約
+      const chP = prompts.buildGenPostsPrompt({ title: "測試", rawText: "原文" });
+      const supP = prompts.buildCoverageSupplementPrompt({ title: "測試", rawText: "原文", missingDetails: [{ topic: "T", detail: "D" }] });
+      assert(chP.includes("允許同圖多用") && supP.includes("允許同圖多用"), "兩支 Prompt 皆須包含允許同圖多用規範");
+      const bid = "bk_e51_share";
+      api.state.books = [{ id: bid, title: "共用圖書", chapters: [{ index: 0, title: "Ch0", status: "ready", postCount: 2 }] }];
+      api.state.currentBookId = bid;
+      api.state.selectedChapterIdx = 0;
+      api.chapterCache[bid + "__0"] = {
+        bookId: bid, index: 0, title: "Ch0",
+        pageImages: { 5: "data:image/png;base64,SHARED5" },
+        posts: []
+      };
+      const imA = api.getPostImages({ _bookId: bid, _chIdx: 0, needsImage: true, sourcePage: 5, sourcePages: [5], imageGuides: [{ page: 5, caption: "A圖", guide: "解A" }] });
+      const imB = api.getPostImages({ _bookId: bid, _chIdx: 0, needsImage: true, sourcePage: 5, sourcePages: [5], imageGuides: [{ page: 5, caption: "B圖", guide: "解B" }] });
+      assert(imA.length === 1 && imB.length === 1 && imA[0].url === imB[0].url, "同章 2 則貼文共用 sourcePage: 5 皆須完整取回頁圖");
+      assert.strictEqual(imA[0].guide, "解A");
+      assert.strictEqual(imB[0].guide, "解B");
+
+      // 測試 4：書本編輯頁碼自動偵測 + pdfPageLabels + 手動偏移 + 靜默退路
+      assert.strictEqual(typeof pdfSplit.detectEditorialPageLabels, "function", "須匯出 detectEditorialPageLabels");
+      const offsetPages = [1, 2, 3, 4, 5].map((p) => ({
+        pageNum: p, text: "內文\n" + (100 + p), lines: ["內文", String(100 + p)],
+      }));
+      const detOffset = pdfSplit.detectEditorialPageLabels(offsetPages, null);
+      assert(detOffset && detOffset.source === "printed-offset" && detOffset.offset === 100, "連續印刷頁碼 101-105 須偵測出 offset=100，實際=" + JSON.stringify(detOffset));
+      const bookOff = { detectedPageOffset: detOffset.offset };
+      assert.strictEqual(pdfSplit.formatBookPage(bookOff, 1), "p.101");
+      assert.strictEqual(pdfSplit.formatBookPageRange(bookOff, 1, 3), "p.101-103");
+
+      const detPdfLabels = pdfSplit.detectEditorialPageLabels(offsetPages.slice(0, 4), ["i", "ii", "1", "2"]);
+      assert(detPdfLabels && detPdfLabels.source === "pdf-labels", "非平凡 pdfPageLabels 須優先採用");
+      const bookLbl = { pageLabels: detPdfLabels.labels };
+      assert.strictEqual(pdfSplit.formatBookPage(bookLbl, 1), "p.i");
+      assert.strictEqual(pdfSplit.formatBookPage(bookLbl, 3), "p.1");
+
+      const noisyPages = [1, 2, 3, 4].map((p) => ({ pageNum: p, text: "純文字無頁碼", lines: ["純文字無頁碼"] }));
+      assert.strictEqual(pdfSplit.detectEditorialPageLabels(noisyPages, ["1", "2", "3", "4"]), null, "無規律或預設 1..N 頁碼須回傳 null");
+
+      const bookManual = { pageLabels: { "1": "i" }, detectedPageOffset: 50, pageOffset: 100 };
+      assert.strictEqual(pdfSplit.formatBookPage(bookManual, 1), "p.101", "手動 pageOffset 須優先覆蓋偵測結果");
+    } finally {
+      cleanupTimers();
+    }
+  });
 };
