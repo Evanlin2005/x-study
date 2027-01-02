@@ -305,6 +305,13 @@
       justify-content: space-between;
       gap: 10px;
     }
+    #queue-status-text,
+    .queue-wrap-text {
+      white-space: normal;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      line-height: 1.35;
+    }
     .queue-progress-track {
       height: 4px;
       background: rgba(255, 255, 255, 0.25);

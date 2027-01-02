@@ -8122,11 +8122,21 @@
       const isActive = activeGenTask && String(activeGenTask.bookId) === String(b.id) && Number(activeGenTask.chapterIdx) === actualChIdx;
       const existIdx = genQueue.findIndex(function (item) { return String(item.bookId) === String(b.id) && Number(item.chapterIdx) === actualChIdx; });
 
-      if (hasPosts || isActive) return;
+      if (hasPosts) return;
+      if (isActive) {
+        if (!opts.force) return;
+        genEpoch++;
+        if (activeGenAbortCtrl) {
+          try { activeGenAbortCtrl.abort(); } catch (e) {}
+        }
+        activeGenTask = null;
+        activeGenAbortCtrl = null;
+      }
 
       const taskDensity = opts.density ? normalizeGenDensity(opts.density) : undefined;
       if (existIdx >= 0) {
         if (taskDensity) genQueue[existIdx].density = taskDensity;
+        if (opts.force) genQueue[existIdx].force = true;
         if (opts.priority) {
           const item = genQueue.splice(existIdx, 1)[0];
           prioritized.push(item);
@@ -8134,6 +8144,7 @@
       } else {
         const qItem = { bookId: b.id, chapterIdx: actualChIdx };
         if (taskDensity) qItem.density = taskDensity;
+        if (opts.force) qItem.force = true;
         toAdd.push(qItem);
       }
     });
@@ -8749,7 +8760,7 @@
           attemptStartMs = Date.now();
           activeGenStartedAt = attemptStartMs;
           try {
-            const ok = book ? await generateChapterPosts(book, task.chapterIdx, { silent: true, signal: activeGenAbortCtrl.signal, noInternalRetry: true, epoch: myEpoch, density: task.density }) : false;
+            const ok = book ? await generateChapterPosts(book, task.chapterIdx, { silent: true, signal: activeGenAbortCtrl.signal, noInternalRetry: true, epoch: myEpoch, density: task.density, force: !!task.force }) : false;
             if (ok) {
               success = true;
               break;
@@ -9439,9 +9450,25 @@
       updateHeader();
       renderChapterBar();
       if (state.activeTab === "chapters") renderChaptersTab();
-      if (streamDividerInserted) {
+      const isForcedRegen = !!(opts && opts.force);
+      const curBForRender = getCurrentBook();
+      if (isForcedRegen) {
+        streamDividerInserted = false;
+        streamedIds.clear();
+        if (curBForRender && String(curBForRender.id) === String(book.id)) {
+          waitingAutoAppendTarget = null;
+          if (typeof loadReadingState === "function" && typeof saveReadingState === "function") {
+            const rsRegen = loadReadingState();
+            if (rsRegen && rsRegen.chapters && rsRegen.chapters[book.id + "::" + chIdx]) {
+              delete rsRegen.chapters[book.id + "::" + chIdx];
+              saveReadingState(rsRegen);
+            }
+          }
+        }
+      }
+      if (streamDividerInserted && !isForcedRegen) {
         const feed = document.getElementById("feed-container");
-        const curB = getCurrentBook();
+        const curB = curBForRender;
         if (feed && curB && String(curB.id) === String(book.id)) {
           data.posts.forEach(function (p, i) {
             if (!streamedIds.has(p.id)) {
@@ -9471,7 +9498,10 @@
       document.querySelectorAll('[data-stream-temp="' + book.id + '__' + chIdx + '"]').forEach(function (el) {
         el.removeAttribute("data-stream-temp");
       });
-      if (!opts.noRender && !streamDividerInserted && state.activeTab !== "chapters") renderFeed(true);
+      if (!opts.noRender && (!streamDividerInserted || isForcedRegen) && state.activeTab !== "chapters") {
+        if (isForcedRegen) window._userClickedGoToTop = true;
+        renderFeed(true);
+      }
       if (!opts.silent)
         showToast(
           "已成功生成「" + title + "」共 " + data.posts.length + " 則推文！",
@@ -11041,13 +11071,50 @@
       closeCustomDialog();
       if (book && !isNaN(chIdx)) {
         const ch = findChapterByIdx(book, chIdx);
-        const cache = chapterCache[chKey(book.id, chIdx)] || null;
-        if (cache) cache.posts = [];
+        const k = chKey(book.id, chIdx);
+        const existingCache = chapterCache[k] || null;
+        const nextCache = existingCache
+          ? Object.assign({}, existingCache, {
+              bookId: book.id,
+              index: chIdx,
+              rawText: existingCache.rawText || (ch && ch.rawText) || "",
+              posts: [],
+              genDensity: chosen,
+            })
+          : {
+              bookId: book.id,
+              index: chIdx,
+              rawText: (ch && ch.rawText) || "",
+              posts: [],
+              genDensity: chosen,
+            };
+        delete nextCache.coverageAudit;
+        chapterCache[k] = nextCache;
         if (ch) {
           ch.postCount = 0;
+          ch.genDensity = chosen;
+          delete ch.coveragePercent;
           if (ch.status === "ready") ch.status = "pending";
         }
-        persistIndexOnly();
+        if (typeof loadReadingState === "function" && typeof saveReadingState === "function") {
+          const rs = loadReadingState();
+          if (rs && rs.chapters && rs.chapters[book.id + "::" + chIdx]) {
+            delete rs.chapters[book.id + "::" + chIdx];
+            saveReadingState(rs);
+          }
+        }
+        if (String(state.currentBookId) === String(book.id)) {
+          waitingAutoAppendTarget = null;
+          if (Number(state.selectedChapterIdx) === chIdx && state.activeTab === "recommend") {
+            window._userClickedGoToTop = true;
+            renderFeed(true);
+          }
+        }
+        if (typeof persistChapterAndBook === "function") {
+          Promise.resolve(persistChapterAndBook(book, chIdx)).catch(function () {});
+        } else {
+          persistIndexOnly();
+        }
         enqueueChapters(book.id, [chIdx], { force: true, priority: true, density: chosen });
         showToast("已排入以「" + GEN_DENSITY_PRESETS[chosen].label + "」重寫本章");
       }

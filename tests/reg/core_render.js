@@ -1785,4 +1785,94 @@ module.exports = async function run_core_render(h) {
       cleanupTimers();
     }
   });
+
+  await runTest("E63. 換密度重寫清除舊貼文與閱讀錨點、防閱讀流追加舊帖契約", async () => {
+    const { api, idbMap, cleanupTimers } = createEnv();
+    try {
+      const bid = "e63_b";
+      const book = {
+        id: bid,
+        title: "E63 換密度測試書",
+        imageMode: "none",
+        chapters: [
+          { index: 0, title: "Ch0 保留章", startPage: 1, endPage: 1, status: "ready", postCount: 1, rawText: "ch0 raw" },
+          { index: 1, title: "Ch1 重寫章", startPage: 2, endPage: 2, status: "ready", postCount: 2, rawText: "ch1 raw" },
+        ],
+      };
+      api.state.books = [book];
+      api.state.currentBookId = bid;
+      api.state.selectedChapterIdx = 1;
+      api.state.activeTab = "recommend";
+
+      api.chapterCache[bid + "__0"] = {
+        bookId: bid, index: 0, rawText: "ch0 raw",
+        posts: [{ id: "e63_p0", author: "AI", handle: "@ai", text: "KEEP_CH0_POST" }],
+      };
+      api.chapterCache[bid + "__1"] = {
+        bookId: bid, index: 1, rawText: "ch1 raw",
+        posts: [
+          { id: "e63_old_1", author: "AI", handle: "@ai", text: "OLD_DENSITY_POST_1" },
+          { id: "e63_old_2", author: "AI", handle: "@ai", text: "OLD_DENSITY_POST_2" },
+        ],
+      };
+      idbMap.set(bid + "__1", {
+        bookId: bid, index: 1, rawText: "ch1 raw",
+        posts: api.chapterCache[bid + "__1"].posts.slice(),
+      });
+      api.saveReadingState({
+        updatedAt: Date.now(),
+        activeBookId: bid,
+        activeChapterIdx: 1,
+        chapters: {
+          [bid + "::0"]: { postId: "e63_p0", offsetY: -10, completed: false, updatedAt: Date.now() },
+          [bid + "::1"]: { postId: "e63_old_2", offsetY: -120, completed: false, updatedAt: Date.now() },
+        },
+      });
+
+      // 正例 A：重寫 Ch1 時清空記憶體與持久化舊貼文、清除 Ch1 閱讀錨點，且 processGenQueue 傳入 force:true + density:"D1"
+      let capturedOpts = null;
+      api.setMockGenerate(async (_b, idx, opts) => {
+        if (idx === 1) capturedOpts = opts;
+        return true;
+      });
+      api.handleAction("menu-regen-density", { dataset: { bookId: bid, ch: "1" } });
+      api.handleAction("pick-regen-density", { dataset: { density: "D1" } });
+      api.handleAction("confirm-regen-density", { dataset: { bookId: bid, ch: "1" } });
+
+      assert.strictEqual(api.chapterCache[bid + "__1"].posts.length, 0, "正例：confirm-regen-density 須立即清空目標章記憶體 posts");
+      assert.strictEqual(api.chapterCache[bid + "__1"].genDensity, "D1", "正例：confirm-regen-density 須將 genDensity 更新為 chosen");
+
+      const rsAfter = api.loadReadingState();
+      assert(!rsAfter || !rsAfter.chapters || !rsAfter.chapters[bid + "::1"], "正例：confirm-regen-density 須清除目標章節閱讀進度錨點");
+
+      // 負例：同書 Ch0 的 posts 與閱讀進度錨點必須完好保留不被誤清
+      assert.strictEqual(api.chapterCache[bid + "__0"].posts.length, 1, "負例：不得誤清同書 Ch0 的 posts");
+      assert.strictEqual(api.chapterCache[bid + "__0"].posts[0].text, "KEEP_CH0_POST", "負例：Ch0 貼文內容須完好");
+      assert(rsAfter && rsAfter.chapters && rsAfter.chapters[bid + "::0"] && rsAfter.chapters[bid + "::0"].postId === "e63_p0", "負例：不得誤清同書 Ch0 的閱讀錨點");
+
+      await new Promise((r) => setTimeout(r, 40));
+      const persistedCh1 = idbMap.get(bid + "__1");
+      assert(persistedCh1 && Array.isArray(persistedCh1.posts) && persistedCh1.posts.length === 0, "正例：持久化儲存中的目標章舊貼文須同步清空，實際=" + JSON.stringify(persistedCh1));
+      assert(capturedOpts && capturedOpts.density === "D1", "正例：佇列須傳遞 density=D1 給 generateChapterPosts");
+      assert(capturedOpts && capturedOpts.force === true, "正例：佇列須傳遞 force=true 給 generateChapterPosts，以強制走完整替換而非 beforeend 追加");
+
+      // 正例 B：目標章節正在背景生成舊密度時再次換密度重寫 → 須中止舊任務（遞增 genEpoch）並以新密度重新排隊
+      const prevEpoch = api.genEpoch;
+      let aborted = false;
+      api.activeGenTask = { bookId: bid, chapterIdx: 1, density: "D3", retries: 0 };
+      api.activeGenAbortCtrl = { abort() { aborted = true; } };
+      api.genQueue = [];
+      api.setMockGenerate(async () => new Promise(() => {}));
+      api.handleAction("menu-regen-density", { dataset: { bookId: bid, ch: "1" } });
+      api.handleAction("pick-regen-density", { dataset: { density: "D5" } });
+      api.handleAction("confirm-regen-density", { dataset: { bookId: bid, ch: "1" } });
+      assert(api.genEpoch > prevEpoch, "正例 B：重寫進行中章節須遞增 genEpoch 中止舊任務");
+      assert.strictEqual(aborted, true, "正例 B：重寫進行中章節須呼叫 activeGenAbortCtrl.abort()");
+      const pendingNew = (api.activeGenTask && api.activeGenTask.density === "D5")
+        || api.genQueue.some((t) => String(t.bookId) === bid && Number(t.chapterIdx) === 1 && t.density === "D5");
+      assert.strictEqual(pendingNew, true, "正例 B：中止舊任務後須以新密度 D5 重新排入佇列／執行");
+    } finally {
+      cleanupTimers();
+    }
+  });
 };

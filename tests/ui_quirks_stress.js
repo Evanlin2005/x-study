@@ -3781,6 +3781,170 @@ const CASES = [
       }
     },
   },
+
+  {
+    id: "Q42",
+    name: "換密度重寫後主頁只顯示新密度貼文並回頂部 ＋ 佇列長名稱完整顯示不截斷",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser, { width: 390, height: 844 });
+      try {
+        await page.addInitScript(() => {
+          try { Object.defineProperty(navigator, "onLine", { get: () => true, configurable: true }); } catch (e) {}
+        });
+        const longBookTitle = "牙體復形學與臨床咬合重建超長書名完整顯示測試教材2027版";
+        const longChTitle = "第一章 牙本質黏著系統與樹脂聚合收縮應力機制超長章節標題完整換行測試";
+        const b = makeBook("q42_b", longBookTitle, [0]);
+        b.chapters[0].title = longChTitle;
+        b.chapters[0].rawText = "這是一段足夠長的教材原文，用來觸發換密度重寫流程並產生全新的精簡貼文內容。".repeat(8);
+        const chs = makeChapters([b]);
+        chs["q42_b__0"].posts = Array.from({ length: 8 }, (_, i) => ({
+          id: "q42_old_" + i,
+          author: "舊密度導師",
+          handle: "@old_density",
+          text: "OLD_DENSITY_POST_MARKER 第 " + (i + 1) + " 則舊密度貼文。" + "補充說明文字讓頁面足夠長可以向下捲動。".repeat(8),
+        }));
+
+        await page.route(/generativelanguage\.googleapis\.com/, async (route) => {
+          await new Promise((r) => setTimeout(r, 800));
+          const mockPosts = [
+            {
+              author: "D1 精簡導師",
+              avatar: "🎯",
+              handle: "@new_d1",
+              text: "NEW_D1_POST_MARKER 這是換成 D1 後的全新精簡貼文，用來確認舊貼文完全被清除且回到頂端。",
+              tags: ["#D1重寫"],
+              sourcePage: 1,
+              quizzes: [],
+            },
+          ];
+          const geminiPayload = {
+            candidates: [{
+              content: {
+                parts: [{ text: JSON.stringify({ posts: mockPosts }) }],
+              },
+            }],
+          };
+          if (route.request().url().includes("streamGenerateContent")) {
+            await route.fulfill({
+              status: 200,
+              contentType: "text/event-stream; charset=utf-8",
+              body: "data: " + JSON.stringify(geminiPayload) + "\n\ndata: [DONE]\n\n",
+            });
+          } else {
+            await route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify(geminiPayload),
+            });
+          }
+        });
+
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: {
+            xstudy_gemini_api_key: "AIzaMockKeyQ42Test12345678",
+            xstudy_mute_toasts: "0",
+            xstudy_reading_state_v1: JSON.stringify({
+              updatedAt: Date.now(),
+              activeBookId: "q42_b",
+              activeChapterIdx: 0,
+              chapters: {
+                "q42_b::0": { postId: "q42_old_6", offsetY: -40, completed: false, updatedAt: Date.now() },
+              },
+            }),
+          },
+          profile: { currentBookId: "q42_b", selectedChapterIdx: 0 },
+        });
+
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('article.tweet-card', { state: "visible", timeout: 8000 });
+        await page.evaluate(() => window.scrollTo({ top: 900, behavior: "instant" }));
+        await page.waitForTimeout(100);
+
+        // 切換到「章節」分頁，從選單觸發「換密度重寫（D1–D5）」→ 選 D1 → 確認重寫
+        await page.locator('.tab-btn[data-tab="chapters"]').click();
+        await page.waitForSelector('[data-action="open-ch-menu"]', { state: "visible", timeout: 5000 });
+        await page.locator('[data-action="open-ch-menu"]').first().click();
+        await page.waitForSelector('#ch-popover-menu [data-action="menu-regen-density"]', { state: "visible", timeout: 4000 });
+        await page.locator('#ch-popover-menu [data-action="menu-regen-density"]').click();
+        await page.waitForSelector('#custom-dialog [data-action="pick-regen-density"][data-density="D1"]', { state: "visible", timeout: 4000 });
+        await page.locator('#custom-dialog [data-action="pick-regen-density"][data-density="D1"]').click();
+        await page.locator('#custom-dialog [data-action="confirm-regen-density"]').click();
+        await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 4000 });
+
+        // 生成進行中檢查頂部 #queue-bar（#queue-status-text）長名稱完整顯示不截斷
+        await page.waitForSelector("#queue-bar:not(.hidden)", { timeout: 4000 });
+        const qBarCheck = await page.evaluate(() => {
+          const el = document.getElementById("queue-status-text");
+          if (!el) return null;
+          const cs = getComputedStyle(el);
+          return {
+            text: el.textContent || "",
+            whiteSpace: cs.whiteSpace,
+            scrollWidth: el.scrollWidth,
+            clientWidth: el.clientWidth,
+          };
+        });
+        assert(qBarCheck && qBarCheck.text.includes(longBookTitle), "頂部 #queue-status-text 須包含完整長書名: " + JSON.stringify(qBarCheck));
+        assert(qBarCheck.whiteSpace !== "nowrap", "頂部 #queue-status-text 不得為 nowrap 截斷，實際=" + qBarCheck.whiteSpace);
+        assert(qBarCheck.scrollWidth <= qBarCheck.clientWidth + 2, "頂部 #queue-status-text 不得水平溢出截斷: " + JSON.stringify(qBarCheck));
+
+        // 打開「設定 → 生成佇列」檢查進行中項目長書名與長章節名不截斷
+        await page.locator('[data-action="open-settings"]').first().click();
+        await page.waitForSelector("#settings-modal:not(.hidden)", { timeout: 4000 });
+        await page.locator('#settings-modal .sub-tab[data-stab="queue"]').click();
+        await page.waitForSelector("#stab-queue:not(.hidden)", { timeout: 4000 });
+        const qTabCheck = await page.evaluate(({ lBook, lCh }) => {
+          const container = document.getElementById("settings-queue-container");
+          if (!container) return { found: [] };
+          const nodes = Array.from(container.querySelectorAll("div")).filter((d) => {
+            const t = (d.textContent || "").trim();
+            return d.children.length === 0 && (t.includes(lBook) || t.includes(lCh));
+          });
+          return {
+            found: nodes.map((el) => {
+              const cs = getComputedStyle(el);
+              return {
+                text: (el.textContent || "").trim(),
+                whiteSpace: cs.whiteSpace,
+                scrollWidth: el.scrollWidth,
+                clientWidth: el.clientWidth,
+              };
+            }),
+          };
+        }, { lBook: longBookTitle, lCh: longChTitle });
+        assert(qTabCheck.found.length >= 2, "設定 → 生成佇列須顯示完整長書名與長章節名項目: " + JSON.stringify(qTabCheck));
+        for (const item of qTabCheck.found) {
+          assert(item.whiteSpace !== "nowrap", "佇列項目不得為 nowrap 截斷: " + JSON.stringify(item));
+          assert(item.scrollWidth <= item.clientWidth + 2, "佇列項目不得水平溢出截斷: " + JSON.stringify(item));
+        }
+
+        // 等待生成完成，關閉設定，切回主頁（「推薦／閱讀流」分頁）
+        await page.waitForSelector("#queue-bar", { state: "hidden", timeout: 10000 });
+        await closeModalIfOpen(page, "settings-modal");
+        await page.locator('.tab-btn[data-tab="recommend"]').click();
+        await page.waitForSelector("#feed-container article.tweet-card", { state: "visible", timeout: 6000 });
+        await page.waitForTimeout(250);
+
+        const feedCheck = await page.evaluate(() => {
+          const feed = document.getElementById("feed-container");
+          return {
+            text: feed ? feed.innerText || "" : "",
+            scrollY: window.scrollY || 0,
+          };
+        });
+        assert(feedCheck.text.includes("NEW_D1_POST_MARKER"), "切回主頁須可見新密度貼文 NEW_D1_POST_MARKER");
+        assert(!feedCheck.text.includes("OLD_DENSITY_POST_MARKER"), "切回主頁不得殘留舊密度貼文 OLD_DENSITY_POST_MARKER");
+        assert(feedCheck.scrollY <= 24, "換密度重寫完成切回主頁須停在頂部 (scrollY <= 24)，實際=" + feedCheck.scrollY);
+
+        await assertPageHealthy(page);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
 ];
 
 async function main() {
