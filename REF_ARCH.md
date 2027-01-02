@@ -105,25 +105,30 @@
 - **防空殼測試五鐵律**：(1) **Red-First**（能抓到未修復前的真實失敗）；(2) **髒夾具**（模擬預設靜音、冷快取、部分失敗、僅 localStorage 有 Key 等真實環境）；(3) **外在契約活路徑**（驗證按鈕狀態、Toast、佇列徽章、DB 落盤等真實可見結果，不測假內部指標）；(4) **全域反向掃描**（如 `E17`/`E34`/`E45` 自動掃描全站新舊呼叫點防漏網）；(5) **盲區誠實劃界**（明列尚未連真實 API 或實機親測的項目）。
 - **單一功能完整檢驗 4 件套（Feature DoD）**：凡新增或大改任何功能，必須依「每個 UI 入口」逐一通過 4 關才算完工：(1) 活路徑真實點擊 E2E（不得只測入口 A 而跳過入口 B）；(2) 抗連點／可中止／靜音下可見回饋；(3) 冷重整與跨機合併防空值覆蓋；(4) 髒夾具邊界（預設靜音、冷快取、僅 localStorage Key、長清單）。
 - **CLI 多階段批次派工格式（防假綠燈＋Fail-Fast）**：(a) 開工前唯讀盤點並記下基準行數與題數；(b) 每段附帶「直接呼叫新增／搬遷模組的專屬斷言」；(c) 強制停損閘門（單段失敗最多精準重修 1 次，第 2 次未過立刻停機）；(d) CLI 嚴禁執行 `git`。
+- **高風險連動檢查矩陣**：
+  - 新增背景佇列 → 必接 `deleteBookCompletely`、`confirmResetAll`、`js/queue_ui.js` 顯示與中止鈕。
+  - 新增書本／章節選填欄位 → 必接 `mergeBookMetaForCloud`／`mergeChapterDataForCloud` 與 `schemaVersion: 6` 零破壞相容。
+  - 新增彈窗／對話框 → 一律走 `openCustomDialog`（自動帶 `✕` 與灰區分級，高危確認傳 `backdropDismiss: false`）。
+  - 新增業務錯誤路徑 → 一律走 `showToast(..., { level: "error" })` 或 `console.error("[模組]", err)`，自動匯流通知紀錄與除錯報告。
 
 ---
 
 ## 7. Top 5 系統性風險雷達（斷層 A–E，持續滾動更新）
 
 - **斷層 A（無防呆高危批次與自動排隊｜v156 部分收斂）**：已封死「全部生成／清空佇列」確認防呆、`gen-ch` 延遲載入跨書防覆蓋與非連續章節共用索引（E11/E19/E21）；持續巡檢其餘章節與上傳批次動作。
-- **斷層 B（跨裝置分檔同步分裂｜v160–v161 強化）**：已補齊 `PersistentDB.clearAll`＋`__xstudyResetting` 防復活、雲端空章節 `[]` 防倒退熔斷（E20/E21）、`autoSync` 全路徑尊重、`_dirtySeq`／`_delSeq` 雙佇列序號條件清除、`hasPending` 納入 `deletedBooks`、`load_all` 圖片失敗不升版不洗圖、被動停留 `localOnly`（`S0–S14` 鎖定），且 `autoCheckRemoteOnBoot` 取消讚／書籤／轉推逐筆 LWW 防復活已由 `E44`/`S15` 鎖定；持續關注真實 Google Drive 限流、多機 `rev` 衝突與實機 OAuth 續期。
+- **斷層 B（跨裝置分檔同步分裂｜v162 強化收斂）**：已補齊 `PersistentDB.clearAll`＋`__xstudyResetting` 防復活、雲端空章節 `[]` 防倒退熔斷（E20/E21）、`autoSync` 全路徑尊重、`_dirtySeq`／`_delSeq` 雙佇列序號條件清除、`hasPending` 納入 `deletedBooks`、`load_all` 圖片失敗不升版不洗圖、被動停留 `localOnly`、取消讚／書籤／轉推逐筆 LWW 防復活（`E44`/`S15`），並於 v162 納入 `E54`/`S16` 雙機最終一致性 7 點收斂（未上傳新書防蒸發、待刪書防復活、資料夾與單調欄位保護、分章／同底稿補遺合併、衝突後有限自動重推、`online` 喚醒與 `detectSyncRegression` 雲端合併防誤報）；持續關注真實 Google Drive 限流與實機 OAuth 續期。
 - **斷層 C（單檔大程式碼耦合｜任務卡 1 持續清債）**：已完成三輪無打包拆檔（12 支 `js/*.js`＋`ACTION_HANDLERS` 查表＋`js/runtime.js`＋`tests/reg/` 模組化＋`E31`/`E32`/`E33`）；任務卡 1 已移除歷史隱藏舊連線包與 13 個零引用 `ACTION_HANDLERS`，達成 **`index.html` 孤兒 `data-action` 歸 0、`ACTION_HANDLERS` 未引用歸 0**，並上線 `E45` 防偷點守門（棘輪鎖 `allow-dom-click <= 9`）。
 - **斷層 D（耗時按鈕缺乏統一生命週期｜v159 強化收斂）**：全站雲端／備份／時光機與 AI 互動耗時函式皆已納入共用引擎 `js/ui_kit.js`（`runWithBusyButton`／`startDriveOpProgress`），並由 `E17`＋`E34` 雙守門；未來新增任何雲端或 AI 耗時按鈕須持續接入共用引擎並補入清單。
 - **斷層 E（長佇列與大教材效能邊界｜v159 6B 強化）**：書櫃（`js/library_ui.js` `renderLibraryView`）與雙佇列面板已完成線性化與 50 筆上限渲染（E10/E19/E20），`js/upload_staged.js`（`renderStagedUploads`）已完成 `Map` 線性查重、資料夾 `<option>` 預建消除巢狀迴圈與單次拖曳監聽綁定；後續持續關注大檔上傳／重切分邊界。
 
 ---
 
-## 8. 現行版本基準與工具箱（v161）
+## 8. 現行版本基準與工具箱（v162）
 
-- **目前版本與基準**：`v161`（commit `3e72d59`；`schemaVersion: 6`，與 `app.js` 內的 `APP_VERSION = "v6.0"` 為不同用途，勿混淆）。
-- **版本號全同步點**：使用 `node scripts/bump_version.js <新整數版號>`（支援 `--dry-run`），自動同步更新 `index.html`（`styles.css?v=161`、全部 12 支 `js/*.js?v=161`、`app.js?v=161`）、`app.js`（`var APP_VER = "v161";`、`getSyncAppVerNum()` 回傳 `161`）、`sw.js`（`// sw-v161`、`caches.open("xstudy-v161")`），並將高版本鎖測試（`tests/cloud_sync_stress.js` `S13`、`tests/ui_quirks_stress.js` `Q11`）改測「新版 +1」（`162`）；`tests/cloud_sync_stress.js` 預設假資料與 `tests/reg/` 刻意維持 `156`，用來驗證舊版相容讀取。全站資源 `?v=` 與 `sw-vXXX` 一致性由 `E31` 永久守門。
-- **v161 測試基線與守門（137/137 全綠燈基準，`E31–E46`）**：
-  - 永久回歸守門涵蓋 `E31–E46`（含任務卡 1 新增 `E45` 防偷點守門、任務卡 2 新增 `E46` 文件瘦身與行數防膨脹守門）。
+- **目前版本與基準**：`v162`（`schemaVersion: 6`，與 `app.js` 內的 `APP_VERSION = "v6.0"` 為不同用途，勿混淆）。
+- **版本號全同步點**：使用 `node scripts/bump_version.js <新整數版號>`（支援 `--dry-run`），自動同步更新 `index.html`（`styles.css?v=162`、全部 12 支 `js/*.js?v=162`、`app.js?v=162`）、`app.js`（`var APP_VER = "v162";`、`getSyncAppVerNum()` 回傳 `162`）、`sw.js`（`// sw-v162`、`caches.open("xstudy-v162")`），並將高版本鎖測試（`tests/cloud_sync_stress.js` `S13`、`tests/ui_quirks_stress.js` `Q11`）改測「新版 +1」（`163`）；`tests/cloud_sync_stress.js` 預設假資料與 `tests/reg/` 刻意維持 `156`，用來驗證舊版相容讀取。全站資源 `?v=` 與 `sw-vXXX` 一致性由 `E31` 永久守門。
+- **v162 測試基線與守門（`E31–E55`、`Q0–Q36`、`S0–S16`、87/87 離線回歸基準）**：
+  - 永久回歸守門涵蓋 `E31–E55`（含 `E45` 防偷點、`E46` 文件瘦身守門、`E47–E53` 渲染／閱讀流／章節管理／多圖燈箱／編輯頁碼／跨章索引與除錯報告、`E54` 雙機最終一致性、`E55` 高風險連動檢查矩陣）。
   - 四軌全量壓測指令：`npm run test:all`（含 `npm test`、`npm run test:ui`、`npm run test:sync`、`npm run test:quirks`；`package.json` 的 `test:sync`／`test:quirks` 預設帶 `--all`）。
 - **提速工具箱**：
   - `node scripts/code_index.js <關鍵字>`：秒查函式、`ACTION_HANDLERS` 鍵值與 HTML ID 精準行號。

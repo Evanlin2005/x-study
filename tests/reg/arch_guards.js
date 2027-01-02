@@ -688,7 +688,7 @@ module.exports = async function run_arch_guards(h) {
       if (gLines > 80) {
         failures.push("GEMINI.md 行數超標：" + gLines + " 行（上限 80）");
       }
-      for (const anchor of ["Red-First", "REF_ARCH.md", "CONCEPTS.md", "v161", "npm run verify"]) {
+      for (const anchor of ["Red-First", "REF_ARCH.md", "CONCEPTS.md", "v162", "npm run verify"]) {
         if (!gSrc.includes(anchor)) {
           failures.push("GEMINI.md 缺少關鍵錨點: " + anchor);
         }
@@ -721,6 +721,98 @@ module.exports = async function run_arch_guards(h) {
     }
 
     assert.deepStrictEqual(failures, [], "E46 文件守門失敗: " + failures.join(" | "));
+  });
+
+  await runTest("E55. 高風險連動檢查矩陣自動守門", async () => {
+    const appPath = path.join(ROOT, "app.js");
+    const appCode = fs.readFileSync(appPath, "utf8");
+    const queueUiCode = fs.readFileSync(path.join(ROOT, "js", "queue_ui.js"), "utf8");
+    const chaptersUiCode = fs.readFileSync(path.join(ROOT, "js", "chapters_ui.js"), "utf8");
+    const failures = [];
+
+    // 1) 背景佇列清理連動守門
+    const extractFnBlock = (src, sig) => {
+      const start = src.indexOf(sig);
+      if (start < 0) return "";
+      const nextAsync = src.indexOf("\n  async function ", start + sig.length);
+      const nextFn = src.indexOf("\n  function ", start + sig.length);
+      const ends = [nextAsync, nextFn].filter((n) => n > start);
+      const end = ends.length ? Math.min(...ends) : start + 4000;
+      return src.slice(start, Math.min(end, start + 6000));
+    };
+    const delBookBlock = extractFnBlock(appCode, "async function deleteBookCompletely(");
+    const resetAllBlock = extractFnBlock(appCode, "async function confirmResetAll(");
+    if (!delBookBlock || (!delBookBlock.includes("genQueue") && !delBookBlock.includes("stopBookGeneration")) || !delBookBlock.includes("coverageTaskQueue")) {
+      failures.push("deleteBookCompletely 須同步清理 genQueue（或 stopBookGeneration）與 coverageTaskQueue");
+    }
+    if (!resetAllBlock || (!resetAllBlock.includes("genQueue") && !resetAllBlock.includes("stopAllGeneration")) || !resetAllBlock.includes("coverageTaskQueue")) {
+      failures.push("confirmResetAll 須同步清理 genQueue（或 stopAllGeneration）與 coverageTaskQueue");
+    }
+    if (!queueUiCode.includes("coverageTaskQueue") && !queueUiCode.includes("getCoverageTaskQueue")) {
+      failures.push("js/queue_ui.js 須顯示覆蓋率／補遺佇列");
+    }
+    if (!queueUiCode.includes("abort-coverage-audit") && !queueUiCode.includes("clear-coverage-queue")) {
+      failures.push("js/queue_ui.js 須提供覆蓋率佇列中止／清除動作");
+    }
+
+    // 2) 雲端書本／章節選填欄位合併連動守門
+    const mergeBookBlock = extractFnBlock(appCode, "function mergeBookMetaForCloud(");
+    for (const k of ["lastReadAt", "recentDismissedAt", "pageOffset", "pageLabels", "detectedPageOffset", "figureIndex"]) {
+      if (!mergeBookBlock.includes(k)) failures.push("mergeBookMetaForCloud 缺少欄位: " + k);
+    }
+    const mergeChBlock = extractFnBlock(appCode, "function mergeChapterDataForCloud(");
+    for (const k of ["pageImages", "rawText", "posts", "coverageAudit"]) {
+      if (!mergeChBlock.includes(k)) failures.push("mergeChapterDataForCloud 缺少欄位: " + k);
+    }
+
+    // 3) 對話框統一入口守門（棘輪鎖：禁新增原生 confirm/prompt，歷史存量只准減不准增）
+    const openDlgBlock = extractFnBlock(appCode, "function openCustomDialog(");
+    if (!openDlgBlock.includes("dialog-close-x") || !openDlgBlock.includes("backdropDismiss")) {
+      failures.push("openCustomDialog 須內建 dialog-close-x 與 backdropDismiss");
+    }
+    const MAX_NATIVE_DIALOG_CALLS = 23;
+    const jsDir = path.join(ROOT, "js");
+    const scanFiles = [appPath].concat(
+      fs.readdirSync(jsDir).filter((f) => f.endsWith(".js")).map((f) => path.join(jsDir, f))
+    );
+    const nativeHits = [];
+    for (const fp of scanFiles) {
+      const lines = fs.readFileSync(fp, "utf8").split(/\r?\n/);
+      const rel = path.relative(ROOT, fp);
+      lines.forEach((ln, idx) => {
+        const trimmed = ln.trim();
+        if (trimmed.startsWith("//") || trimmed.startsWith("*")) return;
+        if (/(^|[^a-zA-Z0-9_.$])(window\.)?(confirm|prompt)\s*\(/.test(ln)) {
+          nativeHits.push(rel + ":" + (idx + 1));
+        }
+      });
+    }
+    if (nativeHits.length > MAX_NATIVE_DIALOG_CALLS) {
+      failures.push("新增裸 confirm/prompt 違反棘輪鎖（實際=" + nativeHits.length + "，上限=" + MAX_NATIVE_DIALOG_CALLS + "）: " + nativeHits.join(", "));
+    }
+
+    // 4) 高價值業務錯誤收網守門（不得為空白 catch {}）+ 除錯報告金鑰遮罩
+    const mustLogPatterns = [
+      { label: "initDriveSyncFromStorage drive_config catch", code: extractFnBlock(appCode, "async function initDriveSyncFromStorage("), re: /PersistentDB\.getKV\("drive_config"\)[\s\S]{0,120}catch\s*\([^)]*\)\s*\{\s*\}/ },
+      { label: "PDF pageImages render catch", code: appCode, re: /renderPdfPageToHighResJpeg\(page\);[\s\S]{0,80}catch\s*\([^)]*\)\s*\{\s*\}/ },
+      { label: "confirmResetAll clearAll catch", code: resetAllBlock, re: /PersistentDB\.clearAll\(\);[\s\S]{0,80}catch\s*\([^)]*\)\s*\{\s*\}/ },
+      { label: "compressImageForAI catch (any empty)", code: appCode, re: /compressImageForAI\([\s\S]{0,200}catch\s*\([^)]*\)\s*\{\s*\}/ },
+      { label: "loadTimeMachineSnapshots catch", code: extractFnBlock(appCode, "async function loadTimeMachineSnapshots("), re: /catch\s*\([^)]*\)\s*\{\s*\}/ },
+      { label: "inspectFolderIndexCandidates catch", code: extractFnBlock(appCode, "async function inspectFolderIndexCandidates("), re: /JSON\.parse\(await iRes\.text\(\)\)[\s\S]{0,140}catch\s*\([^)]*\)\s*\{\s*\}/ },
+      { label: "chapters_ui ensureChapter .catch", code: chaptersUiCode, re: /deps\.ensureChapter\(book\.id,\s*cid\)\)\.catch\(function\s*\(\)\s*\{\s*\}\)/ },
+    ];
+    for (const p of mustLogPatterns) {
+      if (p.re.test(p.code)) {
+        failures.push("高價值靜默 catch 未收網: " + p.label);
+      }
+    }
+    const reportIdx = appCode.indexOf("window.buildDebugReportText =");
+    const reportBlock = reportIdx >= 0 ? appCode.slice(reportIdx, reportIdx + 2500) : "";
+    if (!reportBlock.includes("redactGenSecret")) {
+      failures.push("buildDebugReportText 須保留 redactGenSecret 遮罩");
+    }
+
+    assert.deepStrictEqual(failures, [], "E55 高風險連動檢查矩陣失敗: " + failures.join(" | "));
   });
 
 };

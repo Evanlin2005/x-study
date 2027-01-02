@@ -322,30 +322,35 @@ module.exports = async function run_core_render(h) {
     await api.handleAction("gen-ch", { dataset: { bookId: "b_missing", ch: "2" } });
     assert.strictEqual(api.genQueue.length, 0, "gen-ch 查無指定書時不得誤排隊到目前書");
 
-    // 2) merge-staged-ch 越界保護與合併後重編索引（清除殘留 idx）
+    // 2) 精簡上傳預覽已移除 .ch-preview-item／merge-staged-ch，且手動指定章數重切（含越界保護與清除殘留 idx）正常
     api.stagedUploads = [{
-      fileName: "合併測試.pdf",
+      fileName: "重切測試.pdf",
       contentHash: "",
       imageMode: "none",
       pageImages: {},
-      pages: [{ pageNum: 1 }, { pageNum: 2 }, { pageNum: 3 }],
+      pages: [
+        { pageNum: 1, text: "第一頁內容" },
+        { pageNum: 2, text: "第二頁內容" },
+        { pageNum: 3, text: "第三頁內容" },
+      ],
       chapters: [
         { index: 0, idx: 99, title: "A", startPage: 1, endPage: 1, rawText: "aaa" },
         { index: 2, idx: 88, title: "B", startPage: 2, endPage: 2, rawText: "bbb" },
-        { index: 5, idx: 77, title: "C", startPage: 3, endPage: 3, rawText: "ccc" }
-      ]
+        { index: 5, idx: 77, title: "C", startPage: 3, endPage: 3, rawText: "ccc" },
+      ],
+      _expanded: true,
     }];
-    await api.handleAction("merge-staged-ch", { dataset: { sidx: "0", cidx: "9" } });
-    assert.strictEqual(api.stagedUploads[0].chapters.length, 3, "merge-staged-ch 越界 cidx 須忽略");
-    await api.handleAction("merge-staged-ch", { dataset: { sidx: "0", cidx: "1" } });
-    const mergedChs = api.stagedUploads[0].chapters;
-    assert.strictEqual(mergedChs.length, 2, "合併後應剩 2 章");
-    assert.strictEqual(mergedChs[0].endPage, 2);
-    assert.strictEqual(mergedChs[0].rawText, "aaa\n\nbbb");
-    assert.strictEqual(mergedChs[0].index, 0);
-    assert.strictEqual(mergedChs[1].index, 1);
-    assert.strictEqual(mergedChs[0].idx, undefined, "合併重編索引須清除舊 idx 避免讀到過期編號");
-    assert.strictEqual(mergedChs[1].idx, undefined);
+    api.renderStagedUploads();
+    const resplitStagedHtml = getEl("upload-staged-area").innerHTML;
+    assert(!resplitStagedHtml.includes("ch-preview-item"), "上傳預覽不應再渲染 .ch-preview-item");
+    assert(!resplitStagedHtml.includes("merge-staged-ch"), "上傳預覽不應再渲染 merge-staged-ch");
+    assert.strictEqual(typeof api.splitPagesIntoExactChapters, "function", "須匯出 splitPagesIntoExactChapters");
+    const exactChs = api.splitPagesIntoExactChapters(api.stagedUploads[0].pages, 2);
+    assert.strictEqual(exactChs.length, 2, "指定 2 章重切後應為 2 章");
+    exactChs.forEach((chItem) => {
+      assert.strictEqual(chItem.idx, undefined, "重切章節不應殘留舊 idx");
+      assert(chItem.startPage >= 1 && chItem.endPage >= chItem.startPage, "重切章節須有有效起訖頁碼");
+    });
 
     // 3) 無 contentHash 不得誤判重複覆蓋；renderStagedUploads 須去除裝飾 Emoji
     const noHashBook = {
@@ -1014,6 +1019,15 @@ module.exports = async function run_core_render(h) {
       };
       assert.strictEqual(pdfSplit.splitPageAtMidHeadings(bulletPage).length, 1, "普通短條列 1. 條件甲 / 2. 條件乙 不得誤切");
 
+      const multiHeadingPage = {
+        pageNum: 8, hasVisual: false, isScanned: false,
+        text: topHalf + "\n2.1 First Sub\n短段說明僅二十字\n2.2 Second Sub\n" + botHalf,
+        lines: [topHalf, "2.1 First Sub", "短段說明僅二十字", "2.2 Second Sub", botHalf],
+      };
+      const multiSegs = pdfSplit.splitPageAtMidHeadings(multiHeadingPage);
+      assert.strictEqual(multiSegs.length, 2, "同頁多標題時，距前一切點不足 120 字者不得切出碎段，實際=" + multiSegs.length);
+      assert(multiSegs[1].text.includes("2.1 First Sub") && multiSegs[1].text.includes("2.2 Second Sub"), "過短中段須與後段保持合併");
+
       // 測試 2：AI 切章合法共用交界頁（Ch1: 1-5, Ch2: 5-9 合法；Ch1: 1-6, Ch2: 5-9 擋下）
       const pages9 = Array.from({ length: 9 }, (_, i) => ({
         pageNum: i + 1, text: "第 " + (i + 1) + " 頁內容。", hasVisual: false, isScanned: false,
@@ -1149,6 +1163,85 @@ module.exports = async function run_core_render(h) {
       assert(!htmlSrc.includes('data-action="lib-gen-all"'), "index.html 不得再含 data-action=lib-gen-all");
       const libUiSrc = fs.readFileSync(path.join(ROOT, "js", "library_ui.js"), "utf8");
       assert(!libUiSrc.includes('data-action="lib-gen"'), "js/library_ui.js 不得再含書卡 data-action=lib-gen");
+
+      // 測試 6（任務卡 10A）：主動切章／跳轉／優先匯入更新 lastReadAt（不誤改他書）
+      const lrNow = Date.now() - 60000;
+      const lrBookA = {
+        id: "lr_a", title: "最近閱讀A", folderId: "", imageMode: "none", lastReadAt: lrNow,
+        chapters: [
+          { index: 0, title: "Ch0", status: "ready", postCount: 1 },
+          { index: 1, title: "Ch1", status: "ready", postCount: 1 },
+          { index: 2, title: "Ch2", status: "ready", postCount: 1 },
+        ],
+      };
+      const lrBookB = {
+        id: "lr_b", title: "最近閱讀B", folderId: "", imageMode: "none", lastReadAt: lrNow,
+        chapters: [{ index: 0, title: "B-Ch0", status: "ready", postCount: 1 }],
+      };
+      api.state.books = [lrBookA, lrBookB];
+      api.state.currentBookId = "lr_a";
+      api.state.selectedChapterIdx = 0;
+
+      // 6a) next-chapter
+      lrBookA.lastReadAt = lrNow;
+      await api.handleAction("next-chapter", { dataset: {} });
+      assert(lrBookA.lastReadAt > lrNow, "next-chapter 須推進目標書 lastReadAt");
+      assert.strictEqual(lrBookB.lastReadAt, lrNow, "next-chapter 不得誤改他書 lastReadAt");
+
+      // 6b) open-ch
+      lrBookA.lastReadAt = lrNow;
+      await api.handleAction("open-ch", { dataset: { bookId: "lr_a", ch: "2" } });
+      assert(lrBookA.lastReadAt > lrNow, "open-ch 須推進目標書 lastReadAt");
+      assert.strictEqual(lrBookB.lastReadAt, lrNow, "open-ch 不得誤改他書 lastReadAt");
+
+      // 6c) jump-progress-chapter
+      lrBookA.lastReadAt = lrNow;
+      await api.handleAction("jump-progress-chapter", { dataset: { bookId: "lr_a", ch: "1" } });
+      assert(lrBookA.lastReadAt > lrNow, "jump-progress-chapter 須推進目標書 lastReadAt");
+      assert.strictEqual(lrBookB.lastReadAt, lrNow, "jump-progress-chapter 不得誤改他書 lastReadAt");
+
+      // 6d) jumpToBookChapter
+      lrBookA.lastReadAt = lrNow;
+      await sandbox.window.jumpToBookChapter("lr_a", 0);
+      assert(lrBookA.lastReadAt > lrNow, "jumpToBookChapter 須推進目標書 lastReadAt");
+      assert.strictEqual(lrBookB.lastReadAt, lrNow, "jumpToBookChapter 不得誤改他書 lastReadAt");
+
+      // 6e) jump-chapter-select (via source check of handler)
+      const appSrc10A = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
+      const jcsBlock = appSrc10A.slice(appSrc10A.indexOf('=== "jump-chapter-select"'), appSrc10A.indexOf('=== "jump-chapter-select"') + 500);
+      assert(jcsBlock.includes("touchBookLastRead"), "jump-chapter-select 須呼叫 touchBookLastRead");
+
+      // 測試 7（任務卡 10A）：renderStagedUploads 移除初切章節列與併入前章，保留書名長按改名與指定章數
+      api.stagedUploads = [{
+        fileName: "raw_lecture.pdf",
+        title: "Bio.Ch1",
+        contentHash: "hash_10a_dot",
+        imageMode: "none",
+        pageImages: {},
+        pages: [{ pageNum: 1, text: "A" }, { pageNum: 2, text: "B" }],
+        chapters: [
+          { index: 0, title: "Ch0", startPage: 1, endPage: 1, rawText: "A" },
+          { index: 1, title: "Ch1", startPage: 2, endPage: 2, rawText: "B" },
+        ],
+        _expanded: true,
+      }];
+      api.renderStagedUploads();
+      const stagedHtml = getEl("upload-staged-area").innerHTML;
+      assert(!stagedHtml.includes("ch-preview-item"), "renderStagedUploads 不得再含 .ch-preview-item");
+      assert(!stagedHtml.includes("edit-staged-ch"), "renderStagedUploads 不得再含 edit-staged-ch");
+      assert(!stagedHtml.includes("merge-staged-ch"), "renderStagedUploads 不得再含 merge-staged-ch");
+      assert(stagedHtml.includes('data-staged-title-idx="0"'), "renderStagedUploads 須保留 data-staged-title-idx");
+      assert(stagedHtml.includes('data-action="change-staged-chapter-count"'), "renderStagedUploads 須保留 change-staged-chapter-count");
+      assert(stagedHtml.includes("Bio.Ch1"), "renderStagedUploads 須顯示含點書名 Bio.Ch1");
+
+      // 測試 8（任務卡 10A）：commitStagedUploads 優先匯入保留含點書名且寫入 lastReadAt
+      const beforeCommit = Date.now() - 1;
+      await api.commitStagedUploads();
+      const importedBook = api.state.books.find((b) => b.contentHash === "hash_10a_dot");
+      assert(importedBook, "commitStagedUploads 須建立新教材");
+      assert.strictEqual(importedBook.title, "Bio.Ch1", "含點書名 Bio.Ch1 匯入後不得被剝除 .Ch1");
+      assert(importedBook.lastReadAt && importedBook.lastReadAt >= beforeCommit, "優先匯入新書須立即寫入 lastReadAt");
+      assert.strictEqual(lrBookB.lastReadAt, lrNow, "優先匯入不得誤改他書 lastReadAt");
     } finally {
       cleanupTimers();
     }

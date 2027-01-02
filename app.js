@@ -4003,7 +4003,9 @@
     let cfg = null;
     try {
       cfg = await PersistentDB.getKV("drive_config");
-    } catch (e) {}
+    } catch (e) {
+      console.error("[DB] 讀取 drive_config 失敗:", e);
+    }
     const gasUrl =
       localStorage.getItem("gasUrl") ||
       localStorage.getItem("xstudy_gas_url") ||
@@ -5632,7 +5634,9 @@
                     vecOps++;
                 }
                 if (vecOps > 40) hasVisual = true;
-              } catch (e) {}
+              } catch (e) {
+                console.error("[PDF] 向量偵測失敗:", e);
+              }
             }
 
             if (
@@ -5642,7 +5646,9 @@
               try {
                 pageImages[p] = await renderPdfPageToHighResJpeg(page);
                 captured++;
-              } catch (e) {}
+              } catch (e) {
+                console.error("[PDF] 高畫質頁圖渲染失敗 (P." + p + "):", e);
+              }
             }
 
             pages.push({
@@ -6235,6 +6241,7 @@
       state.selectedChapterIdx = firstCh ? getChapterIdx(firstCh, 0) : 0;
       state.activeTab = "recommend";
       syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
+      touchBookLastRead(pBook.id, { skipPersist: true });
       persistIndexOnly();
       if (typeof closeModal === "function") closeModal("library-modal");
       if (typeof updateHeader === "function") updateHeader();
@@ -6288,6 +6295,7 @@
       state.selectedChapterIdx = parseInt(el.value, 10);
       state.activeTab = "recommend";
       syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
+      touchBookLastRead(state.currentBookId);
       renderedRounds = 1;
       renderChapterBar();
       renderFeed(true);
@@ -6323,13 +6331,7 @@
       return;
     }
     const action = el ? el.getAttribute("data-action") : "";
-    if (action === "edit-staged-ch") {
-      const sIdx = parseInt(el.dataset.sidx);
-      const cIdx = parseInt(el.dataset.cidx);
-      if (stagedUploads[sIdx] && stagedUploads[sIdx].chapters[cIdx]) {
-        stagedUploads[sIdx].chapters[cIdx].title = el.value;
-      }
-    } else if (el.classList.contains("fb-note-input")) {
+    if (el.classList.contains("fb-note-input")) {
       const pid = el.getAttribute("data-id");
       const panel = document.getElementById("fb-panel-" + pid);
       if (panel) {
@@ -6799,12 +6801,12 @@
 
   let _lastAutoPullTime = 0;
 
-  function touchBookLastRead(bookId) {
+  function touchBookLastRead(bookId, opts) {
     if (!bookId) return;
     const b = (state.books || []).find(function (x) { return String(x.id) === String(bookId); });
     if (!b) return;
     b.lastReadAt = Date.now();
-    if (typeof persistIndexOnly === "function") persistIndexOnly();
+    if (!(opts && opts.skipPersist) && typeof persistIndexOnly === "function") persistIndexOnly();
   }
 
   async function openBookById(bookId) {
@@ -7432,7 +7434,9 @@
       if (PersistentDB && typeof PersistentDB.clearAll === "function") {
         await PersistentDB.clearAll();
       }
-    } catch (e) {}
+    } catch (e) {
+      console.error("[DB] 清空本機資料庫失敗:", e);
+    }
     showToast("本機快取已清空，正在重整...");
     setTimeout(function () {
       window.location.reload();
@@ -7500,6 +7504,7 @@
     state.activeTab = "recommend";
     state.selectedChapterIdx = Number(chIdx);
     syncActiveChapterReadingState(bookId, Number(chIdx));
+    touchBookLastRead(bookId, { skipPersist: true });
     if (typeof ensureChapter === "function") {
       await ensureChapter(bookId, Number(chIdx));
     }
@@ -8033,7 +8038,13 @@
             return null;
           }
           const rawText = stripTocLines(
-            String(data.rawText || "").replace(/^=== \[PAGE (\d+)\] ===/gm, "\n[第$1頁]\n")
+            String(data.rawText || "").replace(
+              /^=== \[PAGE (\d+)\] ===/gm,
+              function (_, pStr) {
+                const ed = formatBookPage(book, parseInt(pStr, 10));
+                return "\n[第" + pStr + "頁" + (ed ? ("｜書本" + ed) : "") + "]\n";
+              },
+            ),
           );
           const postsDigest = data.posts.map(function (p, pi) {
             const ths = Array.isArray(p.threads) && p.threads.length
@@ -8059,7 +8070,9 @@
                   const c = await compressImageForAI(srcUrl, isSc ? Math.max(baseMaxW, 1600) : baseMaxW, isSc ? 0.88 : 0.85);
                   if (c) compUrl = c;
                 }
-              } catch (e) {}
+              } catch (e) {
+                console.error("[AI-Img] 覆蓋率體檢圖片壓縮失敗 (P." + p + "):", e);
+              }
               return compUrl ? { label: "【教材原文 P." + p + " 頁面圖片】", dataUrl: compUrl } : null;
             }));
             compressed.forEach(function (it) { if (it) imageParts.push(it); });
@@ -8211,7 +8224,13 @@
             return null;
           }
           const rawText = stripTocLines(
-            String(data.rawText || "").replace(/^=== \[PAGE (\d+)\] ===/gm, "\n[第$1頁]\n")
+            String(data.rawText || "").replace(
+              /^=== \[PAGE (\d+)\] ===/gm,
+              function (_, pStr) {
+                const ed = formatBookPage(book, parseInt(pStr, 10));
+                return "\n[第" + pStr + "頁" + (ed ? ("｜書本" + ed) : "") + "]\n";
+              },
+            ),
           );
           const existingTopicsSummary = data.posts.slice(0, 30).map(function (p, i) {
             return (i + 1) + ". " + (p.author ? (p.author + "：") : "") + String(p.text || "").replace(/\s+/g, " ").slice(0, 60);
@@ -8236,7 +8255,9 @@
                   const c = await compressImageForAI(srcUrl, isSc ? Math.max(baseMaxW, 1600) : baseMaxW, isSc ? 0.88 : 0.85);
                   if (c) compUrl = c;
                 }
-              } catch (e) {}
+              } catch (e) {
+                console.error("[AI-Img] 補遺圖片壓縮失敗 (P." + p + "):", e);
+              }
               return compUrl ? { label: "【教材原文 P." + p + " 頁面圖片】", dataUrl: compUrl } : null;
             }));
             compressed.forEach(function (it) { if (it) imageParts.push(it); });
@@ -8251,7 +8272,9 @@
                   const c = await compressImageForAI(srcUrl, 1500, 0.85);
                   if (c) compUrl = c;
                 }
-              } catch (e) {}
+              } catch (e) {
+                console.error("[AI-Img] 補遺跨章參照圖壓縮失敗 (P." + p + "):", e);
+              }
               return compUrl ? { label: supCrossRef.labels[p] || ("【跨章參照圖 P." + p + "】"), dataUrl: compUrl } : null;
             }));
             supCrossRes.forEach(function (it) { if (it) imageParts.push(it); });
@@ -8904,7 +8927,9 @@
                   const c = await compressImageForAI(srcUrl, 1500, 0.85);
                   if (c) compUrl = c;
                 }
-              } catch (e) {}
+              } catch (e) {
+                console.error("[AI-Img] 跨章參照圖壓縮失敗 (P." + p + "):", e);
+              }
               return compUrl ? { label: crossRefBundle.labels[p] || ("【跨章參照圖 P." + p + "】"), dataUrl: compUrl } : null;
             })
           );
@@ -9205,7 +9230,9 @@
             if (tCache && Array.isArray(tCache.posts) && tCache.posts.length > 0) {
               chapterCache[tKey] = tCache;
             }
-          } catch (e) {}
+          } catch (e) {
+            console.error("[DB] 預讀原章節失敗 (" + tKey + "):", e);
+          }
         }
         const tReady = tCache && Array.isArray(tCache.posts) && tCache.posts.length > 0;
         if (tReady) {
@@ -9270,7 +9297,9 @@
           nextCache = dbCh;
           hasNextPosts = true;
         }
-      } catch (e) {}
+      } catch (e) {
+        console.error("[DB] 讀取下一章失敗 (" + nextKey + "):", e);
+      }
     }
 
     const feed = document.getElementById("feed-container");
@@ -10097,6 +10126,7 @@
         state.activeTab = "recommend";
         renderedRounds = 1;
         syncActiveChapterReadingState(_b.id, chIdx);
+        touchBookLastRead(_b.id, { skipPersist: true });
         persistIndexOnly();
         renderChapterBar();
         renderFeed(true);
@@ -10358,6 +10388,7 @@
           renderChapterBar();
           renderFeed(true);
           syncActiveChapterReadingState(_b.id, state.selectedChapterIdx);
+          touchBookLastRead(_b.id);
           setTimeout(function () {
             pregenNextChapterDeep(_b.id, state.selectedChapterIdx);
           }, 1500);
@@ -10746,6 +10777,7 @@
       }
       state.activeTab = "recommend";
       syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
+      touchBookLastRead(state.currentBookId, { skipPersist: true });
       persistIndexOnly();
       syncTabActiveUI();
       if (typeof closeCustomDialog === "function") closeCustomDialog();
@@ -11404,36 +11436,6 @@
         if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected) {
           DriveSync.enqueueIndex();
         }
-      }
-    
-    },
-    "merge-staged-ch": function (btn, ds) {
-      const s = parseInt(ds.sidx, 10),
-        c = parseInt(ds.cidx, 10);
-      if (stagedUploads[s] && Array.isArray(stagedUploads[s].chapters) && c > 0 && c < stagedUploads[s].chapters.length) {
-        const chs = stagedUploads[s].chapters;
-        const prev = chs[c - 1];
-        const curr = chs[c];
-        if (!prev || !curr) return;
-        prev.endPage = Math.max(prev.endPage || 1, curr.endPage || prev.endPage || 1);
-        const mergedRaw = [prev.rawText || "", curr.rawText || ""].filter(Boolean).join("\n\n").trim();
-        prev.rawText = mergedRaw;
-        prev.charCount = mergedRaw.length;
-        const uniqNums = function (a, b) {
-          return (Array.isArray(a) ? a : []).concat(Array.isArray(b) ? b : [])
-            .filter(function (v, i, arr) { return arr.indexOf(v) === i; })
-            .sort(function (x, y) { return x - y; });
-        };
-        prev.visualPages = uniqNums(prev.visualPages, curr.visualPages);
-        prev.scannedPages = uniqNums(prev.scannedPages, curr.scannedPages);
-        chs.splice(c, 1);
-        chs.forEach(function (chItem, idx) {
-          if (chItem) {
-            chItem.index = idx;
-            if (chItem.idx !== undefined) delete chItem.idx;
-          }
-        });
-        renderStagedUploads();
       }
     
     },
@@ -12226,7 +12228,9 @@
         if (savedProfile.totalCorrect !== undefined)
           state.totalCorrect = savedProfile.totalCorrect;
       }
-    } catch (e) {}
+    } catch (e) {
+      console.error("[DB] 開機讀取 profile 失敗:", e);
+    }
 
     if (state.activeTab === "mastered") {
       state.activeTab = "recommend";
@@ -12488,7 +12492,7 @@
   setTimeout(syncApiKeyPersistence, 500);
 
   (function () {
-     var APP_VER = "v161";
+     var APP_VER = "v162";
     var dVer = document.getElementById("drawer-app-ver");
     if (dVer) dVer.textContent = "X-Study " + APP_VER;
 
@@ -13435,7 +13439,9 @@
           const parsed = JSON.parse(await iRes.text());
           if (parsed && typeof parsed === "object") parsedIndexById[cand.id] = parsed;
         }
-      } catch (e) {}
+      } catch (e) {
+        console.error("[Cloud] 解析雲端索引候選檔失敗 (" + (cand && cand.name ? cand.name : cand.id) + "):", e);
+      }
     }
     const picked = pickBestDuplicateFile(idxCandidates, parsedIndexById);
     const bestFile = picked.keep;
@@ -14283,7 +14289,7 @@
 
   function getSyncAppVerNum() {
     if (typeof window !== "undefined" && window.__XSTUDY_VER_NUM__) return Number(window.__XSTUDY_VER_NUM__) || 151;
-    return 161;
+    return 162;
   }
 
   function detectSyncRegression(remoteIdx, opts) {
@@ -14351,7 +14357,9 @@
     try {
       const list = await PersistentDB.getKV("time_machine_snapshots_v1");
       if (Array.isArray(list)) return list;
-    } catch (e) {}
+    } catch (e) {
+      console.error("[TimeMachine] 讀取本機還原點失敗:", e);
+    }
     return [];
   }
 

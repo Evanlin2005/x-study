@@ -532,7 +532,9 @@
       _covWarmupInFlight = true;
       const snapBookId = String(book.id);
       Promise.all(missingIds.map(function (cid) {
-        return Promise.resolve(deps.ensureChapter(book.id, cid)).catch(function () {});
+        return Promise.resolve(deps.ensureChapter(book.id, cid)).catch(function (e) {
+          console.error("[Chapters] 補載章節失敗 (ch " + cid + "):", e);
+        });
       })).then(function () {
         _covWarmupInFlight = false;
         const modalEl = document.getElementById("chapter-adjust-modal");

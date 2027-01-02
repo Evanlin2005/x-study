@@ -133,36 +133,6 @@
                         : "") +
                     '</div></div>')
                 : "",
-              '  <div style="font-size:11.5px; color:var(--text-muted);">可直接在下方微調章節名稱，或將過短章節向上合併：</div>',
-              '  <div style="display:flex; flex-direction:column; gap:6px;">',
-              item.chapters
-                .map(function (ch, cIdx) {
-                  return (
-                    '<div class="ch-preview-item">' +
-                    '<span class="pill pill-sync" style="flex-shrink:0;">P.' +
-                    ch.startPage +
-                    "-" +
-                    ch.endPage +
-                    "</span>" +
-                    '<input class="input-box" style="min-height:32px; padding:4px 8px; font-size:12.5px;" data-action="edit-staged-ch" data-sidx="' +
-                    sIdx +
-                    '" data-cidx="' +
-                    cIdx +
-                    '" value="' +
-                    escapeHtml(ch.title) +
-                    '" />' +
-                    (cIdx > 0
-                      ? '<button type="button" class="btn btn-ghost" style="padding:2px 6px; font-size:11px; color:var(--xblue);" data-action="merge-staged-ch" data-sidx="' +
-                        sIdx +
-                        '" data-cidx="' +
-                        cIdx +
-                        '">併入前章</button>'
-                      : "") +
-                    "</div>"
-                  );
-                })
-                .join(""),
-              "  </div>",
             ].join("");
 
             return [

@@ -497,7 +497,7 @@ async function runSuite() {
           }, { timeout: 5000 });
           const rnIconVal = await mPage.locator("#dlg-rn-icon").inputValue();
           assert(rnIconVal.length > 0, "AI 選圖示後 #dlg-rn-icon 不應為空");
-          await mPage.locator('#custom-dialog button[data-action="close-dialog"]').click();
+          await mPage.locator('#custom-dialog button.btn[data-action="close-dialog"]').click();
           await mPage.waitForSelector("#custom-dialog", { state: "hidden", timeout: 4000 });
 
           // 3. 切回全部教材並點擊切換至 book_u5_b
@@ -704,7 +704,8 @@ async function runSuite() {
           await chCountInput.dispatchEvent("change");
           await mPage.waitForFunction(() => {
             const card = document.querySelector('#upload-staged-area .step-card[data-staged-card="0"]');
-            return card && card.querySelectorAll(".ch-preview-item").length === 3;
+            const inp = card && card.querySelector('input[data-action="change-staged-chapter-count"]');
+            return card && card.querySelectorAll(".ch-preview-item").length === 0 && (card.textContent || "").includes("（3 章）") && inp && inp.value === "3";
           }, { timeout: 4000 });
 
           assert.strictEqual(await mPage.locator('#upload-staged-area input[data-action="change-granularity"]').count(), 0, "上傳頁不應殘留舊字數滑桿");
@@ -822,7 +823,8 @@ async function runSuite() {
           await chCountInput2.dispatchEvent("change");
           await mPage.waitForFunction(() => {
             const card = document.querySelector('#upload-staged-area .step-card[data-staged-card="0"]');
-            return card && card.querySelectorAll(".ch-preview-item").length === 2;
+            const inp = card && card.querySelector('input[data-action="change-staged-chapter-count"]');
+            return card && card.querySelectorAll(".ch-preview-item").length === 0 && (card.textContent || "").includes("（2 章）") && inp && inp.value === "2";
           }, { timeout: 4000 });
 
           mDlgMsgs.length = 0;

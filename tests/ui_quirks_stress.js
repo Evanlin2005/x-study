@@ -798,7 +798,7 @@ const CASES = [
   },
   {
     id: "Q11",
-    name: "異常狀態誠實顯示：離線編輯、Token 401、雲端高版本鎖 v162 不得亮已同步綠燈",
+    name: "異常狀態誠實顯示：離線編輯、Token 401、雲端高版本鎖 v163 不得亮已同步綠燈",
     async run(browser, url) {
       // (a) 離線編輯
       {
@@ -859,7 +859,7 @@ const CASES = [
           await ctx.close();
         }
       }
-      // (c) 高版本鎖 v162
+      // (c) 高版本鎖 v163
       {
         const fakeDrive = createFakeGoogleDrive();
         const { ctx, page } = await createPageCtx(browser);
@@ -873,7 +873,7 @@ const CASES = [
           let text = await resp.text();
           if (u.includes("alt=media") && text.includes('"syncRev"')) {
             const j = JSON.parse(text);
-            j.lastWriterAppVerNum = 162;
+            j.lastWriterAppVerNum = 163;
             j.syncRev = 5;
             text = JSON.stringify(j);
           }
@@ -893,13 +893,13 @@ const CASES = [
           await page.locator('#stab-cloud button[data-action="drive-push"]').click();
           await page.waitForTimeout(1000);
           blockedWrites = 0;
-          // 再次上載會讀到被改寫為 v162 的雲端 index.json -> 應阻擋
+          // 再次上載會讀到被改寫為 v163 的雲端 index.json -> 應阻擋
           await page.locator('#stab-cloud button[data-action="drive-push"]').click();
           await page.waitForTimeout(800);
-          assert.strictEqual(blockedWrites, 0, "(c) 遇雲端 v162 版本鎖仍發出寫入請求!");
+          assert.strictEqual(blockedWrites, 0, "(c) 遇雲端 v163 版本鎖仍發出寫入請求!");
           const badge = (await page.locator("#cloud-status-badge").innerText()).trim();
           const diag = (await page.locator("#drive-diag-box").innerText()).trim();
-          assert(!/全量上載完成/.test(diag) && !/已同步/.test(badge), "(c) 被 v162 鎖擋下後不應仍顯示已同步/完成: badge=" + badge + " diag=" + diag);
+          assert(!/全量上載完成/.test(diag) && !/已同步/.test(badge), "(c) 被 v163 鎖擋下後不應仍顯示已同步/完成: badge=" + badge + " diag=" + diag);
         } finally {
           await ctx.close();
         }
@@ -2911,8 +2911,73 @@ const CASES = [
         await openSettings(page, "queue");
         const qPanelTxt = (await page.locator("#stab-queue").textContent()) || "";
         assert(qPanelTxt.includes("近期通知紀錄") && qPanelTxt.includes("雲端連線錯誤測試Q35"), "設定->佇列須肉眼可見近期通知紀錄與錯誤訊息");
+        await closeModalIfOpen(page, "settings-modal");
 
-        // 3) 畫面健康體檢
+        // 3) 任務卡 10A：上傳預覽卡精簡 + 長按書名 >550ms 改名（防折疊、攔截 contextmenu、含點書名 Bio.Ch1）
+        await openLibrary(page);
+        await page.locator('#library-modal button[data-action="open-upload"]').click();
+        await page.waitForSelector("#upload-modal:not(.hidden)", { timeout: 5000 });
+        const [fcQ35] = await Promise.all([
+          page.waitForEvent("filechooser"),
+          page.locator("#upload-dropzone").click(),
+        ]);
+        await fcQ35.setFiles([{
+          name: "q35_staged_raw.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("第1章 基礎概念說明\n" + "這是模擬教材教學內容與推導範例。".repeat(25) + "\n\n第2章 進階概念說明\n" + "這是第二章的詳細分析與例題。".repeat(25), "utf8"),
+        }]);
+        await page.waitForSelector('#upload-staged-area .step-card[data-staged-card="0"]', { state: "visible", timeout: 10000 });
+        assert.strictEqual(await page.locator("#upload-staged-area .ch-preview-item").count(), 0, "上傳預覽卡不應顯示 .ch-preview-item");
+        await page.locator('#upload-staged-area input[data-action="change-staged-chapter-count"][data-sidx="0"]').waitFor({ state: "visible", timeout: 4000 });
+
+        // 驗證 contextmenu 被攔截
+        const ctxPrevented = await page.evaluate(() => {
+          const el = document.querySelector('[data-staged-title-idx="0"]');
+          if (!el) return false;
+          const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+          el.dispatchEvent(ev);
+          return ev.defaultPrevented;
+        });
+        assert.strictEqual(ctxPrevented, true, "長按書名區域須攔截 contextmenu");
+
+        // 真實指標長按 >550ms
+        const titleEl = page.locator('[data-staged-title-idx="0"]');
+        const tBox = await titleEl.boundingBox();
+        assert(tBox && tBox.width > 0 && tBox.height > 0, "書名元素須有可視面積");
+        await page.mouse.move(tBox.x + tBox.width / 2, tBox.y + tBox.height / 2);
+        await page.mouse.down();
+        await page.waitForTimeout(580);
+        await page.mouse.up();
+        await page.waitForSelector("#custom-dialog:not(.hidden)", { timeout: 4000 });
+        assert(await page.locator('#upload-staged-area input[data-action="change-staged-chapter-count"][data-sidx="0"]').isVisible(), "長按改名鬆手後卡片須維持展開不誤折疊");
+
+        // 輸入含點書名 Bio.Ch1 並確認
+        await page.locator("#rename-staged-input").fill("Bio.Ch1");
+        await page.locator('#custom-dialog button[data-action="confirm-rename-staged"]').click();
+        await page.waitForSelector("#custom-dialog", { state: "hidden", timeout: 4000 });
+        const renamedTitle = ((await page.locator('[data-staged-title-idx="0"]').textContent()) || "").trim();
+        assert.strictEqual(renamedTitle, "Bio.Ch1", "確認改名後卡片書名須即時變為 Bio.Ch1，實際=" + renamedTitle);
+        await closeModalIfOpen(page, "upload-modal");
+        await closeModalIfOpen(page, "library-modal");
+
+        // 4) 任務卡 10A：書內切換章節更新 lastReadAt 且最近閱讀列可見該書
+        const beforeSwitchSnap = await readIdb(page);
+        const beforeTs = (beforeSwitchSnap.books.find((x) => x.id === "q35_a") || {}).lastReadAt || 0;
+        await page.waitForSelector('.quick-ch-select[data-action="jump-chapter-select"]', { state: "visible", timeout: 5000 });
+        await page.waitForTimeout(50);
+        await page.locator('.quick-ch-select[data-action="jump-chapter-select"]').selectOption("1");
+        await page.waitForTimeout(250);
+        const afterSwitchSnap = await readIdb(page);
+        const afterTs = (afterSwitchSnap.books.find((x) => x.id === "q35_a") || {}).lastReadAt || 0;
+        assert(afterTs > beforeTs, "切換章節後目標書 lastReadAt 須遞增: before=" + beforeTs + " after=" + afterTs);
+
+        await openLibrary(page);
+        await page.waitForSelector("#lib-recent-books", { state: "visible", timeout: 5000 });
+        const recentTxtAfter = (await page.locator("#lib-recent-books").textContent()) || "";
+        assert(recentTxtAfter.includes("教材A最近十分鐘"), "教材庫最近閱讀列須可見教材A");
+        await closeModalIfOpen(page, "library-modal");
+
+        // 5) 畫面健康體檢
         await assertPageHealthy(page);
         assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
       } finally {

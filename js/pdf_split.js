@@ -231,15 +231,17 @@
     const lines = rawLines.map(function (l) { return String(l || "").trim(); });
     if (lines.length < 3) return [pg];
     const splitPoints = [];
+    let lastCut = 0;
     for (let i = 1; i < lines.length; i++) {
       const ln = lines[i];
       if (!ln || ln.length < 2 || ln.length > 88 || isLikelyMeasurementOrRefLine(ln)) continue;
       const h = detectHeadingOnLines([ln]);
       if (!h) continue;
-      const beforeText = lines.slice(0, i).join("\n").trim();
+      const beforeText = lines.slice(lastCut, i).join("\n").trim();
       const afterText = lines.slice(i).join("\n").trim();
       if (beforeText.length >= 120 && afterText.length >= 120) {
         splitPoints.push(i);
+        lastCut = i;
       }
     }
     if (!splitPoints.length) return [pg];
