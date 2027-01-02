@@ -18,6 +18,20 @@
     checkSquare: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
   });
 
+  function _formatTimeHMS(ts) {
+    const d = new Date(ts);
+    const pad = function (n) { return String(n).padStart(2, "0"); };
+    return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+  }
+
+  function getToastHistory() {
+    return Array.isArray(global._xstudyToastHistory) ? global._xstudyToastHistory.slice() : [];
+  }
+
+  function clearToastHistory() {
+    global._xstudyToastHistory = [];
+  }
+
   function showToast(msg, onClickOrOpts, extraOpts) {
     const strMsg = String(msg || "");
     const onClick = typeof onClickOrOpts === "function" ? onClickOrOpts : null;
@@ -26,27 +40,64 @@
       : ((extraOpts && typeof extraOpts === "object") ? extraOpts : {});
     const force = !!opts.force;
     const passive = !!opts.passive;
-    if (
-      !force &&
-      passive &&
-      localStorage.getItem("xstudy_mute_toasts") !== "0"
-    )
-      return;
-    const wrap = document.getElementById("toast-wrap");
-    if (!wrap) return;
-    const el = document.createElement("div");
+    const isMuted = !force && passive && localStorage.getItem("xstudy_mute_toasts") !== "0";
+
     let toastType = "";
-    if (/❌|失敗|錯誤|無法|異常|⚠️|過期|限流|逾時|離線|無效/.test(strMsg)) {
+    let histType = "info";
+    if (opts.level === "error" || /❌|失敗|錯誤|無法|異常|⚠️|過期|限流|逾時|離線|無效|損毀|找不到|中斷|拒絕/.test(strMsg)) {
       toastType = " toast-err";
+      histType = "err";
     } else if (/✅|成功|完成|完畢|已複製|已更新|已套用|已同步|已刪除|已重新命名|已儲存|已切換|已停止/.test(strMsg)) {
       toastType = " toast-ok";
+      histType = "ok";
     }
-    el.className = "toast-item" + toastType;
     let cleanMsg = strMsg;
     if (!/Emoji/i.test(strMsg)) {
       cleanMsg = strMsg.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, "").replace(/\s{2,}/g, " ").trim();
     }
-    el.textContent = cleanMsg || strMsg;
+    const finalText = cleanMsg || strMsg;
+
+    // 紀錄歷史通知（上限 60 筆；3 秒內完全相同訊息不重複刷爆）
+    try {
+      if (!Array.isArray(global._xstudyToastHistory)) global._xstudyToastHistory = [];
+      const nowTs = Date.now();
+      const hist = global._xstudyToastHistory;
+      const last = hist.length ? hist[hist.length - 1] : null;
+      if (!(last && last.message === finalText && (nowTs - last.ts) < 3000)) {
+        hist.push({
+          ts: nowTs,
+          timeStr: _formatTimeHMS(nowTs),
+          type: histType,
+          message: finalText,
+          muted: isMuted,
+        });
+        if (hist.length > 60) hist.splice(0, hist.length - 60);
+        if (toastType === " toast-err" && typeof global._recordXStudyLog === "function") {
+          global._recordXStudyLog("toast.error", finalText, "");
+        }
+      }
+    } catch (e) {}
+
+    if (isMuted) return;
+    const wrap = document.getElementById("toast-wrap");
+    if (!wrap) return;
+    const dismissDelay = toastType === " toast-err" ? 6500 : 4500;
+
+    // 同文防重複閃爍：若已存在同文字的可見 toast，僅重設其計時器
+    const existingList = wrap.children || [];
+    for (let i = 0; i < existingList.length; i++) {
+      const ex = existingList[i];
+      if (ex && ex.dataset && ex.dataset.toastText === finalText) {
+        if (typeof ex._rescheduleDismiss === "function") ex._rescheduleDismiss(dismissDelay);
+        return;
+      }
+    }
+
+    const el = document.createElement("div");
+    el.className = "toast-item" + toastType;
+    if (!el.dataset) el.dataset = {};
+    el.dataset.toastText = finalText;
+    el.textContent = finalText;
     if (typeof onClick === "function") {
       el.style.cursor = "pointer";
       el.addEventListener("click", function () {
@@ -69,7 +120,7 @@
       }, delay);
     }
 
-    const dismissDelay = toastType === " toast-err" ? 3600 : 2400;
+    el._rescheduleDismiss = scheduleDismiss;
     scheduleDismiss(dismissDelay);
 
     el.addEventListener("pointerdown", function (e) {
@@ -275,6 +326,8 @@
   XS.uiKit = {
     ICONS: ICONS,
     showToast: showToast,
+    getToastHistory: getToastHistory,
+    clearToastHistory: clearToastHistory,
     runWithBusyButton: runWithBusyButton,
     startDriveOpProgress: startDriveOpProgress,
     positionPopoverMenu: positionPopoverMenu,

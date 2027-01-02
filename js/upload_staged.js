@@ -164,7 +164,7 @@
               dragHandleHtml,
               '    <button type="button" data-action="toggle-staged-expand" data-sidx="' + sIdx + '" style="flex:1; min-width:0; display:flex; align-items:center; gap:6px; background:transparent; border:none; padding:0; text-align:left; cursor:pointer; color:var(--text-1); font-weight:800; font-size:14px;">',
               '      <span style="font-size:11px; color:var(--text-muted); flex-shrink:0;">' + (isExpanded ? "▾" : "▸") + "</span>",
-              '      <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escapeHtml(item.fileName) + "</span>",
+              '      <span class="staged-book-title" data-staged-title-idx="' + sIdx + '" title="長按可重新命名" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; user-select:none; -webkit-user-select:none;">' + escapeHtml(item.title || item.fileName) + "</span>",
               '      <span style="font-size:11.5px; font-weight:700; color:var(--xblue); flex-shrink:0;">（' + item.chapters.length + " 章）</span>",
               "    </button>",
               '    <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">',
@@ -179,6 +179,53 @@
           .join("");
       } while (stagedRenderQueued && _rsuLoop++ < 4);
       bindStagedDragHandlers(document.getElementById("upload-staged-area"), deps);
+      const stArea = document.getElementById("upload-staged-area");
+      if (stArea && !stArea._stagedLpBound && typeof deps.openRenameStagedDialog === "function") {
+        stArea._stagedLpBound = true;
+        let lpTimer = null;
+        let lpStartX = 0;
+        let lpStartY = 0;
+        let lpIdx = -1;
+        const clearLp = function () {
+          if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+          lpIdx = -1;
+        };
+        stArea.addEventListener("pointerdown", function (e) {
+          const tEl = e.target && e.target.closest ? e.target.closest("[data-staged-title-idx]") : null;
+          if (!tEl) return;
+          const idx = parseInt(tEl.getAttribute("data-staged-title-idx"), 10);
+          if (isNaN(idx)) return;
+          lpStartX = e.clientX;
+          lpStartY = e.clientY;
+          lpIdx = idx;
+          if (lpTimer) clearTimeout(lpTimer);
+          lpTimer = setTimeout(function () {
+            const targetIdx = lpIdx;
+            clearLp();
+            if (targetIdx >= 0) {
+              stArea._stagedLpFiredAt = Date.now();
+              deps.openRenameStagedDialog(targetIdx);
+            }
+          }, 500);
+        });
+        stArea.addEventListener("pointermove", function (e) {
+          if (!lpTimer) return;
+          if (Math.hypot(e.clientX - lpStartX, e.clientY - lpStartY) > 10) clearLp();
+        });
+        stArea.addEventListener("pointerup", clearLp);
+        stArea.addEventListener("pointercancel", clearLp);
+        stArea.addEventListener("click", function (e) {
+          if (Date.now() - (stArea._stagedLpFiredAt || 0) < 450) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }, true);
+        stArea.addEventListener("contextmenu", function (e) {
+          if (e.target && e.target.closest && e.target.closest("[data-staged-title-idx]")) {
+            e.preventDefault();
+          }
+        });
+      }
     } finally {
       isRenderingStagedUploads = false;
       stagedRenderQueued = false;

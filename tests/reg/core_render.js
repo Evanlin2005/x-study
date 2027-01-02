@@ -1082,4 +1082,75 @@ module.exports = async function run_core_render(h) {
       cleanupTimers();
     }
   });
+
+  await runTest("E52. 雲端401防閃爍、Toast延長去重與歷史紀錄、除錯報告全匯流與最近閱讀時間守門", async () => {
+    const { api, sandbox, getEl, cleanupTimers } = createEnv();
+    try {
+      const uiKit = sandbox.XStudy && sandbox.XStudy.uiKit;
+      const libUi = sandbox.XStudy && sandbox.XStudy.libraryUi;
+      assert(uiKit && libUi, "uiKit 與 libraryUi 須已載入");
+
+      // 測試 1：401 防狂閃 + 空 token 攔截
+      assert.strictEqual(typeof api.handleGDriveUnauthorized, "function", "須匯出 handleGDriveUnauthorized");
+      const wrap = getEl("toast-wrap");
+      wrap.children = [];
+      if (typeof uiKit.clearToastHistory === "function") uiKit.clearToastHistory();
+      sandbox.localStorage.setItem("xstudy_mute_toasts", "0");
+      for (let i = 0; i < 10; i++) {
+        api.handleGDriveUnauthorized();
+      }
+      const hist401 = typeof uiKit.getToastHistory === "function" ? uiKit.getToastHistory() : [];
+      const expiredCount = hist401.filter((h) => h.message.includes("雲端登入已過期")).length;
+      assert.strictEqual(expiredCount, 1, "連續呼叫 10 次 handleGDriveUnauthorized 只得產生 1 則 Toast，實際=" + expiredCount);
+
+      // 測試 2：Toast 歷史紀錄 + 去重 + error 寫入 _xstudyLogs
+      assert.strictEqual(typeof uiKit.getToastHistory, "function", "uiKit 須匯出 getToastHistory");
+      const uiKitSrc = fs.readFileSync(path.join(ROOT, "js", "ui_kit.js"), "utf8");
+      assert(uiKitSrc.includes("6500") && uiKitSrc.includes("4500"), "ui_kit.js 停留時間須為錯誤 6500ms / 一般 4500ms");
+      wrap.children = [];
+      sandbox.window._xstudyLogs = [];
+      uiKit.showToast("測試業務錯誤訊息XYZ", { force: true });
+      uiKit.showToast("測試業務錯誤訊息XYZ", { force: true });
+      assert.strictEqual(wrap.children.length, 1, "同文連噴不得產生重複 .toast-item DOM");
+      const hAfter = uiKit.getToastHistory();
+      const errRec = hAfter.find((x) => x.message.includes("測試業務錯誤訊息XYZ"));
+      assert(errRec && /^\d{2}:\d{2}:\d{2}$/.test(errRec.timeStr) && errRec.type === "err", "歷史紀錄須含 HH:MM:SS timeStr 與 type=err");
+      assert((sandbox.window._xstudyLogs || []).some((l) => l.type === "toast.error" && l.message.includes("測試業務錯誤訊息XYZ")), "錯誤類 Toast 須自動寫入 _xstudyLogs (toast.error)");
+
+      // opts.level === "error" 與「損毀／找不到」關鍵字皆進 _xstudyLogs，且同文連噴 3 次只記 1 筆
+      sandbox.window._xstudyLogs = [];
+      uiKit.showToast("PDF 結構異常損毀", { level: "error" });
+      uiKit.showToast("PDF 結構異常損毀", { level: "error" });
+      uiKit.showToast("PDF 結構異常損毀", { level: "error" });
+      const dupErrLogs = (sandbox.window._xstudyLogs || []).filter((l) => l.type === "toast.error" && l.message.includes("PDF 結構異常損毀"));
+      assert.strictEqual(dupErrLogs.length, 1, "同文錯誤連噴 3 次只得在 _xstudyLogs 記 1 筆，實際=" + dupErrLogs.length);
+      uiKit.showToast("找不到指定教材資源");
+      assert((sandbox.window._xstudyLogs || []).some((l) => l.type === "toast.error" && l.message.includes("找不到指定教材資源")), "含「找不到」關鍵字須自動歸類為 toast.error");
+
+      // 測試 3：除錯報告全匯流 + 防洩露完整 API Key
+      assert.strictEqual(typeof sandbox.window.buildDebugReportText, "function", "須匯出 window.buildDebugReportText");
+      api.state.customApiKey = "AIzaSecretTestKey1234567890";
+      api.genErrorLogs.push({ bookTitle: "測試書", message: "模擬生成失敗429" });
+      const reportTxt = sandbox.window.buildDebugReportText();
+      assert(reportTxt.includes("Generation Error Logs") && reportTxt.includes("模擬生成失敗429"), "除錯報告須包含 Generation Error Logs");
+      assert(reportTxt.includes("System & Business Error Logs") && reportTxt.includes("測試業務錯誤訊息XYZ"), "除錯報告須包含 System & Business Error Logs");
+      assert(reportTxt.includes("Recent Toast History"), "除錯報告須包含 Recent Toast History");
+      assert(!reportTxt.includes("AIzaSecretTestKey1234567890"), "除錯報告絕不得洩露完整 API Key");
+
+      // 測試 4：最近閱讀相對時間與移出邏輯
+      assert.strictEqual(typeof libUi.formatRelativeReadTime, "function", "須匯出 formatRelativeReadTime");
+      const now = 1_700_000_000_000;
+      assert.strictEqual(libUi.formatRelativeReadTime(now - 10 * 1000, now), "剛剛");
+      assert.strictEqual(libUi.formatRelativeReadTime(now - 10 * 60 * 1000, now), "10 分鐘前");
+      assert.strictEqual(libUi.formatRelativeReadTime(now - 3 * 3600 * 1000, now), "3 小時前");
+      assert.strictEqual(libUi.formatRelativeReadTime(now - 2 * 86400 * 1000, now), "2 天前");
+
+      // 測試 5：教材庫已移除兩類生成鈕
+      assert(!htmlSrc.includes('data-action="lib-gen-all"'), "index.html 不得再含 data-action=lib-gen-all");
+      const libUiSrc = fs.readFileSync(path.join(ROOT, "js", "library_ui.js"), "utf8");
+      assert(!libUiSrc.includes('data-action="lib-gen"'), "js/library_ui.js 不得再含書卡 data-action=lib-gen");
+    } finally {
+      cleanupTimers();
+    }
+  });
 };

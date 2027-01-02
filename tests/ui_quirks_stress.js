@@ -2840,6 +2840,86 @@ const CASES = [
       }
     },
   },
+  {
+    id: "Q35",
+    name: "教材庫精簡＋最近閱讀相對時間與移出＋閱讀中不黏字＋Toast去重與通知紀錄＋除錯報告匯流",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser, { width: 390, height: 844 });
+      try {
+        const now = Date.now();
+        const bA = makeBook("q35_a", "教材A最近十分鐘", [0, 1]);
+        const bB = makeBook("q35_b", "教材B最近三小時", [0, 1]);
+        bA.lastReadAt = now - 10 * 60 * 1000;
+        bB.lastReadAt = now - 3 * 3600 * 1000;
+        bA.chapters[1].status = "pending";
+        bB.chapters[1].status = "pending";
+        const chs = makeChapters([bA, bB]);
+        chs["q35_a__0"].posts = [{ id: "q35_p0", author: "AI", handle: "@ai", text: "A 貼文" }];
+        chs["q35_b__0"].posts = [{ id: "q35_p1", author: "AI", handle: "@ai", text: "B 貼文" }];
+
+        await seedDevice(page, url, {
+          books: [bA, bB],
+          chapters: chs,
+          localStorage: { xstudy_mute_toasts: "0", xstudy_gemini_api_key: "AIzaSecretQ35Key99999999" },
+          profile: { currentBookId: "q35_a", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('.nav-item[data-action="open-library"]', { state: "visible", timeout: 8000 });
+
+        // 1) 開啟書櫃：驗證移除兩類生成鈕、「閱讀中」間距、最近閱讀排序與移出
+        await openLibrary(page);
+        await page.waitForSelector("#lib-recent-books", { state: "visible", timeout: 5000 });
+        assert.strictEqual(await page.locator('#library-modal [data-action="lib-gen-all"]').count(), 0, "書櫃不得存在 lib-gen-all 按鈕");
+        assert.strictEqual(await page.locator('#library-list .book-card [data-action="lib-gen"]').count(), 0, "書卡不得存在 lib-gen 按鈕");
+
+        const badgeMargin = await page.evaluate(() => {
+          const badge = document.querySelector(".x-list-cur");
+          return badge ? parseFloat(getComputedStyle(badge).marginLeft) : 0;
+        });
+        assert(badgeMargin >= 4, "「閱讀中」標籤 margin-left 須 >= 4px 不黏字，實際=" + badgeMargin);
+
+        const recentOrder = await page.evaluate(() => {
+          return Array.from(document.querySelectorAll("#lib-recent-books .recent-book-row")).map((el) => el.textContent || "");
+        });
+        assert.strictEqual(recentOrder.length, 2, "最近閱讀須顯示 2 本書");
+        assert(recentOrder[0].includes("教材A") && recentOrder[0].includes("10 分鐘前"), "第 1 筆須為教材A 10 分鐘前，實際=" + recentOrder[0]);
+        assert(recentOrder[1].includes("教材B") && recentOrder[1].includes("3 小時前"), "第 2 筆須為教材B 3 小時前，實際=" + recentOrder[1]);
+
+        // 真實點擊移出教材B -> 最近閱讀消失，但完整書櫃清單仍保留
+        await page.locator('#lib-recent-books .recent-book-remove[data-book-id="q35_b"]').click();
+        await page.waitForFunction(() => document.querySelectorAll("#lib-recent-books .recent-book-row").length === 1, null, { timeout: 3000 });
+        assert.strictEqual(await page.locator('#library-list .book-card[data-book-id="q35_b"]').count(), 1, "移出最近閱讀不得刪除完整書櫃內的教材B");
+        await closeModalIfOpen(page, "library-modal");
+
+        // 2) 同文連噴錯誤 Toast 不重複堆疊 + 通知紀錄與除錯報告驗證
+        const toastStats = await page.evaluate(() => {
+          const uk = window.XStudy && window.XStudy.uiKit;
+          uk.showToast("雲端連線錯誤測試Q35", { force: true });
+          uk.showToast("雲端連線錯誤測試Q35", { force: true });
+          uk.showToast("雲端連線錯誤測試Q35", { force: true });
+          return {
+            domCount: document.querySelectorAll("#toast-wrap .toast-item").length,
+            report: typeof window.buildDebugReportText === "function" ? window.buildDebugReportText() : "",
+          };
+        });
+        assert.strictEqual(toastStats.domCount, 1, "同文連噴不得堆疊重複 .toast-item DOM，實際=" + toastStats.domCount);
+        assert(toastStats.report.includes("雲端連線錯誤測試Q35"), "除錯報告須包含業務錯誤 Toast");
+        assert(toastStats.report.includes("Recent Toast History"), "除錯報告須包含 Recent Toast History");
+        assert(!toastStats.report.includes("AIzaSecretQ35Key99999999"), "除錯報告不得洩露完整 API Key");
+
+        // 開啟「設定 -> 佇列」確認近期通知紀錄可見時間戳與該錯誤訊息
+        await openSettings(page, "queue");
+        const qPanelTxt = (await page.locator("#stab-queue").textContent()) || "";
+        assert(qPanelTxt.includes("近期通知紀錄") && qPanelTxt.includes("雲端連線錯誤測試Q35"), "設定->佇列須肉眼可見近期通知紀錄與錯誤訊息");
+
+        // 3) 畫面健康體檢
+        await assertPageHealthy(page);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
 ];
 
 async function main() {

@@ -1783,6 +1783,90 @@ html.dark .quiz-opt-btn:hover {
 .chapter-tag {
   cursor: pointer;
   transition: opacity 0.15s ease;
+  margin-left: 6px;
+  display: inline-block;
+  vertical-align: middle;
+}
+.x-list-cur {
+  margin-left: 6px;
+  display: inline-block;
+  vertical-align: middle;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--xblue);
+  background: var(--xblue-soft);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.recent-books-section {
+  border-bottom: 1px solid var(--border);
+  padding: 8px 0 10px;
+  margin-bottom: 6px;
+}
+.recent-books-heading {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+  padding: 0 2px;
+}
+.recent-books-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.recent-book-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 4px 6px 4px 10px;
+}
+.recent-book-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: transparent;
+  border: none;
+  padding: 4px 0;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.recent-book-title {
+  font-size: 13px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recent-book-time {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.recent-book-remove {
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.recent-book-remove:hover {
+  background: var(--surface-hover, rgba(15, 20, 25, 0.08));
+  color: var(--text);
 }
 .chapter-tag:hover {
   opacity: 0.8;

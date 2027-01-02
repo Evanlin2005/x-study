@@ -201,6 +201,20 @@
     document.addEventListener("pointercancel", finishLibDrag);
   }
 
+  function formatRelativeReadTime(ts, nowTs) {
+    const t = Number(ts) || 0;
+    if (!t) return "";
+    const now = typeof nowTs === "number" ? nowTs : Date.now();
+    const diffSec = Math.max(0, Math.floor((now - t) / 1000));
+    if (diffSec < 60) return "剛剛";
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return diffMin + " 分鐘前";
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return diffHr + " 小時前";
+    const diffDay = Math.floor(diffHr / 24);
+    return diffDay + " 天前";
+  }
+
   function renderLibraryView(deps) {
     bindLibraryDragToFolder(deps);
     const state = deps.getState();
@@ -347,18 +361,17 @@
         let bookActionHTML = "";
         if (pendingInQueueForBook > 0) {
           bookActionHTML = '<button class="btn" style="min-height:30px; padding:4px 10px; font-size:12px; font-weight:700; background:var(--xblue-soft); color:var(--xblue); border:1px solid var(--xblue); border-radius:9999px; display:inline-flex; align-items:center; gap:4px;" data-action="gen-status-hint" data-book-id="' + esc(b.id) + '" type="button">生成中</button>';
-        } else if (readyCount < totalCh) {
-          bookActionHTML = '<button class="x-pill-btn x-pill-primary" data-action="lib-gen" data-book-id="' + esc(b.id) + '" type="button">生成 (' + (totalCh - readyCount) + ')</button>';
         }
 
         const bookMenuBtnHTML = '<button class="x-ico-btn" style="width:32px; height:32px; border:none; background:transparent;" data-action="open-book-menu" data-book-id="' + esc(b.id) + '" type="button" data-tip="教材操作" aria-label="教材操作">' + ellipsisIcon + '</button>';
+        const relRead = b.lastReadAt > 0 ? formatRelativeReadTime(b.lastReadAt) : "";
 
         return [
           '<div class="book-card x-list-row ' + (isCurrent ? "active-book" : "") + '" data-book-id="' + esc(b.id) + '">',
           '  <div class="x-list-top">',
           '    <div class="x-list-info">',
           '      <div class="x-list-title">' + esc(b.title) + (isCurrent ? '<span class="x-list-cur">閱讀中</span>' : "") + '</div>',
-          '      <div class="x-list-meta">' + esc(deps.getFolderDisplay(b.folderId)) + " · " + readyCount + "/" + totalCh + " 章 · " + totalTweets + " 則" + '</div>',
+          '      <div class="x-list-meta">' + esc(deps.getFolderDisplay(b.folderId)) + " · " + readyCount + "/" + totalCh + " 章 · " + totalTweets + " 則" + (relRead ? (" · " + esc(relRead) + "閱讀") : "") + '</div>',
           '    </div>',
           '    <div class="x-list-actions">',
           bookActionHTML,
@@ -370,6 +383,40 @@
         ].join("");
       })
       .join("");
+
+    if (!q) {
+      const recentBooks = (state.books || [])
+        .filter(function (b) {
+          if (!b || !(Number(b.lastReadAt) > 0)) return false;
+          const dismissed = Number(b.recentDismissedAt) || 0;
+          return dismissed < Number(b.lastReadAt);
+        })
+        .sort(function (a, b) {
+          return (Number(b.lastReadAt) || 0) - (Number(a.lastReadAt) || 0);
+        })
+        .slice(0, 5);
+      if (recentBooks.length > 0) {
+        const recentHtml = [
+          '<div class="recent-books-section" id="lib-recent-books">',
+          '  <div class="recent-books-heading">最近閱讀</div>',
+          '  <div class="recent-books-list">',
+          recentBooks.map(function (b) {
+            return (
+              '<div class="recent-book-row" data-book-id="' + esc(b.id) + '">' +
+              '  <button type="button" class="recent-book-open" data-action="open-book" data-book-id="' + esc(b.id) + '">' +
+              '    <span class="recent-book-title">' + esc(b.title) + '</span>' +
+              '    <span class="recent-book-time">' + esc(formatRelativeReadTime(b.lastReadAt)) + '</span>' +
+              '  </button>' +
+              '  <button type="button" class="recent-book-remove" data-action="remove-recent-book" data-book-id="' + esc(b.id) + '" aria-label="從最近閱讀移出" title="從最近閱讀移出">✕</button>' +
+              '</div>'
+            );
+          }).join(""),
+          '  </div>',
+          '</div>',
+        ].join("");
+        list.innerHTML = recentHtml + list.innerHTML;
+      }
+    }
   }
 
   function openNewFolderDialog(deps) {
@@ -504,6 +551,7 @@
   }
 
   XS.libraryUi = {
+    formatRelativeReadTime: formatRelativeReadTime,
     computeBookChapterStats: computeBookChapterStats,
     moveBookToFolder: moveBookToFolder,
     bindLibraryDragToFolder: bindLibraryDragToFolder,

@@ -424,6 +424,28 @@
       }
     }
 
+    const toastHist = (XS.uiKit && typeof XS.uiKit.getToastHistory === "function")
+      ? XS.uiKit.getToastHistory()
+      : (Array.isArray(global._xstudyToastHistory) ? global._xstudyToastHistory : []);
+    parts.push('<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;"><span style="font-size:12.5px;font-weight:700;color:var(--muted);">近期通知紀錄（' + toastHist.length + '）</span>' + (toastHist.length > 0 ? '<button type="button" class="btn btn-ghost" style="padding:2px 6px;font-size:11.5px;" data-action="queue-clear-toasts">清除</button>' : '') + '</div>');
+    if (toastHist.length === 0) {
+      parts.push('<div style="font-size:12px;color:var(--muted);padding:10px;text-align:center;border:1px dashed var(--border);border-radius:10px;">目前尚無通知紀錄</div>');
+    } else {
+      parts.push('<div style="display:flex;flex-direction:column;gap:5px;max-height:220px;overflow-y:auto;">');
+      toastHist.slice(-20).reverse().forEach(function (t) {
+        const isErr = t && t.type === "err";
+        const isOk = t && t.type === "ok";
+        const dotColor = isErr ? "#e0245e" : (isOk ? "#10b981" : "var(--xblue)");
+        const txtColor = isErr ? "#e0245e" : "var(--text)";
+        parts.push('<div style="font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;display:flex;align-items:flex-start;gap:6px;line-height:1.4;">' +
+          '<span style="width:6px;height:6px;border-radius:999px;background:' + dotColor + ';margin-top:5px;flex-shrink:0;"></span>' +
+          '<span style="color:var(--muted);font-family:monospace;font-size:11px;flex-shrink:0;">' + escapeHtml((t && t.timeStr) || "") + '</span>' +
+          '<span style="color:' + txtColor + ';word-break:break-word;">' + escapeHtml((t && t.message) || "") + '</span>' +
+          '</div>');
+      });
+      parts.push('</div>');
+    }
+
     host.innerHTML = parts.join("");
     bindQueueDragHandlers(d.dragDeps);
     syncSettingsQueueTicker(d.tickerDeps);

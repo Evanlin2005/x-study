@@ -50,6 +50,8 @@
     return !!(gdriveAccessToken && Date.now() < gdriveTokenExpiresAt - 60000);
   }
 
+  let _lastUnauthToastAt = 0;
+
   function handleGDriveUnauthorized() {
     gdriveAccessToken = "";
     gdriveTokenExpiresAt = 0;
@@ -59,10 +61,18 @@
     if (DriveSync.cfg) DriveSync.cfg.connected = false;
     DriveSync.setStatus("local");
     updateCloudSettingsUI();
-    showToast("雲端登入已過期，點此一鍵續連 ", function () { handleDriveConnect(); });
+    const nowTs = Date.now();
+    if (nowTs - _lastUnauthToastAt > 30000) {
+      _lastUnauthToastAt = nowTs;
+      showToast("雲端登入已過期，點此一鍵續連", function () { handleDriveConnect(); });
+    }
   }
 
   async function fetchGDrive(url, options = {}) {
+    if (!gdriveAccessToken) {
+      handleGDriveUnauthorized();
+      throw new Error("HTTP 401 Unauthorized");
+    }
     const opts = Object.assign({}, options);
     opts.headers = Object.assign({}, opts.headers, {
       Authorization: `Bearer ${gdriveAccessToken}`
@@ -121,6 +131,8 @@
                 return;
               }
               gdriveAccessToken = response.access_token;
+              _lastUnauthToastAt = 0;
+              window._silentRenewNotified = false;
               const expiresIn = parseInt(response.expires_in, 10) || 3600;
               gdriveTokenExpiresAt = Date.now() + ((expiresIn - 60) * 1000);
               try {
@@ -5352,7 +5364,22 @@
         return GEN_DENSITY_PRESETS[normalizeGenDensity(state.genDensity)];
       },
       showToast: showToast,
+      openRenameStagedDialog: openRenameStagedDialog,
     };
+  }
+
+  function openRenameStagedDialog(sIdx) {
+    const item = stagedUploads && stagedUploads[sIdx];
+    if (!item) return;
+    const curName = item.title || item.fileName || "";
+    openCustomDialog([
+      '<div style="font-size:16px; font-weight:800;">重新命名待匯入教材</div>',
+      '<input id="rename-staged-input" class="input-box" type="text" value="' + escapeHtml(curName) + '" placeholder="請輸入教材名稱" />',
+      '<div class="grid-2">',
+      '  <button class="btn btn-ghost" data-action="close-dialog" type="button">取消</button>',
+      '  <button class="btn btn-primary" data-action="confirm-rename-staged" data-sidx="' + sIdx + '" type="button">確認改名</button>',
+      '</div>',
+    ].join(""));
   }
 
   function renderStagedUploads() {
@@ -5607,7 +5634,7 @@
         "book_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
       const newBook = {
         id: bookId,
-        title: item.fileName,
+        title: item.title || item.fileName,
         folderId: !item.folderId || item.folderId === "uncategorized" ? "" : String(item.folderId),
         imageMode: item.imageMode,
         contentHash: item.contentHash,
@@ -6390,6 +6417,14 @@
 
   let _lastAutoPullTime = 0;
 
+  function touchBookLastRead(bookId) {
+    if (!bookId) return;
+    const b = (state.books || []).find(function (x) { return String(x.id) === String(bookId); });
+    if (!b) return;
+    b.lastReadAt = Date.now();
+    if (typeof persistIndexOnly === "function") persistIndexOnly();
+  }
+
   async function openBookById(bookId) {
     if (!bookId) return;
     const mySeq = (window.__bookSwitchSeq = (Number(window.__bookSwitchSeq) || 0) + 1);
@@ -6401,7 +6436,7 @@
     selectDefaultChapterForCurrentBook();
     state.activeTab = "recommend";
     syncActiveChapterReadingState(state.currentBookId, state.selectedChapterIdx);
-    persistIndexOnly();
+    touchBookLastRead(bookId);
     if (typeof syncTabActiveUI === "function") syncTabActiveUI();
     if (typeof closeCustomDialog === "function") closeCustomDialog();
     closeModal("library-modal");
@@ -6767,14 +6802,18 @@
     }
 
     // ④【近期錯誤紀錄】
-    const errorLogs = (window._xstudyLogs || []).filter(function (l) {
-      return l.type === "error" || l.type === "unhandledrejection" || l.type === "console.error";
+    const sysErrLogs = (window._xstudyLogs || []).filter(function (l) {
+      return l.type === "error" || l.type === "unhandledrejection" || l.type === "console.error" || l.type === "toast.error";
     });
-    const errCount = errorLogs.length;
-    if (errCount === 0) {
+    const genErrs = Array.isArray(genErrorLogs) ? genErrorLogs : [];
+    const totalErrCount = sysErrLogs.length + genErrs.length;
+    if (totalErrCount === 0) {
       addResult("④ 近期錯誤紀錄", true, "無未處理錯誤");
     } else {
-      addResult("④ 近期錯誤紀錄", false, `發現 ${errCount} 筆錯誤，建議複製除錯報告`);
+      const latestSys = sysErrLogs.length ? sysErrLogs[sysErrLogs.length - 1].message : "";
+      const latestGen = genErrs.length ? (genErrs[genErrs.length - 1].message || genErrs[genErrs.length - 1].error || "") : "";
+      const sample = (latestSys || latestGen || "").slice(0, 60);
+      addResult("④ 近期錯誤紀錄", false, `系統／業務 ${sysErrLogs.length} 筆、生成 ${genErrs.length} 筆（最近：${sample}），建議複製除錯報告`);
     }
 
     rep.innerHTML = [
@@ -10500,7 +10539,39 @@
       }
     
     },
-    "lib-gen-all": async function (btn, ds) { await generateAllPendingChapters(btn); },
+    "open-book": async function (btn, ds) {
+      await openBookById(ds.bookId);
+    },
+    "remove-recent-book": function (btn, ds) {
+      const b = (state.books || []).find(function (x) { return String(x.id) === String(ds.bookId); });
+      if (!b) return;
+      b.recentDismissedAt = Date.now();
+      if (typeof persistIndexOnly === "function") persistIndexOnly();
+      renderLibraryView();
+      showToast("已從最近閱讀移出");
+    },
+    "queue-clear-toasts": function () {
+      if (globalThis.XStudy && globalThis.XStudy.uiKit && typeof globalThis.XStudy.uiKit.clearToastHistory === "function") {
+        globalThis.XStudy.uiKit.clearToastHistory();
+      }
+      if (typeof renderSettingsQueueTab === "function") renderSettingsQueueTab();
+      showToast("已清除通知紀錄");
+    },
+    "confirm-rename-staged": function (btn, ds) {
+      const idx = parseInt(ds.sidx, 10);
+      const inp = document.getElementById("rename-staged-input");
+      const newName = inp ? inp.value.trim() : "";
+      if (!newName) {
+        showToast("教材名稱不可為空", { force: true });
+        return;
+      }
+      if (!isNaN(idx) && stagedUploads[idx]) {
+        stagedUploads[idx].title = newName;
+        closeCustomDialog();
+        renderStagedUploads();
+        showToast("已重新命名待匯入教材為「" + newName + "」");
+      }
+    },
     "open-new-folder": function (btn, ds) { openNewFolderDialog(); },
     "confirm-new-folder": function (btn, ds) {
       const nameIn = document.getElementById("new-folder-name");
@@ -12132,11 +12203,12 @@
           message: String(msg || ""),
           stack: String(stack || "")
         });
-        if (window._xstudyLogs.length > 30) {
+        if (window._xstudyLogs.length > 80) {
           window._xstudyLogs.shift();
         }
       } catch (e) {}
     }
+    window._recordXStudyLog = _recordXStudyLog;
     window.addEventListener("error", function (e) {
       _recordXStudyLog("error", e.message, e.filename ? (e.filename + ":" + e.lineno + ":" + e.colno) : "");
     });
@@ -12160,29 +12232,63 @@
       };
       console._xstudyIntercepted = true;
     }
+    window.buildDebugReportText = function () {
+      var mask = function (s) {
+        if (typeof redactGenSecret === "function") return redactGenSecret(String(s || ""));
+        return String(s || "").replace(/AIza[0-9A-Za-z_\-]{10,}/g, "[REDACTED_KEY]");
+      };
+      var lines = [];
+      lines.push("=== X-STUDY DEBUG REPORT ===");
+      lines.push("Time: " + new Date().toISOString());
+      lines.push("Version: " + (typeof APP_VER !== "undefined" ? APP_VER : "unknown"));
+      var model = (typeof state !== "undefined" && (state.currentModel || state.customModel || state.geminiModel)) || localStorage.getItem("xstudy_gemini_model") || "unknown";
+      lines.push("Model: " + model);
+      var rawKey = "";
+      try {
+        rawKey = (typeof state !== "undefined" && state.customApiKey) || localStorage.getItem("xstudy_gemini_api_key") || "";
+      } catch (e) {}
+      var keyFormat = rawKey ? (rawKey.indexOf("AIza") === 0 ? "AIza... (length: " + rawKey.length + ")" : "Non-AIza / Custom (length: " + rawKey.length + ")") : "Not Set";
+      lines.push("API Key Format: " + keyFormat);
+      var driveConnected = typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected ? "connected" : "disconnected";
+      lines.push("Drive Status: " + driveConnected);
+
+      var gErrs = Array.isArray(genErrorLogs) ? genErrorLogs : [];
+      lines.push("--- Generation Error Logs (Latest " + gErrs.length + ") ---");
+      if (gErrs.length > 0) {
+        gErrs.slice(-20).forEach(function (e, i) {
+          lines.push("[" + (i + 1) + "] " + mask((e.bookTitle || e.bookId || "") + " · " + (e.message || e.error || "未知錯誤")));
+        });
+      } else {
+        lines.push("No generation errors recorded.");
+      }
+
+      var sErrs = Array.isArray(window._xstudyLogs) ? window._xstudyLogs : [];
+      lines.push("--- System & Business Error Logs (Latest " + sErrs.length + ") ---");
+      if (sErrs.length > 0) {
+        sErrs.forEach(function (l, i) {
+          lines.push("[" + (i + 1) + "] " + l.time + " [" + l.type + "] " + mask(l.message) + (l.stack ? "\n    Stack: " + mask(l.stack) : ""));
+        });
+      } else {
+        lines.push("No logs recorded.");
+      }
+
+      var tHist = (globalThis.XStudy && globalThis.XStudy.uiKit && typeof globalThis.XStudy.uiKit.getToastHistory === "function")
+        ? globalThis.XStudy.uiKit.getToastHistory()
+        : (Array.isArray(window._xstudyToastHistory) ? window._xstudyToastHistory : []);
+      var tLatest = tHist.slice(-15);
+      lines.push("--- Recent Toast History (Latest " + tLatest.length + ") ---");
+      if (tLatest.length > 0) {
+        tLatest.forEach(function (t, i) {
+          lines.push("[" + (i + 1) + "] " + (t.timeStr || "") + " [" + (t.type || "info") + "] " + mask(t.message));
+        });
+      } else {
+        lines.push("No toast history recorded.");
+      }
+      return mask(lines.join("\n"));
+    };
     window.copyDebugReport = function () {
       try {
-        var lines = [];
-        lines.push("=== X-STUDY DEBUG REPORT ===");
-        lines.push("Time: " + new Date().toISOString());
-        lines.push("Version: " + (typeof APP_VER !== "undefined" ? APP_VER : "unknown"));
-        var model = (typeof state !== "undefined" && (state.currentModel || state.geminiModel)) || localStorage.getItem("xstudy_gemini_model") || "unknown";
-        lines.push("Model: " + model);
-        var rawKey = "";
-        try {
-          rawKey = (typeof state !== "undefined" && state.customApiKey) || localStorage.getItem("xstudy_gemini_api_key") || "";
-        } catch (e) {}
-        var keyFormat = rawKey ? (rawKey.indexOf("AIza") === 0 ? "AIza... (length: " + rawKey.length + ")" : "Non-AIza / Custom (length: " + rawKey.length + ")") : "Not Set";
-        lines.push("API Key Format: " + keyFormat);
-        lines.push("--- Error Logs (Latest " + (window._xstudyLogs ? window._xstudyLogs.length : 0) + ") ---");
-        if (window._xstudyLogs && window._xstudyLogs.length > 0) {
-          window._xstudyLogs.forEach(function (l, i) {
-            lines.push("[" + (i + 1) + "] " + l.time + " [" + l.type + "] " + l.message + (l.stack ? "\n    Stack: " + l.stack : ""));
-          });
-        } else {
-          lines.push("No logs recorded.");
-        }
-        var reportText = lines.join("\n");
+        var reportText = window.buildDebugReportText();
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(reportText).then(function () {
             if (typeof showToast === "function") showToast("已複製除錯報告");

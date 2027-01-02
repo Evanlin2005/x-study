@@ -185,7 +185,7 @@
             '<div style="font-weight:800; font-size:14.5px; display:flex; align-items:center; gap:6px;">' +
             esc(ch.title) +
             (isCurrent
-              ? '<span class="chapter-tag" style="background:var(--xblue-soft); color:var(--xblue); font-size:11px; padding:2px 6px; border-radius:4px; font-weight:700;">閱讀中</span>'
+              ? '<span class="chapter-tag" style="background:var(--xblue-soft); color:var(--xblue); font-size:11px; padding:2px 6px; border-radius:4px; font-weight:700; margin-left:6px; display:inline-block; vertical-align:middle;">閱讀中</span>'
               : "") +
             '</div><div style="font-size:12px; color:var(--text-muted); display:flex; align-items:center; flex-wrap:wrap; gap:2px;">' +
             (isReady
