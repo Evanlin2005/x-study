@@ -196,9 +196,10 @@ module.exports = async function run_arch_guards(h) {
     api.renderLibraryView();
     const barHtml = getEl("lib-folder-bar").innerHTML;
     const listHtml = getEl("library-list").innerHTML;
+    assert(barHtml.includes("最近閱讀"), "須包含最近閱讀分頁: " + barHtml);
     assert(barHtml.includes("全部教材 (4)"), "全部教材計數應為 4: " + barHtml);
-    assert(barHtml.includes("未分類 (2)"), "空值與失效 folderId 皆應歸未分類共 2 本: " + barHtml);
     assert(barHtml.includes("生化 (1)") && barHtml.includes("解剖 (1)"), "自訂資料夾計數應精準為 1: " + barHtml);
+    assert((listHtml.match(/未分類/g) || []).length >= 2, "空值與失效 folderId 皆應在列表顯示為未分類共 2 本: " + listHtml);
     assert(listHtml.includes("生成中"), "佇列中有任務的書卡須顯示生成中");
 
     // 4) 靜態通則：renderLibraryView 線性 Map 與 index.html data-action 零孤兒
@@ -688,7 +689,7 @@ module.exports = async function run_arch_guards(h) {
       if (gLines > 80) {
         failures.push("GEMINI.md 行數超標：" + gLines + " 行（上限 80）");
       }
-      for (const anchor of ["Red-First", "REF_ARCH.md", "CONCEPTS.md", "v163", "npm run verify"]) {
+      for (const anchor of ["Red-First", "REF_ARCH.md", "CONCEPTS.md", "v164", "npm run verify"]) {
         if (!gSrc.includes(anchor)) {
           failures.push("GEMINI.md 缺少關鍵錨點: " + anchor);
         }

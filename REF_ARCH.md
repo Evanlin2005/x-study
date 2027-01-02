@@ -123,12 +123,12 @@
 
 ---
 
-## 8. 現行版本基準與工具箱（v163）
+## 8. 現行版本基準與工具箱（v164）
 
-- **目前版本與基準**：`v163`（`schemaVersion: 6`，與 `app.js` 內的 `APP_VERSION = "v6.0"` 為不同用途，勿混淆）。
-- **版本號全同步點**：使用 `node scripts/bump_version.js <新整數版號>`（支援 `--dry-run`），自動同步更新 `index.html`（`styles.css?v=163`、全部 13 支 `js/*.js?v=163`、`app.js?v=163`）、`app.js`（`var APP_VER = "v163";`、`getSyncAppVerNum()` 回傳 `163`）、`sw.js`（`// sw-v163`、`caches.open("xstudy-v163")`），並將高版本鎖測試（`tests/cloud_sync_stress.js` `S13`、`tests/ui_quirks_stress.js` `Q11`）改測「新版 +1」（`164`）；`tests/cloud_sync_stress.js` 預設假資料與 `tests/reg/` 刻意維持 `156`，用來驗證舊版相容讀取。全站資源 `?v=` 與 `sw-vXXX` 一致性由 `E31` 永久守門。
-- **v163 測試基線與守門（`E1–E57`、`89/89` 離線回歸、`S0–S17`、`Q1–Q37`、`U1–U8` 雙視窗，合計 `160/160`）**：
-  - 永久回歸守門涵蓋 `E1–E57`（含 `E45` 防偷點、`E46` 文件瘦身守門、`E47–E53` 渲染／閱讀流／章節管理／多圖燈箱／編輯頁碼／跨章索引與除錯報告、`E54` 雙機最終一致性、`E55` 高風險連動檢查矩陣、`E56` 本機獨立 PDF 金庫與向量重繪、`E57` 獨立 PDF 雲端同步防呆）。
+- **目前版本與基準**：`v164`（`schemaVersion: 6`，與 `app.js` 內的 `APP_VERSION = "v6.0"` 為不同用途，勿混淆）。
+- **版本號全同步點**：使用 `node scripts/bump_version.js <新整數版號>`（支援 `--dry-run`），自動同步更新 `index.html`（`styles.css?v=164`、全部 13 支 `js/*.js?v=164`、`app.js?v=164`）、`app.js`（`var APP_VER = "v164";`、`getSyncAppVerNum()` 回傳 `164`）、`sw.js`（`// sw-v164`、`caches.open("xstudy-v164")`），並將高版本鎖測試（`tests/cloud_sync_stress.js` `S13`、`tests/ui_quirks_stress.js` `Q11`）改測「新版 +1」（`165`）；`tests/cloud_sync_stress.js` 預設假資料與 `tests/reg/` 刻意維持 `156`，用來驗證舊版相容讀取。全站資源 `?v=` 與 `sw-vXXX` 一致性由 `E31` 永久守門。
+- **v164 測試基線與守門（`E1–E62`、`94/94` 離線回歸、`S0–S17`、`Q1–Q41`、`U1–U8` 雙視窗，合計 `169/169`）**：
+  - 永久回歸守門涵蓋 `E1–E62`（含 `E45` 防偷點、`E46` 文件瘦身守門、`E47–E53` 渲染／閱讀流／章節管理／多圖燈箱／編輯頁碼／跨章索引與除錯報告、`E54` 雙機最終一致性、`E55` 高風險連動檢查矩陣、`E56–E57` 本機獨立 PDF 金庫與雲端同步防呆、`E58–E62` 全類 Markdown 清理與公式保護、燈箱拖曳夾限與主頁收合、頁碼偏移與 AI 建議防覆蓋、教材庫最近閱讀精簡、AI 出題四選項均質化與禁反引號）。
   - 四軌全量壓測指令：`npm run test:all`（含 `npm test`、`npm run test:ui`、`npm run test:sync`、`npm run test:quirks`；`package.json` 的 `test:sync`／`test:quirks` 預設帶 `--all`）。
 - **提速工具箱**：
   - `node scripts/code_index.js <關鍵字>`：秒查函式、`ACTION_HANDLERS` 鍵值與 HTML ID 精準行號。

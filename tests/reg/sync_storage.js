@@ -560,9 +560,8 @@ module.exports = async function run_sync_storage(h) {
       { id: "b2", title: "頭頸解剖", folderId: "f_ana", updatedAt: 1, chapters: [] },
     ];
     api.state.libFolderFilter = "f_bio";
-    setConfirmResult(true);
-    await api.handleAction("delete-folder", { dataset: { fid: "f_bio", fname: "生化" } });
-    assert.strictEqual(api.state.books[0].folderId, "", "delete-folder 刪除後教材 folderId 須正規化為空字串");
+    await api.handleAction("confirm-delete-folder", { dataset: {} });
+    assert.strictEqual(api.state.books[0].folderId, "", "confirm-delete-folder 刪除後教材 folderId 須正規化為空字串");
     assert.strictEqual(api.state.libFolderFilter, "all", "刪除目前篩選中的資料夾後須切回 all");
 
     api.state.libFolderFilter = "f_ana";

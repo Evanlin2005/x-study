@@ -142,6 +142,10 @@ async function deleteBookViaUI(page, bookId, pollDesc) {
     await page.locator('.nav-item[data-action="open-library"]').click();
     await page.waitForSelector("#library-modal:not(.hidden)", { state: "visible", timeout: 5000 });
   }
+  const allTab = page.locator('#lib-folder-bar .folder-pill[data-fid="all"]');
+  if ((await allTab.count()) > 0 && (await page.locator(`#library-list [data-action="open-book-menu"][data-book-id="${bookId}"]`).count()) === 0) {
+    await allTab.click();
+  }
   await page.waitForSelector(`#library-list [data-action="open-book-menu"][data-book-id="${bookId}"]`, { state: "visible", timeout: 5000 });
   await page.locator(`#library-list [data-action="open-book-menu"][data-book-id="${bookId}"]`).click();
   await page.waitForSelector(`button[data-action="menu-delete-book"][data-book-id="${bookId}"]`, { state: "visible", timeout: 5000 });

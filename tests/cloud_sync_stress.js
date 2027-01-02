@@ -1012,13 +1012,13 @@ const CASES = [
   },
   {
     id: "S13",
-    name: "新版寫入版本鎖 (cloudVersionBlocked)：lastWriterAppVerNum=164 與 schemaVersion=7 皆禁寫",
+    name: "新版寫入版本鎖 (cloudVersionBlocked)：lastWriterAppVerNum=165 與 schemaVersion=7 皆禁寫",
     async run(browser, url) {
       const t0 = Date.now() - 20000;
       const bA = makeBook("u9_a", "教材A", [0], { updatedAt: t0, bookRev: 1 });
       const bB = makeBook("u9_b", "教材B", [0], { updatedAt: t0, bookRev: 1 });
       const rounds = [
-        { label: "ver164", over: { syncRev: 5, lastWriterAppVerNum: 164, schemaVersion: 6 } },
+        { label: "ver165", over: { syncRev: 5, lastWriterAppVerNum: 165, schemaVersion: 6 } },
         { label: "schema7", over: { syncRev: 5, lastWriterAppVerNum: 156, schemaVersion: 7 } },
       ];
       for (const rd of rounds) {

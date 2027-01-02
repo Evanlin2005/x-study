@@ -148,11 +148,18 @@ async function createPageCtx(browser, opts) {
   return { ctx, page, errors };
 }
 
-async function openLibrary(page) {
+async function openLibrary(page, tab) {
   await closeModalIfOpen(page, "settings-modal");
   if ((await page.locator("#library-modal:not(.hidden)").count()) === 0) {
     await page.locator('.nav-item[data-action="open-library"]').click();
     await page.waitForSelector("#library-modal:not(.hidden)", { state: "visible", timeout: 5000 });
+  }
+  if (tab) {
+    const pill = page.locator(`#lib-folder-bar [data-fid="${tab}"]`);
+    if (await pill.count()) {
+      await pill.click();
+      await page.waitForTimeout(80);
+    }
   }
 }
 
@@ -271,7 +278,7 @@ const CASES = [
         await page.waitForSelector('article.tweet-card[data-post-id="p_q3_a_0_0"]');
 
         // (a) 純空白防呆
-        await openLibrary(page);
+        await openLibrary(page, "all");
         await page.locator('#library-list [data-action="open-book-menu"][data-book-id="q3_a"]').click();
         await page.locator('button[data-action="menu-rename-book"][data-book-id="q3_a"]').click();
         await page.locator("#dlg-book-title").fill("   ");
@@ -307,7 +314,7 @@ const CASES = [
 
         // (c) 超長 250 字元不破版產生水平捲動
         const longName = "超長".repeat(125);
-        await openLibrary(page);
+        await openLibrary(page, "all");
         await page.locator('#library-list [data-action="open-book-menu"][data-book-id="q3_a"]').click();
         await page.locator('button[data-action="menu-rename-book"][data-book-id="q3_a"]').click();
         await page.locator("#dlg-book-title").fill(longName);
@@ -383,7 +390,7 @@ const CASES = [
         assert.strictEqual(!!(snap1.profile.bookmarks && snap1.profile.bookmarks["p_q4_a_0_0"]), true, "書籤連點 3 次後應為開啟狀態");
 
         // (b) 刪書確認鈕同步連點 3 次
-        await openLibrary(page);
+        await openLibrary(page, "all");
         await page.locator('#library-list [data-action="open-book-menu"][data-book-id="q4_b"]').click();
         await page.locator('button[data-action="menu-delete-book"][data-book-id="q4_b"]').click();
         await page.waitForSelector('button[data-action="confirm-delete-book"][data-book-id="q4_b"]');
@@ -492,7 +499,7 @@ const CASES = [
         await page.waitForSelector("#profile-modal.hidden", { state: "attached", timeout: 3000 });
 
         // 疊層：書櫃 -> 書選單 (#custom-dialog) -> Escape 只關最上層
-        await openLibrary(page);
+        await openLibrary(page, "all");
         await page.locator('#library-list [data-action="open-book-menu"][data-book-id="q6_a"]').click();
         await page.waitForSelector("#custom-dialog:not(.hidden)", { state: "visible", timeout: 3000 });
         await page.keyboard.press("Escape");
@@ -798,7 +805,7 @@ const CASES = [
   },
   {
     id: "Q11",
-    name: "異常狀態誠實顯示：離線編輯、Token 401、雲端高版本鎖 v164 不得亮已同步綠燈",
+    name: "異常狀態誠實顯示：離線編輯、Token 401、雲端高版本鎖 v165 不得亮已同步綠燈",
     async run(browser, url) {
       // (a) 離線編輯
       {
@@ -821,7 +828,7 @@ const CASES = [
           await page.goto(url + "/", { waitUntil: "domcontentloaded" });
           await page.waitForSelector('article.tweet-card[data-post-id="p_q11_a_0_0"]');
           await ctx.setOffline(true);
-          await openLibrary(page);
+          await openLibrary(page, "all");
           await page.locator('#library-list [data-action="open-book-menu"][data-book-id="q11_a"]').click();
           await page.locator('button[data-action="menu-rename-book"][data-book-id="q11_a"]').click();
           await page.locator("#dlg-book-title").fill("離線改名");
@@ -859,7 +866,7 @@ const CASES = [
           await ctx.close();
         }
       }
-      // (c) 高版本鎖 v164
+      // (c) 高版本鎖 v165
       {
         const fakeDrive = createFakeGoogleDrive();
         const { ctx, page } = await createPageCtx(browser);
@@ -873,7 +880,7 @@ const CASES = [
           let text = await resp.text();
           if (u.includes("alt=media") && text.includes('"syncRev"')) {
             const j = JSON.parse(text);
-            j.lastWriterAppVerNum = 164;
+            j.lastWriterAppVerNum = 165;
             j.syncRev = 5;
             text = JSON.stringify(j);
           }
@@ -893,13 +900,13 @@ const CASES = [
           await page.locator('#stab-cloud button[data-action="drive-push"]').click();
           await page.waitForTimeout(1000);
           blockedWrites = 0;
-          // 再次上載會讀到被改寫為 v164 的雲端 index.json -> 應阻擋
+          // 再次上載會讀到被改寫為 v165 的雲端 index.json -> 應阻擋
           await page.locator('#stab-cloud button[data-action="drive-push"]').click();
           await page.waitForTimeout(800);
-          assert.strictEqual(blockedWrites, 0, "(c) 遇雲端 v164 版本鎖仍發出寫入請求!");
+          assert.strictEqual(blockedWrites, 0, "(c) 遇雲端 v165 版本鎖仍發出寫入請求!");
           const badge = (await page.locator("#cloud-status-badge").innerText()).trim();
           const diag = (await page.locator("#drive-diag-box").innerText()).trim();
-          assert(!/全量上載完成/.test(diag) && !/已同步/.test(badge), "(c) 被 v164 鎖擋下後不應仍顯示已同步/完成: badge=" + badge + " diag=" + diag);
+          assert(!/全量上載完成/.test(diag) && !/已同步/.test(badge), "(c) 被 v165 鎖擋下後不應仍顯示已同步/完成: badge=" + badge + " diag=" + diag);
         } finally {
           await ctx.close();
         }
@@ -1496,7 +1503,7 @@ const CASES = [
 
         // 關設定 -> 進書櫃刪除第 2 本書
         await closeModalIfOpen(page, "settings-modal");
-        await openLibrary(page);
+        await openLibrary(page, "all");
         const card2 = page.locator('.book-card[data-book-id="q18_b2"]');
         await card2.locator('[data-action="open-book-menu"]').click();
         await page.waitForSelector('[data-action="menu-delete-book"][data-book-id="q18_b2"]', { state: "visible", timeout: 4000 });
@@ -1514,7 +1521,7 @@ const CASES = [
         await page.waitForTimeout(500);
         await closeModalIfOpen(page, "settings-modal");
 
-        await openLibrary(page);
+        await openLibrary(page, "all");
         assert.strictEqual(await page.locator('.book-card[data-book-id="q18_b2"]').count(), 1, "時光機還原後第 2 本書須完整復原");
         assert.strictEqual(await page.locator('.book-card[data-book-id="q18_b1"]').count(), 1, "時光機還原後第 1 本書須保留");
         assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
@@ -1892,7 +1899,7 @@ const CASES = [
         });
         await page.goto(url + "/", { waitUntil: "domcontentloaded" });
         await page.waitForSelector('[data-action="open-library"]', { timeout: 5000 });
-        await openLibrary(page);
+        await openLibrary(page, "all");
 
         // 真實點擊第 2 本書卡非按鈕區，並要求 800ms 內立即關閉書櫃
         const t0 = Date.now();
@@ -2245,7 +2252,7 @@ const CASES = [
         await closeModalIfOpen(page, "settings-modal");
 
         // 確認匯入的新教材出現在書櫃且可真實點擊開啟閱讀
-        await openLibrary(page);
+        await openLibrary(page, "all");
         await page.waitForSelector('.book-card[data-book-id="q28_imp"]', { state: "visible", timeout: 5000 });
         await page.locator('#library-list .book-card[data-book-id="q28_imp"] > div').first().click();
         await page.waitForFunction(() => (document.getElementById("feed-container")?.textContent || "").includes("Q28POST"), null, { timeout: 5000 });
