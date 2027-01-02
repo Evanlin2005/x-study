@@ -1223,6 +1223,8 @@
         this.debounceTimer = setTimeout(function () { if (self.cfg.autoSync) self.flush(); }, 1500);
       },
 
+      _conflictRetryCount: 0,
+
       async flush() {
         if (!this.cfg.connected || !isGDriveLoggedIn() || this.inFlight || drivePushInFlight || drivePullInFlight) return;
         if (!this.hydrated || this.cloudVersionBlocked) return;
@@ -1234,6 +1236,8 @@
         this.setStatus("syncing");
         let hadError = false;
         let conflictHandled = false;
+        let shouldRetryAfterConflict = false;
+        const selfFlush = this;
         try {
           // CAS 樂觀鎖與新舊版本檢查：上傳前必先核對雲端版本號
           const chk = await this.call("load_index");
@@ -1250,11 +1254,20 @@
             }
             const remoteRev = Number(remoteIdx.syncRev || 0);
             if (remoteRev > (this.localBaseRev || 0)) {
-              // 雲端已有較新修訂版：中止上傳並維持 inFlight 鎖住外部併發，結束後禁止 finally 遞迴重入
+              // 雲端已有較新修訂版：中止上傳並維持 inFlight 鎖住外部併發；合併成功且仍有待推變更時有限自動重推
               conflictHandled = true;
               clearTimeout(this.debounceTimer);
               this.debounceTimer = null;
-              await handleDrivePull({ silent: true, fromConflict: true, _allowDuringFlush: true });
+              const pullRes = await handleDrivePull({ silent: true, fromConflict: true, _allowDuringFlush: true });
+              const stillPending = this.dirtyIndex || Object.keys(this.dirtyBooks).length > 0 || Object.keys(this.deletedBooks).length > 0;
+              if (pullRes && pullRes.ok && !pullRes.aborted && !pullRes.partialFailure && stillPending && this.cfg.autoSync) {
+                if ((this._conflictRetryCount || 0) < 2) {
+                  this._conflictRetryCount = (this._conflictRetryCount || 0) + 1;
+                  shouldRetryAfterConflict = true;
+                } else {
+                  this.setStatus("local");
+                }
+              }
               return;
             }
           }
@@ -1322,7 +1335,16 @@
                   conflictHandled = true;
                   clearTimeout(this.debounceTimer);
                   this.debounceTimer = null;
-                  await handleDrivePull({ silent: true, fromConflict: true, _allowDuringFlush: true });
+                  const pullRes2 = await handleDrivePull({ silent: true, fromConflict: true, _allowDuringFlush: true });
+                  const stillPending2 = this.dirtyIndex || Object.keys(this.dirtyBooks).length > 0 || Object.keys(this.deletedBooks).length > 0;
+                  if (pullRes2 && pullRes2.ok && !pullRes2.aborted && !pullRes2.partialFailure && stillPending2 && this.cfg.autoSync) {
+                    if ((this._conflictRetryCount || 0) < 2) {
+                      this._conflictRetryCount = (this._conflictRetryCount || 0) + 1;
+                      shouldRetryAfterConflict = true;
+                    } else {
+                      this.setStatus("local");
+                    }
+                  }
                   return;
                 }
                 remoteRevNow = Math.max(remoteRevNow, latestRev);
@@ -1342,6 +1364,7 @@
             }
           }
           this.lastSyncError = "";
+          this._conflictRetryCount = 0;
           this.setStatus("synced");
         } catch (err) {
           hadError = true;
@@ -1355,7 +1378,11 @@
           }
         } finally {
           this.inFlight = false;
-          if (!hadError && !conflictHandled && !this.cloudVersionBlocked && this.hydrated && (this.dirtyIndex || Object.keys(this.dirtyBooks).length || Object.keys(this.deletedBooks).length)) {
+          if (shouldRetryAfterConflict && !this.cloudVersionBlocked && this.hydrated && this.cfg.autoSync) {
+            setTimeout(function () {
+              if (selfFlush.cfg.autoSync && !selfFlush.inFlight) selfFlush.flush();
+            }, 200);
+          } else if (!hadError && !conflictHandled && !this.cloudVersionBlocked && this.hydrated && (this.dirtyIndex || Object.keys(this.dirtyBooks).length || Object.keys(this.deletedBooks).length)) {
             if (this.cfg.autoSync) {
               this.flush();
             } else {
@@ -1452,8 +1479,27 @@
               } else {
                 if (remoteRev > 0) this.setLocalBaseRev(remoteRev);
                 this.hydrated = true;
-                this.setStatus("synced");
-                showToast("已從雲端同步最新進度", { passive: true });
+                const hasPendingAfterMerge =
+                  localStorage.getItem("xstudy_pending_index_sync") === "1" ||
+                  this.dirtyIndex ||
+                  Object.keys(this.dirtyBooks).length > 0 ||
+                  Object.keys(this.deletedBooks).length > 0;
+                if (hasPendingAfterMerge) {
+                  this.dirtyIndex = true;
+                  this.persistSyncQueue();
+                  if (this.cfg.autoSync) {
+                    const selfBoot = this;
+                    this.setStatus("syncing");
+                    setTimeout(function () {
+                      if (selfBoot.cfg.autoSync && !selfBoot.inFlight) selfBoot.flush();
+                    }, 200);
+                  } else {
+                    this.setStatus("local");
+                  }
+                } else {
+                  this.setStatus("synced");
+                  showToast("已從雲端同步最新進度", { passive: true });
+                }
               }
             } else {
               // 使用者取消覆寫時維持本機並暫鎖自動上傳，避免立刻反推蓋掉雲端
@@ -3326,11 +3372,141 @@
     return next;
   }
 
+  function mergeBookMetaForCloud(localB, remoteB) {
+    if (!localB) return remoteB;
+    const merged = Object.assign({}, remoteB);
+    const lRead = Number(localB.lastReadAt) || 0;
+    const rRead = Number(remoteB.lastReadAt) || 0;
+    const maxRead = Math.max(lRead, rRead);
+    if (maxRead > 0) merged.lastReadAt = maxRead;
+    const lDis = Number(localB.recentDismissedAt) || 0;
+    const rDis = Number(remoteB.recentDismissedAt) || 0;
+    const maxDis = Math.max(lDis, rDis);
+    if (maxDis > 0) merged.recentDismissedAt = maxDis;
+
+    const lHasOff = typeof localB.pageOffset === "number" && !isNaN(localB.pageOffset);
+    const rHasOff = typeof remoteB.pageOffset === "number" && !isNaN(remoteB.pageOffset);
+    if (lHasOff && !rHasOff) merged.pageOffset = localB.pageOffset;
+    else if (!lHasOff && rHasOff) merged.pageOffset = remoteB.pageOffset;
+    else if (lHasOff && rHasOff) {
+      merged.pageOffset = (Number(localB.updatedAt) || 0) > (Number(remoteB.updatedAt) || 0) ? localB.pageOffset : remoteB.pageOffset;
+    }
+    if (!merged.pageLabels && localB.pageLabels && typeof localB.pageLabels === "object") {
+      merged.pageLabels = Object.assign({}, localB.pageLabels);
+    }
+    if ((merged.detectedPageOffset === undefined || merged.detectedPageOffset === null) && typeof localB.detectedPageOffset === "number") {
+      merged.detectedPageOffset = localB.detectedPageOffset;
+    }
+    if ((localB.figureIndex && typeof localB.figureIndex === "object") || (remoteB.figureIndex && typeof remoteB.figureIndex === "object")) {
+      merged.figureIndex = Object.assign({}, localB.figureIndex || {}, remoteB.figureIndex || {});
+    }
+    if (Array.isArray(localB.chapters) && Array.isArray(remoteB.chapters) && localB.chapters.length === remoteB.chapters.length) {
+      merged.chapters = remoteB.chapters.map(function (rCh, pos) {
+        const lCh = localB.chapters[pos];
+        if (!lCh || !rCh) return rCh;
+        const lIdx = getChapterIdx(lCh, pos);
+        const rIdx = getChapterIdx(rCh, pos);
+        if (Number(lIdx) !== Number(rIdx)) return rCh;
+        if (lCh.status === "ready" && (Number(lCh.postCount) || 0) > 0 && (rCh.status !== "ready" || (Number(rCh.postCount) || 0) === 0)) {
+          return Object.assign({}, rCh, {
+            status: lCh.status,
+            postCount: lCh.postCount,
+            coveragePercent: lCh.coveragePercent !== undefined ? lCh.coveragePercent : rCh.coveragePercent,
+            coverageMissingCount: lCh.coverageMissingCount !== undefined ? lCh.coverageMissingCount : rCh.coverageMissingCount,
+          });
+        }
+        return rCh;
+      });
+    }
+    return merged;
+  }
+
+  function mergeChapterDataForCloud(localCh, remoteCh, localBookUpdatedAt, remoteBookUpdatedAt) {
+    if (!localCh || typeof localCh !== "object") {
+      return { data: remoteCh, localHadExtra: false };
+    }
+    const merged = Object.assign({}, remoteCh);
+    let localHadExtra = false;
+
+    const lImgs = (localCh.pageImages && typeof localCh.pageImages === "object") ? localCh.pageImages : {};
+    const rImgs = (remoteCh.pageImages && typeof remoteCh.pageImages === "object") ? remoteCh.pageImages : {};
+    merged.pageImages = Object.assign({}, lImgs, rImgs);
+    if (!String(merged.rawText || "").trim() && String(localCh.rawText || "").trim()) {
+      merged.rawText = localCh.rawText;
+    }
+
+    const lPosts = Array.isArray(localCh.posts) ? localCh.posts : [];
+    const rPosts = Array.isArray(remoteCh.posts) ? remoteCh.posts : [];
+    if (lPosts.length > 0 && rPosts.length === 0) {
+      merged.posts = lPosts.slice();
+      if (Array.isArray(localCh.omittedNotes) && localCh.omittedNotes.length > 0) merged.omittedNotes = localCh.omittedNotes.slice();
+      if (localCh.coverageAudit) merged.coverageAudit = localCh.coverageAudit;
+      if (localCh.genDensity) merged.genDensity = localCh.genDensity;
+      localHadExtra = true;
+    } else if (rPosts.length > 0 && lPosts.length === 0) {
+      merged.posts = rPosts.slice();
+    } else if (lPosts.length > 0 && rPosts.length > 0) {
+      const rIdSet = new Set(rPosts.map(function (p) { return p && p.id ? String(p.id) : ""; }).filter(Boolean));
+      const lById = Object.create(null);
+      let hasOverlap = false;
+      lPosts.forEach(function (p) {
+        if (p && p.id) {
+          const sid = String(p.id);
+          lById[sid] = p;
+          if (rIdSet.has(sid)) hasOverlap = true;
+        }
+      });
+      if (hasOverlap) {
+        const out = rPosts.map(function (rp) {
+          const lp = rp && rp.id ? lById[String(rp.id)] : null;
+          if (!lp) return rp;
+          const rTh = Array.isArray(rp.threads) ? rp.threads : [];
+          const lTh = Array.isArray(lp.threads) ? lp.threads : [];
+          if (lTh.length > rTh.length) {
+            localHadExtra = true;
+            return Object.assign({}, rp, { threads: lTh.slice() });
+          }
+          return rp;
+        });
+        lPosts.forEach(function (lp) {
+          if (lp && lp.id && !rIdSet.has(String(lp.id))) {
+            out.push(lp);
+            localHadExtra = true;
+          }
+        });
+        merged.posts = out;
+      } else {
+        // 無共同 ID 代表某台整章重新生成：選較新整批，不混入舊批幽靈貼文
+        if ((Number(remoteBookUpdatedAt) || 0) >= (Number(localBookUpdatedAt) || 0)) {
+          merged.posts = rPosts.slice();
+        } else {
+          merged.posts = lPosts.slice();
+          localHadExtra = true;
+        }
+      }
+    }
+
+    if (localCh.coverageAudit && remoteCh.coverageAudit) {
+      const lTs = Number(localCh.coverageAudit.supplementedAt || localCh.coverageAudit.checkedAt || 0);
+      const rTs = Number(remoteCh.coverageAudit.supplementedAt || remoteCh.coverageAudit.checkedAt || 0);
+      merged.coverageAudit = lTs > rTs ? localCh.coverageAudit : remoteCh.coverageAudit;
+    } else if (localCh.coverageAudit && !remoteCh.coverageAudit) {
+      merged.coverageAudit = localCh.coverageAudit;
+    }
+
+    return { data: merged, localHadExtra: localHadExtra };
+  }
+
   async function applyRestoredPayload(indexData, booksData, legacyChapters, opts) {
     if (!indexData && !booksData) return { ok: false };
     opts = opts || {};
+    const isCloudMerge = opts.source === "auto-boot" || opts.source === "auto-pull" || opts.source === "manual-pull" || !!opts.fromConflict;
+    const localBookUpdatedAtMap = Object.create(null);
+    (state.books || []).forEach(function (b) {
+      if (b && b.id !== undefined) localBookUpdatedAtMap[String(b.id)] = Number(b.updatedAt) || 0;
+    });
     if (indexData && !opts.skipGuard) {
-      const regReasons = detectSyncRegression(indexData);
+      const regReasons = detectSyncRegression(indexData, { isCloudMerge: isCloudMerge });
       if (regReasons.length > 0) {
         const okApply = confirm(
           "偵測到雲端同步將大幅變動本機資料（" + regReasons.join("、") + "）。\n\n按「確定」套用雲端資料（系統已先建立本機時光機還原點）；\n按「取消」保留本機目前資料。"
@@ -3364,26 +3540,57 @@
           state.profile = Object.assign({}, indexData.profile, state.profile);
         }
       }
-      if (Array.isArray(indexData.folders)) state.folders = indexData.folders;
+      if (Array.isArray(indexData.folders)) {
+        let localIdxDirty = false;
+        try { localIdxDirty = !!(DriveSync.dirtyIndex || localStorage.getItem("xstudy_pending_index_sync") === "1"); } catch (e) {}
+        if (isCloudMerge && localIdxDirty) {
+          const fMap = Object.create(null);
+          const mergedFolders = [];
+          indexData.folders.forEach(function (f) {
+            if (f && f.id !== undefined && !fMap[String(f.id)]) { fMap[String(f.id)] = true; mergedFolders.push(f); }
+          });
+          (state.folders || []).forEach(function (f) {
+            if (f && f.id !== undefined && !fMap[String(f.id)]) { fMap[String(f.id)] = true; mergedFolders.push(f); }
+          });
+          state.folders = mergedFolders;
+        } else {
+          state.folders = indexData.folders;
+        }
+      }
       if (Array.isArray(indexData.books)) {
         const remoteBookIds = {};
         indexData.books.forEach(function (b) { if (b && b.id !== undefined) remoteBookIds[String(b.id)] = true; });
-        state.books = state.books.filter(function (b) { return remoteBookIds[String(b.id)]; });
+        state.books = state.books.filter(function (b) {
+          const bid = String(b.id);
+          if (remoteBookIds[bid]) return true;
+          if (isCloudMerge && DriveSync.dirtyBooks && DriveSync.dirtyBooks[bid]) return true;
+          return false;
+        });
         let _clearedDel = false;
+        let _keptLocalDirty = false;
         indexData.books.forEach(function (rB) {
           if (!rB || rB.id === undefined) return;
           const _rid = String(rB.id);
           if (DriveSync.deletedBooks && DriveSync.deletedBooks[_rid]) {
+            if (isCloudMerge) {
+              _keptLocalDirty = true;
+              return;
+            }
             delete DriveSync.deletedBooks[_rid];
             _clearedDel = true;
           }
           const existing = state.books.find(function (b) { return String(b.id) === _rid; });
           if (existing) {
-            Object.assign(existing, rB);
+            if (isCloudMerge) {
+              Object.assign(existing, mergeBookMetaForCloud(existing, rB));
+            } else {
+              Object.assign(existing, rB);
+            }
           } else {
             state.books.push(rB);
           }
         });
+        if (_keptLocalDirty) DriveSync.dirtyIndex = true;
         if (_clearedDel && typeof DriveSync.persistSyncQueue === "function") DriveSync.persistSyncQueue();
         if (state.books.length === 0) {
           state.currentBookId = "";
@@ -3601,16 +3808,42 @@
             keepIdxSet.add(String(cIdx));
             const k = chKey(bid, cIdx);
             cData.posts = sanitizePosts(cData.posts || []);
-            if (!cData.pageImages || Object.keys(cData.pageImages).length === 0) {
-              const prevCh = chapterCache[k] || (await PersistentDB.getChapter(k));
-              if (prevCh && prevCh.pageImages && Object.keys(prevCh.pageImages).length > 0) {
-                cData.pageImages = prevCh.pageImages;
-              } else {
-                cData.pageImages = {};
+            const prevCh = chapterCache[k] || (await PersistentDB.getChapter(k));
+            let finalChData = cData;
+            if (isCloudMerge && prevCh) {
+              const rBookMetaForTs = (indexData && Array.isArray(indexData.books)) ? indexData.books.find(function (b) { return b && String(b.id) === String(bid); }) : null;
+              const mergeRes = mergeChapterDataForCloud(
+                prevCh,
+                cData,
+                localBookUpdatedAtMap[String(bid)] || 0,
+                (rBookMetaForTs && Number(rBookMetaForTs.updatedAt)) || 0
+              );
+              finalChData = mergeRes.data;
+              if (mergeRes.localHadExtra) {
+                const liveB = state.books.find(function (b) { return String(b.id) === String(bid); });
+                if (liveB && Array.isArray(liveB.chapters)) {
+                  const liveCh = findChapterByIdx(liveB, cIdx);
+                  if (liveCh) {
+                    liveCh.status = "ready";
+                    liveCh.postCount = Array.isArray(finalChData.posts) ? finalChData.posts.length : 0;
+                  }
+                }
+                DriveSync.dirtyBooks[String(bid)] = true;
+                DriveSync._dirtySeq[String(bid)] = ((DriveSync._dirtySeq && DriveSync._dirtySeq[String(bid)]) || 0) + 1;
+                DriveSync.dirtyIndex = true;
+                if (typeof DriveSync.persistSyncQueue === "function") DriveSync.persistSyncQueue();
+              }
+            } else {
+              if (!finalChData.pageImages || Object.keys(finalChData.pageImages).length === 0) {
+                if (prevCh && prevCh.pageImages && Object.keys(prevCh.pageImages).length > 0) {
+                  finalChData.pageImages = prevCh.pageImages;
+                } else {
+                  finalChData.pageImages = {};
+                }
               }
             }
-            chapterCache[k] = cData;
-            await PersistentDB.setChapter(k, cData);
+            chapterCache[k] = finalChData;
+            await PersistentDB.setChapter(k, finalChData);
           }
           if (cKeys.length > 0) {
             const rBookMeta = (indexData && Array.isArray(indexData.books)) ? indexData.books.find(function (b) { return b && String(b.id) === String(bid); }) : null;
@@ -6507,7 +6740,7 @@
           DriveSync.hydrated = false;
           DriveSync.setStatus("local");
           if (diag && !silent) diag.innerHTML = "已取消套用，保留本機目前資料";
-          return;
+          return { ok: false, aborted: true };
         }
         const remoteRev = Number((full.index && full.index.syncRev) || 0);
         const sum = full.summary || { updated: Object.keys(full.books || {}).length, skipped: 0 };
@@ -6534,6 +6767,7 @@
           if (!silent) showToast(`同步完成：更新 ${sum.updated} 本，略過 ${sum.skipped} 本未變更`);
         }
         renderTimeMachineUI();
+        return { ok: true, aborted: false, partialFailure: !!(full && full.partialFailure) };
       } else {
         DriveSync.hydrated = true;
         DriveSync.setStatus("synced");
@@ -6544,6 +6778,7 @@
           diag.innerHTML = "雲端下載完成（雲端尚無儲存的教材記錄）";
         }
         if (!silent) showToast("雲端尚無儲存的教材記錄");
+        return { ok: true, aborted: false, partialFailure: false };
       }
     } catch (err) {
       DriveSync.setStatus("local");
@@ -6555,6 +6790,7 @@
         diag.innerHTML = "下載失敗：" + escapeHtml(errMsg);
       }
       if (!silent) showToast("下載失敗：" + errMsg);
+      return { ok: false, error: errMsg };
     } finally {
       drivePullInFlight = false;
     }
@@ -12068,6 +12304,24 @@
       document.addEventListener("scroll", handleHeaderScroll, { passive: true, capture: true });
     }
 
+    // 斷網恢復 online 自動喚醒同步（嚴守 autoSync 與 5000ms 冷卻）
+    if (!window._onlineSyncBound) {
+      window._onlineSyncBound = true;
+      let _lastOnlineSyncAt = 0;
+      window.addEventListener("online", function () {
+        const nowTs = Date.now();
+        if (nowTs - _lastOnlineSyncAt < 5000) return;
+        if (
+          DriveSync.cfg && DriveSync.cfg.connected && DriveSync.cfg.autoSync &&
+          isGDriveLoggedIn() && !drivePullInFlight && !DriveSync.inFlight &&
+          activeGenTask === null && genQueue.length === 0
+        ) {
+          _lastOnlineSyncAt = nowTs;
+          DriveSync.autoCheckRemoteOnBoot();
+        }
+      });
+    }
+
     // 頂端向上滾輪 / 下拉手勢自動載入上一章（移除舊重複章節監聽器，統一由 syncVisibleChapterOnScroll 負責）
     if (!window._prevChGestureBound) {
       window._prevChGestureBound = true;
@@ -14032,7 +14286,8 @@
     return 161;
   }
 
-  function detectSyncRegression(remoteIdx) {
+  function detectSyncRegression(remoteIdx, opts) {
+    const isCloudMerge = !!(opts && opts.isCloudMerge);
     const reasons = [];
     if (!remoteIdx || !Array.isArray(remoteIdx.books) || !Array.isArray(state.books) || state.books.length === 0) {
       return reasons;
@@ -14075,10 +14330,12 @@
     }
     const dirtyMap = (DriveSync && DriveSync.dirtyBooks) || {};
     let unsyncedDropCount = 0;
-    state.books.forEach(function (lb) {
-      const key = String(lb.id);
-      if (!remoteMap[key] && dirtyMap[key]) unsyncedDropCount++;
-    });
+    if (!isCloudMerge) {
+      state.books.forEach(function (lb) {
+        const key = String(lb.id);
+        if (!remoteMap[key] && dirtyMap[key]) unsyncedDropCount++;
+      });
+    }
     if (unsyncedDropCount > 0) {
       reasons.push("本機尚有 " + unsyncedDropCount + " 本未上傳新教材將被移除");
     }

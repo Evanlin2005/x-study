@@ -16,6 +16,7 @@
     "_v125EscBound",
     "_prevChGestureBound",
     "_customDialogBackdropBound",
+    "_onlineSyncBound",
     "_gdriveSilentRenewTimer",
     "_xstudyLogs",
   ];

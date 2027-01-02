@@ -1403,4 +1403,190 @@ module.exports = async function run_sync_storage(h) {
       env.cleanupTimers();
     }
   });
+
+  await runTest("E54. 雙機非即時同步最終一致性（未上傳新書防蒸發、待刪書防復活、分章生成不互蓋、單調欄位保護、衝突有限重推與 online 喚醒）", async () => {
+    // 測試 1：未上傳新書防蒸發 + 待刪書防復活 + manual-import 完整覆蓋對照
+    {
+      const env = createEnv();
+      try {
+        const { api } = env;
+        api.state.books = [
+          { id: "book_local_new", title: "本機新書", updatedAt: 5000, chapters: [{ index: 0, title: "Ch0", status: "ready", postCount: 1 }] },
+          { id: "book_shared", title: "共用書", updatedAt: 1000, chapters: [{ index: 0, title: "Ch0", status: "ready", postCount: 1 }] },
+        ];
+        api.DriveSync.dirtyBooks = { book_local_new: true };
+        api.DriveSync.deletedBooks = { book_deleted: true };
+        api.DriveSync.dirtyIndex = true;
+        await api.applyRestoredPayload(
+          {
+            schemaVersion: 6,
+            syncRev: 5,
+            folders: [],
+            books: [
+              { id: "book_deleted", title: "已刪舊書", updatedAt: 1000, chapters: [] },
+              { id: "book_remote", title: "雲端新書", updatedAt: 4000, chapters: [] },
+            ],
+          },
+          {},
+          null,
+          { source: "auto-pull", skipSnapshot: true, skipGuard: true }
+        );
+        const ids = api.state.books.map((b) => b.id);
+        assert(ids.includes("book_local_new"), "auto-pull 時未上傳新書 book_local_new 絕不得蒸發，實際=" + JSON.stringify(ids));
+        assert(ids.includes("book_remote"), "auto-pull 時須納入雲端新書 book_remote");
+        assert(!ids.includes("book_deleted"), "auto-pull 時待刪書 book_deleted 絕不得復活");
+        assert.strictEqual(api.DriveSync.deletedBooks.book_deleted, true, "待刪標記 deletedBooks.book_deleted 須維持保留");
+
+        // manual-import 對照：完整套用備份（不套用雲端同步留存）
+        await api.applyRestoredPayload(
+          {
+            schemaVersion: 6,
+            syncRev: 1,
+            folders: [],
+            books: [{ id: "book_deleted", title: "還原舊書", updatedAt: 9000, chapters: [] }],
+          },
+          {},
+          null,
+          { source: "manual-import", skipSnapshot: true, skipGuard: true }
+        );
+        assert(api.state.books.some((b) => b.id === "book_deleted"), "manual-import 應正常完整套用備份");
+      } finally {
+        env.cleanupTimers();
+      }
+    }
+
+    // 測試 2：雙機各自生成不同章節 + 同底稿補遺合併 + 整章重生成不混舊文
+    {
+      const env = createEnv();
+      try {
+        const { api } = env;
+        const bid = "bk_ch_merge";
+        api.state.books = [{
+          id: bid, title: "分章合併書", updatedAt: 1000,
+          chapters: [
+            { index: 0, title: "Ch0", status: "ready", postCount: 2 },
+            { index: 1, title: "Ch1", status: "pending", postCount: 0 },
+          ],
+        }];
+        api.chapterCache[bid + "__0"] = {
+          bookId: bid, index: 0, title: "Ch0", rawText: "A原文", pageImages: {},
+          posts: [{ id: "a0", text: "A0" }, { id: "a1", text: "A1" }],
+        };
+        api.chapterCache[bid + "__1"] = {
+          bookId: bid, index: 1, title: "Ch1", rawText: "", pageImages: {}, posts: [],
+        };
+        await api.applyRestoredPayload(
+          {
+            schemaVersion: 6, syncRev: 2, folders: [],
+            books: [{
+              id: bid, title: "分章合併書", updatedAt: 2000,
+              chapters: [
+                { index: 0, title: "Ch0", status: "pending", postCount: 0 },
+                { index: 1, title: "Ch1", status: "ready", postCount: 2 },
+              ],
+            }],
+          },
+          {
+            [bid]: {
+              chaptersData: {
+                "0": { bookId: bid, index: 0, title: "Ch0", rawText: "", pageImages: {}, posts: [] },
+                "1": { bookId: bid, index: 1, title: "Ch1", rawText: "B原文", pageImages: {}, posts: [{ id: "b0", text: "B0" }, { id: "b1", text: "B1" }] },
+              },
+            },
+          },
+          null,
+          { source: "auto-pull", skipSnapshot: true, skipGuard: true }
+        );
+        assert.strictEqual(api.chapterCache[bid + "__0"].posts.length, 2, "Ch0 須保留 A 機 2 則貼文");
+        assert.strictEqual(api.chapterCache[bid + "__1"].posts.length, 2, "Ch1 須取得雲端 2 則貼文");
+        assert.strictEqual(api.state.books[0].chapters[0].status, "ready");
+        assert.strictEqual(api.state.books[0].chapters[1].status, "ready");
+        assert.strictEqual(api.DriveSync.dirtyBooks[bid], true, "本機有額外章節內容時須標記 dirty 待回推");
+
+        // 同底稿補遺合併
+        api.chapterCache[bid + "__0"].posts = [{ id: "p1", text: "底稿" }, { id: "p_sup_a", text: "A補遺" }];
+        await api.applyRestoredPayload(
+          { schemaVersion: 6, syncRev: 3, folders: [], books: [{ id: bid, title: "分章合併書", updatedAt: 3000, chapters: [{ index: 0, title: "Ch0", status: "ready", postCount: 2 }] }] },
+          { [bid]: { chaptersData: { "0": { bookId: bid, index: 0, title: "Ch0", rawText: "原文", pageImages: {}, posts: [{ id: "p1", text: "底稿" }, { id: "p_sup_b", text: "B補遺" }] } } } },
+          null,
+          { source: "auto-pull", skipSnapshot: true, skipGuard: true }
+        );
+        const idsSup = api.chapterCache[bid + "__0"].posts.map((p) => p.id);
+        assert(idsSup.includes("p1") && idsSup.includes("p_sup_a") && idsSup.includes("p_sup_b"), "同底稿補遺合併須同時保留三則貼文，實際=" + JSON.stringify(idsSup));
+
+        // 整章重生成不混舊文
+        api.state.books[0].updatedAt = 3000;
+        api.chapterCache[bid + "__0"].posts = [{ id: "old_1", text: "舊批" }];
+        await api.applyRestoredPayload(
+          { schemaVersion: 6, syncRev: 4, folders: [], books: [{ id: bid, title: "分章合併書", updatedAt: 9000, chapters: [{ index: 0, title: "Ch0", status: "ready", postCount: 2 }] }] },
+          { [bid]: { chaptersData: { "0": { bookId: bid, index: 0, title: "Ch0", rawText: "原文", pageImages: {}, posts: [{ id: "new_1", text: "新1" }, { id: "new_2", text: "新2" }] } } } },
+          null,
+          { source: "auto-pull", skipSnapshot: true, skipGuard: true }
+        );
+        assert.deepStrictEqual(api.chapterCache[bid + "__0"].posts.map((p) => p.id), ["new_1", "new_2"], "整章重生成（無共同 id 且雲端較新）不得混入舊文 old_1");
+      } finally {
+        env.cleanupTimers();
+      }
+    }
+
+    // 測試 3：書本單調欄位與資料夾不倒退
+    {
+      const env = createEnv();
+      try {
+        const { api } = env;
+        api.state.folders = [{ id: "f_local", name: "本機新建夾", icon: "📁" }];
+        api.state.books = [{
+          id: "bk_meta", title: "元資料書", updatedAt: 5000, lastReadAt: 9000, pageOffset: 100,
+          figureIndex: { "fig:1.1": 2 }, chapters: [],
+        }];
+        api.DriveSync.dirtyIndex = true;
+        await api.applyRestoredPayload(
+          {
+            schemaVersion: 6, syncRev: 2,
+            folders: [{ id: "f_remote", name: "雲端夾", icon: "📁" }],
+            books: [{
+              id: "bk_meta", title: "元資料書", updatedAt: 4000, lastReadAt: 3000,
+              figureIndex: { "fig:2.1": 8 }, chapters: [],
+            }],
+          },
+          {},
+          null,
+          { source: "auto-pull", skipSnapshot: true, skipGuard: true }
+        );
+        const bm = api.state.books[0];
+        assert.strictEqual(bm.lastReadAt, 9000, "須保留較新 lastReadAt");
+        assert.strictEqual(bm.pageOffset, 100, "雲端無 pageOffset 時須保留本機手動偏移");
+        assert.strictEqual(bm.figureIndex["fig:1.1"], 2);
+        assert.strictEqual(bm.figureIndex["fig:2.1"], 8);
+        assert(api.state.folders.some((f) => f.id === "f_local") && api.state.folders.some((f) => f.id === "f_remote"), "dirtyIndex 下資料夾須做聯集合併不抹除本機新建資料夾");
+      } finally {
+        env.cleanupTimers();
+      }
+    }
+
+    // 測試 4：autoSync: false 時 online / autoCheckRemoteOnBoot 皆嚴禁呼叫 flush()
+    {
+      const env = createEnv();
+      try {
+        const { api, triggerWindowEvent } = env;
+        let flushCalls = 0;
+        api.DriveSync.cfg.connected = true;
+        api.DriveSync.cfg.autoSync = false;
+        api.DriveSync.hydrated = true;
+        api.DriveSync.dirtyIndex = true;
+        api.setGDriveLoggedIn(true);
+        api.DriveSync.call = async (action) => {
+          if (action === "load_index") return { data: { schemaVersion: 6, syncRev: 1, books: [], folders: [] } };
+          return {};
+        };
+        const origFlush = api.DriveSync.flush;
+        api.DriveSync.flush = async function () { flushCalls++; return origFlush.apply(this, arguments); };
+        await api.DriveSync.autoCheckRemoteOnBoot();
+        await triggerWindowEvent("online");
+        assert.strictEqual(flushCalls, 0, "autoSync: false 時背景路徑嚴禁呼叫 flush()");
+      } finally {
+        env.cleanupTimers();
+      }
+    }
+  });
 };

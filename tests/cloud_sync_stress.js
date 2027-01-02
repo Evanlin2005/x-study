@@ -1175,6 +1175,148 @@ const CASES = [
       assert.strictEqual(errs.length, 0, errs.join(" ; "));
     },
   },
+  {
+    id: "S16",
+    name: "雙機離線分岔（A建新書+生成Ch0 / B生成Ch1+更新lastReadAt）撞版本衝突自動合併與有限重推收斂",
+    async run(browser, url) {
+      const fakeDrive = createFakeGoogleDrive();
+      const t0 = Date.now() - 60000;
+      const tB = Date.now() - 20000;
+      const tA = Date.now() - 10000;
+
+      const makePendingBook = (id, title, updatedAt, extra) => Object.assign({
+        id,
+        title,
+        folderId: "",
+        contentHash: `hash_${id}`,
+        createdAt: t0,
+        updatedAt,
+        bookRev: 1,
+        chapters: [
+          { index: 0, title: "Ch.1 基礎概念", status: "pending", postCount: 0, imageCount: 0 },
+          { index: 1, title: "Ch.2 進階應用", status: "pending", postCount: 0, imageCount: 0 },
+        ],
+      }, extra || {});
+
+      const sharedBase = makePendingBook("book_shared", "共同教材", t0, { lastReadAt: t0 });
+      const baseChapters = {
+        0: { bookId: "book_shared", index: 0, rawText: "Ch0 原文內容".repeat(12), posts: [], pageImages: {} },
+        1: { bookId: "book_shared", index: 1, rawText: "Ch1 原文內容".repeat(12), posts: [], pageImages: {} },
+      };
+      seedCloud(fakeDrive, {
+        books: [sharedBase],
+        chaptersByBook: { book_shared: baseChapters },
+        indexOverrides: { syncRev: 1, updatedAt: t0 },
+      });
+
+      // B 裝置先離線生成 Ch1 + 更新 lastReadAt 並推上雲端（將 syncRev 推進到 2）
+      const sharedB = JSON.parse(JSON.stringify(sharedBase));
+      sharedB.updatedAt = tB;
+      sharedB.lastReadAt = tB;
+      sharedB.chapters[1].status = "ready";
+      sharedB.chapters[1].postCount = 1;
+      const chB = {
+        book_shared__0: { bookId: "book_shared", index: 0, rawText: "Ch0 原文內容".repeat(12), posts: [], pageImages: {} },
+        book_shared__1: {
+          bookId: "book_shared",
+          index: 1,
+          rawText: "Ch1 原文內容".repeat(12),
+          posts: [{ id: "p_s16_b_c1", _bookId: "book_shared", _chIdx: 1, author: "B講師", handle: "@b", avatar: "📘", chapter: "Ch.2 進階應用", text: "B機生成的Ch1貼文", quizzes: [] }],
+          pageImages: {},
+        },
+      };
+      const devB = await createDevice(browser, fakeDrive);
+      try {
+        await seedDevice(devB.page, url, {
+          books: [sharedB],
+          chapters: chB,
+          baseRev: 1,
+          updatedAt: tB,
+          pendingIndex: true,
+          dirtyBooks: { book_shared: true },
+        });
+        await devB.page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await pollUntil(() => (readCloudIndex(fakeDrive) || {}).syncRev >= 2, 10000, "B機先推上雲端 syncRev>=2");
+        await waitIdle(devB, 400, 8000);
+      } finally {
+        await devB.ctx.close();
+      }
+
+      // A 裝置在舊 baseRev=1 下離線生成 Ch0 + 新增 book_a_only
+      const sharedA = JSON.parse(JSON.stringify(sharedBase));
+      sharedA.updatedAt = tA;
+      sharedA.chapters[0].status = "ready";
+      sharedA.chapters[0].postCount = 1;
+      const bookAOnly = makeBook("book_a_only", "A機新書", [0], { updatedAt: tA, bookRev: 1 });
+      const chA = {
+        book_shared__0: {
+          bookId: "book_shared",
+          index: 0,
+          rawText: "Ch0 原文內容".repeat(12),
+          posts: [{ id: "p_s16_a_c0", _bookId: "book_shared", _chIdx: 0, author: "A講師", handle: "@a", avatar: "📘", chapter: "Ch.1 基礎概念", text: "A機生成的Ch0貼文", quizzes: [] }],
+          pageImages: {},
+        },
+        book_shared__1: { bookId: "book_shared", index: 1, rawText: "Ch1 原文內容".repeat(12), posts: [], pageImages: {} },
+        book_a_only__0: makeChaptersMap(bookAOnly, "A新書")[0],
+      };
+
+      const devA = await createDevice(browser, fakeDrive);
+      try {
+        await seedDevice(devA.page, url, {
+          books: [sharedA, bookAOnly],
+          chapters: chA,
+          baseRev: 1,
+          updatedAt: tA,
+          pendingIndex: true,
+          dirtyBooks: { book_shared: true, book_a_only: true },
+        });
+        await devA.page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        // A 觸發同步時會撞上 syncRev=2 衝突 -> 自動拉回合併 -> 有限重推至 syncRev>=3
+        await pollUntil(() => (readCloudIndex(fakeDrive) || {}).syncRev >= 3, 15000, "A機衝突合併後自動重推 syncRev>=3");
+        await waitIdle(devA, 500, 10000);
+
+        const snapA = await readIdb(devA.page);
+        const idsA = snapA.books.map((b) => b.id).sort();
+        assert.deepStrictEqual(idsA, ["book_a_only", "book_shared"], "A機合併後必須同時保留 book_a_only 與 book_shared");
+        const sharedSnapA = snapA.books.find((b) => b.id === "book_shared");
+        assert.strictEqual(sharedSnapA.lastReadAt, tB, "A機必須保留 B 機較新的 lastReadAt");
+        assert.strictEqual((snapA.chapters.book_shared__0.posts || []).length, 1, "A機 Ch0 貼文不得遺失");
+        assert.strictEqual((snapA.chapters.book_shared__1.posts || []).length, 1, "A機必須合併取得 B機 Ch1 貼文");
+        assert.strictEqual(snapA.chapters.book_shared__0.posts[0].id, "p_s16_a_c0");
+        assert.strictEqual(snapA.chapters.book_shared__1.posts[0].id, "p_s16_b_c1");
+        assert.strictEqual(devA.errors.length, 0, "A機不得有 JS 錯誤: " + devA.errors.join("; "));
+      } finally {
+        await devA.ctx.close();
+      }
+
+      // B 機重新打開拉取一次，驗證雙機最終完全收斂
+      const devB2 = await createDevice(browser, fakeDrive);
+      try {
+        await seedDevice(devB2.page, url, {
+          books: [sharedB],
+          chapters: chB,
+          baseRev: 2,
+          updatedAt: tB,
+        });
+        await devB2.page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await pollUntil(async () => {
+          const s = await readIdb(devB2.page);
+          return s.books.some((b) => b.id === "book_a_only") && s.chapters.book_shared__0 && (s.chapters.book_shared__0.posts || []).length === 1;
+        }, 12000, "B機拉齊收斂結果");
+        await waitIdle(devB2, 400, 8000);
+
+        const snapB2 = await readIdb(devB2.page);
+        assert.deepStrictEqual(snapB2.books.map((b) => b.id).sort(), ["book_a_only", "book_shared"], "B機最終須擁有兩本書");
+        const sharedSnapB2 = snapB2.books.find((b) => b.id === "book_shared");
+        assert.strictEqual(sharedSnapB2.lastReadAt, tB, "B機 lastReadAt 不應倒退");
+        assert.strictEqual(snapB2.chapters.book_shared__0.posts[0].id, "p_s16_a_c0", "B機須收到 A機 Ch0");
+        assert.strictEqual(snapB2.chapters.book_shared__1.posts[0].id, "p_s16_b_c1", "B機須保留 B機 Ch1");
+        assert.strictEqual(devB2.errors.length, 0, "B機不得有 JS 錯誤: " + devB2.errors.join("; "));
+      } finally {
+        await devB2.ctx.close();
+      }
+    },
+  },
 ];
 
 async function main() {
