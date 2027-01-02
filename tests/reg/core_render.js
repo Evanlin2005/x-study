@@ -1405,7 +1405,7 @@ module.exports = async function run_core_render(h) {
       assert(evictIds.includes("b_mid"), "總量 420MB 淘汰 b_oldest(100) 後仍為 320MB，須續汰 b_mid");
 
       // 5) 靜態與連動契約檢查
-      assert(htmlSrc.includes("js/pdf_vault.js?v=164"), "index.html 須載入 js/pdf_vault.js?v=164");
+      assert(htmlSrc.includes("js/pdf_vault.js?v=165"), "index.html 須載入 js/pdf_vault.js?v=165");
       assert(swSrc.includes("./js/pdf_vault.js"), "sw.js PRECACHE_ASSETS 須包含 ./js/pdf_vault.js");
       const appCode = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
       assert(appCode.includes("pdfVault.delete(") || appCode.includes("pvDel.delete("), "deleteBookCompletely 須連動呼叫 pdfVault.delete");

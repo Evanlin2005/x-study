@@ -25,10 +25,10 @@
 - **封版後盤點與聲明**：推送後必附「**舊教材處置聲明**」、主動盤點本輪重點是否寫入 `.md`、分享 1–2 條純觀念心法（僅點頭才收進 `CONCEPTS.md`），並於全綠燈斷點提醒是否適合打包換視窗。
 - **跨帳號技能同步**：建立或修改任何自訂技能後，必附可直接複製的跨帳號升級母版。
 
-## 4. 工具鏈、分級測試與現行基準（v164）
-- **現行基準**：`v164`（`schemaVersion: 6`，13 支 `js/*.js` 皆帶 `?v=164`，`sw.js` 為 `// sw-v164`）。
+## 4. 工具鏈、分級測試與現行基準（v165）
+- **現行基準**：`v165`（`schemaVersion: 6`，13 支 `js/*.js` 皆帶 `?v=165`，`sw.js` 為 `// sw-v165`）。
 - **標準工具**：定位與體檢用 `node scripts/code_index.js <關鍵字|--audit>`；一鍵快速審核用 `npm run verify`；升版一律用 `node scripts/bump_version.js <新版號> [--dry-run]`（由 `E31` 守門）。
 - **三級測試節奏**：
   1. 寫碼中：`node --check <檔> && node tests/regression.js --suite=<core_render|sync_storage|gen_queue|arch_guards>`
   2. 單批完工：`npm run verify`（語法全檢＋索引審計＋文件守門＋`npm test` 離線回歸）
-  3. 跨模組／封版前：`npm run test:all`（四軌全量含雙視窗 UI、雙機同步與邊界壓測，高版本鎖 `165`；併發偶發逾時先單跑該軌判真偽）
+  3. 跨模組／封版前：`npm run test:all`（四軌全量含雙視窗 UI、雙機同步與邊界壓測，高版本鎖 `166`；併發偶發逾時先單跑該軌判真偽）
