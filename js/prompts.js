@@ -215,6 +215,9 @@
         ? "【習題章節模式】：本章為課後習題／測驗題組，請歸納核心題型、破題思路、常見陷阱與解題步驟（勿硬套生活迷因，濃縮檔位可合併同題型但不可無故刪除題目）。"
         : "",
       imgHintLine,
+      (Array.isArray(p.crossRefPages) && p.crossRefPages.length > 0
+        ? "【跨章參照附圖】：第 " + p.crossRefPages.join(", ") + " 頁（本章原文提及前章圖表，已自動附圖供對照，可直接於 `sourcePage`/`sourcePages`/`imageGuides` 填入該 PDF 頁號，並於圖說註明出自前章）。"
+        : ""),
       "【教材章節原文】：\n" + String(p.rawText || "").slice(0, 32000),
       "",
       "輸出要求（繁體中文 JSON）：",
@@ -360,9 +363,13 @@
     const omittedSection = (p.includeOmitted && omitted.length > 0)
       ? ("\n\n【一併補生成之主動略過項目】：\n" + omitted.map(function (s, i) { return (i + 1) + ". " + String(s || ""); }).join("\n"))
       : "";
-    const imgHint = candidatePages.length
-      ? ("【已隨附頁面圖片供核對】：第 " + candidatePages.join(", ") + " 頁（僅於必要時設 needsImage=true 並填 sourcePage；跨頁多圖可填 sourcePages 最多 4 頁）")
+    const crossRefPages = Array.isArray(p.crossRefPages) ? p.crossRefPages : [];
+    const crossRefHint = crossRefPages.length
+      ? ("\n【跨章參照附圖】：第 " + crossRefPages.join(", ") + " 頁（本章原文提及前章圖表，已自動附圖供對照，可直接於 `sourcePage`/`sourcePages`/`imageGuides` 填入該 PDF 頁號，並於圖說註明出自前章）。")
       : "";
+    const imgHint = (candidatePages.length
+      ? ("【已隨附頁面圖片供核對】：第 " + candidatePages.join(", ") + " 頁（僅於必要時設 needsImage=true 並填 sourcePage；跨頁多圖可填 sourcePages 最多 4 頁）")
+      : "") + crossRefHint;
     return [
       "你是一位很會說故事、口條流暢自然且精準不漏考點的頂大資深學長姐兼知識推主。",
       "任務：請針對下方「尚未講到的覆蓋率遺漏明細" + (p.includeOmitted && omitted.length > 0 ? "與主動略過項目" : "") + "」，將這些缺漏細節直接轉寫成流暢好讀、風格銜接本章的知識貼文。",
@@ -404,11 +411,19 @@
 
   function buildAiSplitPrompt(params) {
     const p = params || {};
+    const targetCount = parseInt(p.targetCount, 10);
+    const hasExact = !isNaN(targetCount) && targetCount > 0;
+    const introLine = hasExact
+      ? ("你是一位專業的學術教材主編。請閱讀以下從第 " + p.firstP + " 頁到第 " + p.lastP + " 頁的逐頁目錄摘要，依語意與主題邊界將全書剛好切分為 " + targetCount + " 個連續章節，並為每章取一個乾淨精煉的標題。")
+      : ("你是一位專業的學術教材主編。請閱讀以下從第 " + p.firstP + " 頁到第 " + p.lastP + " 頁的逐頁目錄摘要，依語意與主題邊界將全書不遺漏、不重疊地切分為合適的連續章節，並為每章取一個乾淨精煉的標題。");
+    const rule1 = hasExact
+      ? ("1. 必須剛好回傳 " + targetCount + " 個連續章節物件；第 1 章 startPage 必須為 " + p.firstP + "，最後 1 章 endPage 必須為 " + p.lastP + "，相鄰章節須嚴格遞增連續（若某頁上半屬前章、下半屬後章，可共用該交界頁碼）。")
+      : ("1. 第 1 章 startPage 必須為 " + p.firstP + "，最後 1 章 endPage 必須為 " + p.lastP + "，相鄰章節須嚴格遞增連續（若某頁上半屬前章、下半屬後章，可共用該交界頁碼）。");
     return [
-      "你是一位專業的學術教材主編。請閱讀以下從第 " + p.firstP + " 頁到第 " + p.lastP + " 頁的逐頁目錄摘要，依語意與主題邊界將全書不遺漏、不重疊地切分為合適的連續章節，並為每章取一個乾淨精煉的標題。",
+      introLine,
       "【硬性規則】：",
-      "1. 第 1 章 startPage 必須為 " + p.firstP + "，最後 1 章 endPage 必須為 " + p.lastP + "，相鄰章節須嚴格遞增連續且不可重疊或遺漏頁面。",
-      "2. 章節命名一律使用繁體中文（專有名詞可附英文），精煉乾淨且控制在 20 字以內（例如「Ch.1 酵素動力學與抑制機制」）。",
+      rule1,
+      "2. 章節命名一律使用繁體中文（專有名詞可附英文），每章 title 必須是精準乾淨的語意標題且控制在 20 字以內（例如「Ch.1 酵素動力學與抑制機制」），嚴禁沿用頁首雜訊或敷衍編號。",
       "3. 嚴禁包含檔案副檔名（如 .pdf）、頁碼垃圾字或 OCR 亂碼，不可敷衍使用「未命名」「Part 1」。",
       "【教材名稱】：" + (p.title || ""),
       "【逐頁目錄摘要（共 " + p.pageCount + " 頁）】：\n" + (p.digest || ""),

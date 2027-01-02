@@ -2710,9 +2710,121 @@
     return recoveredCount;
   }
 
-  async function ensureChapter(bookId, chIdx) {
+  function findChapterIdxOwningPage(book, pdfPage) {
+    const p = parseInt(pdfPage, 10);
+    if (!book || !Array.isArray(book.chapters) || isNaN(p) || p <= 0) return -1;
+    for (let i = 0; i < book.chapters.length; i++) {
+      const ch = book.chapters[i];
+      if (!ch) continue;
+      const sp = parseInt(ch.startPage, 10);
+      const ep = parseInt(ch.endPage, 10);
+      if (!isNaN(sp) && !isNaN(ep) && p >= sp && p <= ep) {
+        return getChapterIdx(ch, i);
+      }
+    }
+    return -1;
+  }
+
+  async function ensureBookFigureIndex(book) {
+    if (!book || (book.figureIndex && typeof book.figureIndex === "object" && Object.keys(book.figureIndex).length > 0)) return;
+    if (!globalThis.XStudy || !globalThis.XStudy.pdfSplit || typeof globalThis.XStudy.pdfSplit.buildBookFigureIndex !== "function") return;
+    const collectedPages = [];
+    const collectedImgs = {};
+    const chapters = Array.isArray(book.chapters) ? book.chapters : [];
+    let hadMissingChapter = false;
+    for (let i = 0; i < chapters.length; i++) {
+      const ci = getChapterIdx(chapters[i], i);
+      const ck = chKey(book.id, ci);
+      let cached = chapterCache[ck];
+      if (!cached && typeof PersistentDB !== "undefined" && typeof PersistentDB.getChapter === "function") {
+        try { cached = await PersistentDB.getChapter(ck); } catch (e) { cached = null; }
+      }
+      if (!cached) { hadMissingChapter = true; continue; }
+      if (cached.pageImages && typeof cached.pageImages === "object") {
+        Object.keys(cached.pageImages).forEach(function (pk) {
+          collectedImgs[pk] = true;
+        });
+      }
+      const raw = String(cached.rawText || "");
+      const markerRe = /^===\s*\[PAGE\s+(\d+)\]\s*===\s*$/gm;
+      const ms = [];
+      let m;
+      while ((m = markerRe.exec(raw)) !== null) {
+        ms.push({ pageNum: parseInt(m[1], 10), end: markerRe.lastIndex, start: m.index });
+      }
+      for (let j = 0; j < ms.length; j++) {
+        const nextS = j + 1 < ms.length ? ms[j + 1].start : raw.length;
+        const body = raw.slice(ms[j].end, nextS).trim();
+        if (body) collectedPages.push({ pageNum: ms[j].pageNum, text: body, lines: body.split(/\r?\n/), hasVisual: !!collectedImgs[ms[j].pageNum] });
+      }
+    }
+    const builtIdx = globalThis.XStudy.pdfSplit.buildBookFigureIndex(collectedPages, collectedImgs);
+    if (hadMissingChapter && Object.keys(builtIdx).length === 0) return;
+    book.figureIndex = builtIdx;
+  }
+
+  async function collectCrossChapterRefImages(book, ch, data, rawText) {
+    const out = { pages: [], images: Object.create(null), labels: Object.create(null) };
+    if (!book || !ch || !data || !rawText) return out;
+    if (!globalThis.XStudy || !globalThis.XStudy.pdfSplit || typeof globalThis.XStudy.pdfSplit.extractCrossChapterRefPages !== "function") return out;
+    await ensureBookFigureIndex(book);
+    const ownSet = new Set();
+    const sp = parseInt(ch.startPage, 10);
+    const ep = parseInt(ch.endPage, 10);
+    if (!isNaN(sp) && !isNaN(ep)) {
+      for (let p = sp; p <= ep; p++) ownSet.add(p);
+    }
+    Object.keys(data.pageImages || {}).forEach(function (pk) {
+      const n = parseInt(pk, 10);
+      if (!isNaN(n)) ownSet.add(n);
+    });
+    const refPages = globalThis.XStudy.pdfSplit.extractCrossChapterRefPages(rawText, ownSet, book);
+    for (let i = 0; i < refPages.length && out.pages.length < 4; i++) {
+      const pg = refPages[i];
+      const ownerIdx = findChapterIdxOwningPage(book, pg);
+      if (ownerIdx < 0) continue;
+      const ownerData = await ensureChapter(book.id, ownerIdx, { skipCrossRef: true });
+      const url = ownerData && ownerData.pageImages && (ownerData.pageImages[pg] || ownerData.pageImages[String(pg)]);
+      if (!url) continue;
+      const ownerCh = findChapterByIdx(book, ownerIdx);
+      const srcChTitle = (ownerCh && ownerCh.title) || ("第 " + (ownerIdx + 1) + " 章");
+      const ed = formatBookPage(book, pg);
+      out.pages.push(pg);
+      out.images[pg] = url;
+      out.labels[pg] = "【跨章參照圖 P." + pg + (ed ? ("｜書本" + ed) : "") + "（出自「" + srcChTitle + "」）】";
+    }
+    return out;
+  }
+
+  async function prewarmCrossChapterPostImages(bookId, chIdx, chData) {
+    if (!chData || !Array.isArray(chData.posts) || chData.posts.length === 0) return;
+    const book = (state.books || []).find(function (b) { return String(b.id) === String(bookId); });
+    if (!book) return;
+    const ownImgs = chData.pageImages || {};
+    const ownersToLoad = new Set();
+    chData.posts.forEach(function (p) {
+      if (!p || !p.needsImage) return;
+      const pgs = Array.isArray(p.sourcePages) && p.sourcePages.length ? p.sourcePages : (p.sourcePage ? [p.sourcePage] : []);
+      pgs.forEach(function (rawPg) {
+        const pg = parseInt(rawPg, 10);
+        if (isNaN(pg) || pg <= 0) return;
+        if (ownImgs[pg] || ownImgs[String(pg)]) return;
+        const ownerIdx = findChapterIdxOwningPage(book, pg);
+        if (ownerIdx >= 0 && Number(ownerIdx) !== Number(chIdx)) {
+          ownersToLoad.add(ownerIdx);
+        }
+      });
+    });
+    for (const ownerIdx of ownersToLoad) {
+      await ensureChapter(bookId, ownerIdx, { skipCrossRef: true });
+    }
+  }
+
+  async function ensureChapter(bookId, chIdx, opts) {
+    const skipCrossRef = !!(opts && opts.skipCrossRef);
     const k = chKey(bookId, chIdx);
     if (chapterCache[k]) {
+      if (!skipCrossRef) await prewarmCrossChapterPostImages(bookId, chIdx, chapterCache[k]);
       return chapterCache[k];
     }
     const local = await PersistentDB.getChapter(k);
@@ -2720,6 +2832,7 @@
       local.posts = sanitizePosts(local.posts || []);
       local.pageImages = local.pageImages || {};
       chapterCache[k] = local;
+      if (!skipCrossRef) await prewarmCrossChapterPostImages(bookId, chIdx, local);
       return local;
     }
     if (DriveSync.cfg.connected && isGDriveLoggedIn()) {
@@ -2749,6 +2862,7 @@
             if (Object.keys(chapterCache[k].pageImages || {}).length === 0) {
               await recoverBookImagesFromCloud(bookId, true);
             }
+            if (!skipCrossRef) await prewarmCrossChapterPostImages(bookId, chIdx, chapterCache[k]);
             return chapterCache[k];
           }
         }
@@ -2910,10 +3024,20 @@
       });
     }
     const fallbackCap = String(post.imageCaption || "").trim();
+    const bookForImg = (state.books || []).find(function (b) { return String(b.id) === String(bid); }) || null;
     const out = [];
     for (let i = 0; i < pages.length && out.length < 4; i++) {
       const pg = pages[i];
-      const url = ch.pageImages[pg] || ch.pageImages[String(pg)] || null;
+      let url = ch.pageImages[pg] || ch.pageImages[String(pg)] || null;
+      if (!url && bookForImg) {
+        const ownerIdx = findChapterIdxOwningPage(bookForImg, pg);
+        if (ownerIdx >= 0 && Number(ownerIdx) !== Number(cidx)) {
+          const ownerCh = chapterCache[chKey(bid, ownerIdx)];
+          if (ownerCh && ownerCh.pageImages) {
+            url = ownerCh.pageImages[pg] || ownerCh.pageImages[String(pg)] || null;
+          }
+        }
+      }
       if (url) {
         const entry = guideByPage[pg] || null;
         out.push({
@@ -2935,7 +3059,17 @@
       const ch = chapterCache[chKey(bid, cidx)];
       const pNum = parseInt(specificPage, 10);
       if (ch && ch.pageImages && !isNaN(pNum)) {
-        const hit = ch.pageImages[pNum] || ch.pageImages[String(pNum)] || null;
+        let hit = ch.pageImages[pNum] || ch.pageImages[String(pNum)] || null;
+        if (!hit) {
+          const bookForImg = (state.books || []).find(function (b) { return String(b.id) === String(bid); }) || null;
+          const ownerIdx = bookForImg ? findChapterIdxOwningPage(bookForImg, pNum) : -1;
+          if (ownerIdx >= 0 && Number(ownerIdx) !== Number(cidx)) {
+            const ownerCh = chapterCache[chKey(bid, ownerIdx)];
+            if (ownerCh && ownerCh.pageImages) {
+              hit = ownerCh.pageImages[pNum] || ownerCh.pageImages[String(pNum)] || null;
+            }
+          }
+        }
         if (hit) return hit;
       }
     }
@@ -5309,6 +5443,9 @@
           const detectedLabels = (globalThis.XStudy && globalThis.XStudy.pdfSplit && typeof globalThis.XStudy.pdfSplit.detectEditorialPageLabels === "function")
             ? globalThis.XStudy.pdfSplit.detectEditorialPageLabels(pages, pdfPageLabels)
             : null;
+          const figureIndex = (globalThis.XStudy && globalThis.XStudy.pdfSplit && typeof globalThis.XStudy.pdfSplit.buildBookFigureIndex === "function")
+            ? globalThis.XStudy.pdfSplit.buildBookFigureIndex(pages, pageImages)
+            : undefined;
           fileProgressMap[fileKey] = file.name + "：PDF 解析完成（共 " + chs.length + " 章，已擷取 " + captured + " 張圖表）";
           renderParseStatus();
           stagedUploads.push({
@@ -5322,6 +5459,7 @@
             outlineItems: outlineItems,
             pageLabels: detectedLabels && detectedLabels.source === "pdf-labels" ? detectedLabels.labels : undefined,
             detectedPageOffset: detectedLabels && detectedLabels.source === "printed-offset" ? detectedLabels.offset : undefined,
+            figureIndex: figureIndex,
             granularity: 2,
             chapters: chs,
           });
@@ -5365,6 +5503,7 @@
       },
       showToast: showToast,
       openRenameStagedDialog: openRenameStagedDialog,
+      hasApiKey: function () { return !!getEffectiveApiKey(); },
     };
   }
 
@@ -5477,6 +5616,7 @@
         lastP: lastP,
         pageCount: pageEntries.length,
         digest: digest,
+        targetCount: task.targetCount || null,
       });
 
       const res = await callGeminiJSON(prompt, schema, null, {
@@ -5486,6 +5626,9 @@
       if (abortCtrl.signal.aborted) { shouldEnqueue = false; return; }
 
       const builtChapters = validateAndBuildAiSplitChapters(res && res.chapters, pageEntries);
+      if (task.targetCount && task.targetCount > 0 && builtChapters.length !== Number(task.targetCount)) {
+        throw new Error("AI 回傳章節數不符指定章數（預期 " + task.targetCount + "，實際 " + builtChapters.length + "）");
+      }
 
       const liveBook = state.books.find(function (b) {
         return String(b.id) === bookKey && b._aiSplitToken === splitToken;
@@ -5655,6 +5798,9 @@
       if (typeof item.detectedPageOffset === "number" && !isNaN(item.detectedPageOffset)) {
         newBook.detectedPageOffset = item.detectedPageOffset;
       }
+      if (item.figureIndex && typeof item.figureIndex === "object") {
+        newBook.figureIndex = Object.assign({}, item.figureIndex);
+      }
       if (globalThis.XStudy && globalThis.XStudy.pdfSplit && typeof globalThis.XStudy.pdfSplit.recordSplitHabit === "function") {
         const stTotalPages = (Array.isArray(item.pages) && item.pages.length) || item.chapters.reduce(function (s, c) { return Math.max(s, (c && c.endPage) || 1); }, 1);
         const stTotalChars = item.chapters.reduce(function (s, c) { return s + ((c && (c.charCount || (c.rawText ? c.rawText.length : 0))) || 0); }, 0);
@@ -5813,7 +5959,7 @@
     for (let i = 0; i < orderedBooks.length; i++) {
       const b = orderedBooks[i];
       const isPriority = !!b._isPriority;
-      const isManualExact = !!(b._exactChapterCount && b._exactChapterCount > 0);
+      const exactCount = b._exactChapterCount && b._exactChapterCount > 0 ? Number(b._exactChapterCount) : null;
       delete b._isPriority;
       delete b._exactChapterCount;
 
@@ -5825,11 +5971,11 @@
         return acc + cleanLen;
       }, 0);
 
-      if (hasApiKey && !isManualExact && totalBodyChars >= 120 && b.chapters.length > 0) {
+      if (hasApiKey && totalBodyChars >= 120 && b.chapters.length > 0) {
         const token = "ais_" + Date.now() + "_" + i + "_" + Math.random().toString(36).slice(2, 6);
         b._aiSplitToken = token;
         aiSplittingBookIds.add(String(b.id));
-        bgAiTasks.push({ bookId: b.id, isPriority: isPriority, splitToken: token });
+        bgAiTasks.push({ bookId: b.id, isPriority: isPriority, splitToken: token, targetCount: exactCount });
       } else {
         const targetCount = Math.min(2, b.chapters.length);
         const chIndices = [];
@@ -7837,6 +7983,8 @@
 
           const imgPick = selectChapterImagePages(ch, data, rawText);
           const candidatePages = imgPick.selected || [];
+          const supCrossRef = await collectCrossChapterRefImages(book, ch, data, rawText);
+          const supCrossPages = (supCrossRef.pages || []).slice(0, Math.max(0, 24 - candidatePages.length));
           const scannedSet = new Set(Array.isArray(ch.scannedPages) ? ch.scannedPages.map(Number) : []);
           const imageParts = [];
           if (candidatePages.length > 0 && data.pageImages) {
@@ -7857,6 +8005,21 @@
             }));
             compressed.forEach(function (it) { if (it) imageParts.push(it); });
           }
+          if (supCrossPages.length > 0) {
+            const supCrossRes = await Promise.all(supCrossPages.map(async function (p) {
+              const srcUrl = supCrossRef.images[p];
+              if (!srcUrl) return null;
+              let compUrl = srcUrl;
+              try {
+                if (typeof compressImageForAI === "function" && typeof Image !== "undefined") {
+                  const c = await compressImageForAI(srcUrl, 1500, 0.85);
+                  if (c) compUrl = c;
+                }
+              } catch (e) {}
+              return compUrl ? { label: supCrossRef.labels[p] || ("【跨章參照圖 P." + p + "】"), dataUrl: compUrl } : null;
+            }));
+            supCrossRes.forEach(function (it) { if (it) imageParts.push(it); });
+          }
           if (isAborted()) return null;
 
           const supSchema = XS_PROMPTS.buildCoverageSupplementSchema();
@@ -7868,6 +8031,7 @@
             omittedNotes: omittedNotes,
             includeOmitted: includeOmitted,
             candidatePages: candidatePages,
+            crossRefPages: supCrossPages,
           });
 
           setStage("AI 補生成貼文中");
@@ -7891,17 +8055,29 @@
               pid = "sup_" + book.id + "_" + numIdx + "_" + nowTag + "_" + i + "_" + suffix;
             }
             existingIds.add(pid);
-            const validSupPages = Array.isArray(p.sourcePages) ? p.sourcePages.map(function (n) { return parseInt(n, 10); }).filter(function (n) { return !isNaN(n) && n > 0; }) : [];
-            if (!validSupPages.length && p.sourcePage) {
+            const hasSupImgInBook = function (pg) {
+              if (data.pageImages && (data.pageImages[pg] || data.pageImages[String(pg)])) return true;
+              if (supCrossRef && supCrossRef.images && (supCrossRef.images[pg] || supCrossRef.images[String(pg)])) return true;
+              const ownIdx = findChapterIdxOwningPage(book, pg);
+              if (ownIdx >= 0 && Number(ownIdx) !== Number(numIdx)) {
+                const ownCh = chapterCache[chKey(book.id, ownIdx)];
+                if (ownCh && ownCh.pageImages && (ownCh.pageImages[pg] || ownCh.pageImages[String(pg)])) return true;
+              }
+              return false;
+            };
+            const rawSupPages = Array.isArray(p.sourcePages) ? p.sourcePages.map(function (n) { return parseInt(n, 10); }).filter(function (n) { return !isNaN(n) && n > 0; }) : [];
+            if (!rawSupPages.length && p.sourcePage) {
               const spNum = parseInt(p.sourcePage, 10);
-              if (!isNaN(spNum) && spNum > 0) validSupPages.push(spNum);
+              if (!isNaN(spNum) && spNum > 0) rawSupPages.push(spNum);
             }
+            const validSupPages = rawSupPages.filter(hasSupImgInBook);
+            const finalSupPages = validSupPages.length ? validSupPages : rawSupPages;
             const filteredImageGuides = Array.isArray(p.imageGuides)
               ? p.imageGuides
                   .map(function (g) {
                     if (!g || typeof g !== "object") return null;
                     const gp = parseInt(g.page, 10);
-                    if (isNaN(gp) || validSupPages.indexOf(gp) === -1) return null;
+                    if (isNaN(gp) || finalSupPages.indexOf(gp) === -1) return null;
                     return {
                       page: gp,
                       caption: String(g.caption || "").trim(),
@@ -7916,6 +8092,8 @@
               chapter: title,
               _bookId: book.id,
               _chIdx: numIdx,
+              sourcePages: finalSupPages,
+              needsImage: validSupPages.length > 0 && p.needsImage !== false,
               imageGuides: filteredImageGuides,
               isCoverageSupplement: true,
             });
@@ -8311,8 +8489,17 @@
           ? item.sourcePages.map(function (n) { return parseInt(n, 10); }).filter(function (n, i, a) { return !isNaN(n) && n > 0 && a.indexOf(n) === i; }).slice(0, 4)
           : [];
         const sp = parseInt(item.sourcePage, 10) || rawPages[0] || ch.startPage || 1;
-        const validPages = rawPages.filter(function (p) { return !!(data.pageImages && (data.pageImages[p] || data.pageImages[String(p)])); });
-        if (!validPages.length && data.pageImages && (data.pageImages[sp] || data.pageImages[String(sp)])) validPages.push(sp);
+        const hasImgInBook = function (pg) {
+          if (data.pageImages && (data.pageImages[pg] || data.pageImages[String(pg)])) return true;
+          const ownIdx = findChapterIdxOwningPage(book, pg);
+          if (ownIdx >= 0 && Number(ownIdx) !== Number(chIdx)) {
+            const ownCh = chapterCache[chKey(book.id, ownIdx)];
+            if (ownCh && ownCh.pageImages && (ownCh.pageImages[pg] || ownCh.pageImages[String(pg)])) return true;
+          }
+          return false;
+        };
+        const validPages = rawPages.filter(hasImgInBook);
+        if (!validPages.length && hasImgInBook(sp)) validPages.push(sp);
         const finalPages = validPages.length ? validPages : (rawPages.length ? rawPages : [sp]);
         const hasImg = validPages.length > 0;
         return {
@@ -8398,6 +8585,9 @@
 
         const imgPick = selectChapterImagePages(ch, data, rawText);
         const candidatePages = imgPick.selected;
+        const crossRefBundle = await collectCrossChapterRefImages(book, ch, data, rawText);
+        const allowedCrossRefImgs = crossRefBundle.images || {};
+        const crossRefPages = (crossRefBundle.pages || []).slice(0, Math.max(0, 24 - candidatePages.length));
         const scannedSet = new Set(Array.isArray(ch.scannedPages) ? ch.scannedPages.map(Number) : []);
         const effectiveChars = Math.max(cleanBodyLen, imgPages.length * 480);
         const isExerciseCh = /(?:problems|exercises|quick quiz|discussion questions|習題)/i.test(title);
@@ -8439,6 +8629,7 @@
           isScannedOnlyCh: isScannedOnlyCh,
           isExerciseCh: isExerciseCh,
           candidatePages: candidatePages,
+          crossRefPages: crossRefPages,
           skippedPages: imgPick.skipped,
           feedbackTags: feedbackTags,
         });
@@ -8465,6 +8656,23 @@
           if (imgPick.skipped.length > 0 && !opts.silent) {
             showToast("本章含 " + imgPick.allCount + " 張頁圖，已優先送出 24 張關鍵圖；建議重切拆細可完整涵蓋全圖");
           }
+        }
+        if (crossRefPages.length > 0) {
+          const crossResults = await Promise.all(
+            crossRefPages.map(async function (p) {
+              const srcUrl = allowedCrossRefImgs[p];
+              if (!srcUrl) return null;
+              let compUrl = srcUrl;
+              try {
+                if (typeof compressImageForAI === "function" && typeof Image !== "undefined") {
+                  const c = await compressImageForAI(srcUrl, 1500, 0.85);
+                  if (c) compUrl = c;
+                }
+              } catch (e) {}
+              return compUrl ? { label: crossRefBundle.labels[p] || ("【跨章參照圖 P." + p + "】"), dataUrl: compUrl } : null;
+            })
+          );
+          crossResults.forEach(function (it) { if (it) imageParts.push(it); });
         }
         try {
           const streamStartMs = Date.now();

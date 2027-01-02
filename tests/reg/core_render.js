@@ -1153,4 +1153,97 @@ module.exports = async function run_core_render(h) {
       cleanupTimers();
     }
   });
+
+  await runTest("E53. 跨章圖表索引防誤判、跨章參照取圖防遞迴與指定章數走 AI 語意切章守門", async () => {
+    const { api, sandbox, cleanupTimers } = createEnv();
+    try {
+      const pdfSplit = sandbox.XStudy && sandbox.XStudy.pdfSplit;
+      const prompts = sandbox.XStudy && sandbox.XStudy.prompts;
+      assert(pdfSplit && prompts, "pdfSplit 與 prompts 須已載入");
+
+      // 測試 1：圖表索引不誤抓引用句
+      assert.strictEqual(typeof pdfSplit.buildBookFigureIndex, "function", "須匯出 buildBookFigureIndex");
+      const figPages = [
+        { pageNum: 1, text: "Figure 3.2: Glycolysis pathway", lines: ["Figure 3.2: Glycolysis pathway"], hasVisual: true },
+        { pageNum: 2, text: "表 2-1 抑制劑比較", lines: ["表 2-1 抑制劑比較"], hasVisual: true },
+        { pageNum: 3, text: "As shown in Fig. 3.2 and 見表 2-1, the rate drops.", lines: ["As shown in Fig. 3.2 and 見表 2-1, the rate drops."], hasVisual: true },
+      ];
+      const figImgs = { 1: "data:image/png;base64,A", 2: "data:image/png;base64,B", 3: "data:image/png;base64,C" };
+      const figIdx = pdfSplit.buildBookFigureIndex(figPages, figImgs);
+      assert.strictEqual(figIdx["fig:3.2"], 1, "fig:3.2 須精準指向定義頁 1（不得被 P.3 引用句覆寫）");
+      assert.strictEqual(figIdx["table:2-1"], 2, "table:2-1 須精準指向定義頁 2（不得被 P.3 引用句覆寫）");
+
+      // 測試 2：跨章參照抽取含圖號與書本頁碼
+      assert.strictEqual(typeof pdfSplit.extractCrossChapterRefPages, "function", "須匯出 extractCrossChapterRefPages");
+      const bookRef = { figureIndex: { "fig:3.2": 1 }, pageOffset: 100 };
+      const refs = pdfSplit.extractCrossChapterRefPages("詳見 Fig. 3.2 與 p.102，以及本章 p.110。", new Set([10, 11, 12]), bookRef);
+      assert.deepStrictEqual(Array.from(refs), [1, 2], "須精準回傳跨章頁碼 [1, 2] 且排除本章自有頁碼 10，實際=" + JSON.stringify(refs));
+
+      // 測試 3：跨章取圖不重複拷貝 + 雙向不無窮遞迴
+      const bid = "bk_e53_xref";
+      api.state.books = [{
+        id: bid, title: "跨章圖書",
+        chapters: [
+          { index: 0, title: "Ch0", startPage: 1, endPage: 3, status: "ready", postCount: 1 },
+          { index: 2, title: "Ch2", startPage: 10, endPage: 12, status: "ready", postCount: 1 },
+        ],
+      }];
+      api.state.currentBookId = bid;
+      api.state.selectedChapterIdx = 2;
+      const ch0Obj = {
+        bookId: bid, index: 0, title: "Ch0", rawText: "前章",
+        pageImages: { 1: "data:image/png;base64,CH0_P1" },
+        posts: [{ id: "p0_rev", author: "AI", handle: "@ai", sourcePage: 1, sourcePages: [1, 10], needsImage: true, text: "反指 Ch2 P.10" }],
+      };
+      const ch2Obj = {
+        bookId: bid, index: 2, title: "Ch2", rawText: "後章",
+        pageImages: { 10: "data:image/png;base64,CH2_P10" },
+        posts: [{ id: "p2_fwd", author: "AI", handle: "@ai", sourcePage: 10, sourcePages: [10, 1], needsImage: true, text: "引用 Ch0 P.1" }],
+      };
+      await api.PersistentDB.setChapter(bid + "__0", ch0Obj);
+      await api.PersistentDB.setChapter(bid + "__2", ch2Obj);
+      delete api.chapterCache[bid + "__0"];
+      delete api.chapterCache[bid + "__2"];
+
+      const loadedCh2 = await api.ensureChapter(bid, 2);
+      const imgs2 = api.getPostImages(Object.assign({}, loadedCh2.posts[0], { _bookId: bid, _chIdx: 2 }));
+      assert.strictEqual(imgs2.length, 2, "冷快取載入 Ch2 後須同時取回 P.10 與跨章 P.1 兩張圖，實際=" + imgs2.length);
+      assert.strictEqual(loadedCh2.pageImages["1"], undefined, "Ch2 pageImages 不得被重複複製塞入 P.1");
+      assert.strictEqual(loadedCh2.pageImages[1], undefined, "Ch2 pageImages 不得被重複複製塞入 1");
+
+      // 舊書無 figureIndex 且 Ch0 僅存於 PersistentDB（不在 chapterCache）-> 仍須建出 fig:3.2 索引，不得寫死空 {}
+      const oldBid = "bk_e53_cold_idx";
+      const oldBook = {
+        id: oldBid, title: "舊書冷快取",
+        chapters: [
+          { index: 0, title: "Ch0", startPage: 1, endPage: 2, status: "ready", postCount: 1 },
+          { index: 1, title: "Ch1", startPage: 3, endPage: 4, status: "pending", postCount: 0 },
+        ],
+      };
+      await api.PersistentDB.setChapter(oldBid + "__0", {
+        bookId: oldBid, index: 0, title: "Ch0",
+        rawText: "=== [PAGE 1] ===\nFigure 3.2: Allosteric regulation diagram",
+        pageImages: { 1: "data:image/png;base64,OLD_P1" },
+        posts: [],
+      });
+      delete api.chapterCache[oldBid + "__0"];
+      delete api.chapterCache[oldBid + "__1"];
+      await api.ensureBookFigureIndex(oldBook);
+      assert(oldBook.figureIndex && oldBook.figureIndex["fig:3.2"] === 1, "冷快取舊書須自 PersistentDB 建出 fig:3.2 -> 1，實際=" + JSON.stringify(oldBook.figureIndex));
+      assert.strictEqual(api.chapterCache[oldBid + "__0"], undefined, "唯讀掃描不得覆寫寫入 chapterCache");
+
+      // 若本機皆無資料（冷雲端未下載），不得寫死空 {}
+      const emptyBook = { id: "bk_e53_empty", title: "冷雲端書", chapters: [{ index: 0, title: "Ch0", startPage: 1, endPage: 2 }] };
+      await api.ensureBookFigureIndex(emptyBook);
+      assert.strictEqual(emptyBook.figureIndex, undefined, "冷雲端章節皆未下載且索引為空時不得寫死空 {}");
+
+      // 測試 4：指定章數仍走 AI 語意切章
+      const splitPrompt = prompts.buildAiSplitPrompt({ title: "測試書", firstP: 1, lastP: 10, pageCount: 10, digest: "d", targetCount: 4 });
+      assert(splitPrompt.includes("剛好回傳 4 個") || splitPrompt.includes("4 個連續章節"), "buildAiSplitPrompt 帶 targetCount:4 須要求剛好切為 4 章");
+      assert(splitPrompt.includes("共用該交界頁"), "buildAiSplitPrompt 須允許共用交界頁");
+      assert(!appSrc.includes("hasApiKey && !isManualExact && totalBodyChars"), "commitStagedUploads 不得再以 !isManualExact 跳過有 Key 時的 bgAiTasks");
+    } finally {
+      cleanupTimers();
+    }
+  });
 };

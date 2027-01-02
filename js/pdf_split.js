@@ -354,6 +354,117 @@
     return lbl ? ("p." + lbl) : "";
   }
 
+  function buildBookFigureIndex(pages, pageImages) {
+    const idxMap = Object.create(null);
+    const bestScore = Object.create(null);
+    const pageList = Array.isArray(pages) ? pages : [];
+    const hasImgMap = pageImages && typeof pageImages === "object";
+    const leadCaptionRe = /^(?:Figure|Fig\.?|Scheme|Chart|圖)\s*([0-9]+(?:[\.\-–—][0-9A-Za-z]+)?[A-Za-z]?)\b|^(?:Table|Tab\.?|表)\s*([0-9]+(?:[\.\-–—][0-9A-Za-z]+)?[A-Za-z]?)\b/i;
+    const inlineFigRe = /(Figure|Fig\.?|Scheme|Chart|圖|Table|Tab\.?|表)\s*([0-9]+(?:[\.\-–—][0-9A-Za-z]+)?[A-Za-z]?)\b/gi;
+    const refPrefixRe = /(?:see|refer\s+to|shown\s+in|as\s+in|cf\.?|詳見|見|參考|參見|如)\s*$/i;
+
+    const record = function (kind, rawNum, pNum, score) {
+      const normNum = String(rawNum || "").toLowerCase().replace(/[–—]/g, "-");
+      if (!normNum) return;
+      const key = (kind === "table" ? "table:" : "fig:") + normNum;
+      if (bestScore[key] === undefined || score > bestScore[key]) {
+        if (bestScore[key] === undefined && Object.keys(idxMap).length >= 200) return;
+        bestScore[key] = score;
+        idxMap[key] = pNum;
+      }
+    };
+
+    for (let i = 0; i < pageList.length; i++) {
+      const pg = pageList[i];
+      if (!pg) continue;
+      const pNum = parseInt(pg.pageNum, 10) || (i + 1);
+      if (hasImgMap) {
+        if (!(pageImages[pNum] || pageImages[String(pNum)])) continue;
+      } else if (!pg.hasVisual) {
+        continue;
+      }
+      const lines = Array.isArray(pg.lines) ? pg.lines : String(pg.text || "").split(/\r?\n/);
+      for (let li = 0; li < lines.length; li++) {
+        const line = String(lines[li] || "").trim();
+        if (!line) continue;
+        const lm = line.match(leadCaptionRe);
+        if (lm) {
+          if (lm[1]) record("fig", lm[1], pNum, 10);
+          else if (lm[2]) record("table", lm[2], pNum, 10);
+          continue;
+        }
+        inlineFigRe.lastIndex = 0;
+        let m;
+        while ((m = inlineFigRe.exec(line)) !== null) {
+          const prefix = line.slice(Math.max(0, m.index - 16), m.index);
+          if (refPrefixRe.test(prefix)) continue;
+          const isTbl = /^(?:Table|Tab\.?|表)/i.test(m[1]);
+          record(isTbl ? "table" : "fig", m[2], pNum, 3);
+        }
+      }
+    }
+    return idxMap;
+  }
+
+  function _reverseEditorialPageToPdf(book, edNum) {
+    if (!book || isNaN(edNum) || edNum <= 0) return -1;
+    if (typeof book.pageOffset === "number" && !isNaN(book.pageOffset)) {
+      const p = edNum - book.pageOffset;
+      return p >= 1 ? p : -1;
+    }
+    if (book.pageLabels && typeof book.pageLabels === "object") {
+      const targetStr = String(edNum);
+      const keys = Object.keys(book.pageLabels);
+      for (let i = 0; i < keys.length; i++) {
+        if (String(book.pageLabels[keys[i]]).trim() === targetStr) {
+          const p = parseInt(keys[i], 10);
+          if (!isNaN(p) && p >= 1) return p;
+        }
+      }
+    }
+    if (typeof book.detectedPageOffset === "number" && !isNaN(book.detectedPageOffset)) {
+      const p = edNum - book.detectedPageOffset;
+      return p >= 1 ? p : -1;
+    }
+    return edNum;
+  }
+
+  function extractCrossChapterRefPages(rawText, ownPageSet, book) {
+    const txt = String(rawText || "");
+    if (!txt || !book) return [];
+    const own = ownPageSet instanceof Set ? ownPageSet : new Set(Array.isArray(ownPageSet) ? ownPageSet.map(Number) : []);
+    const hits = [];
+    const addPage = function (p) {
+      const n = parseInt(p, 10);
+      if (isNaN(n) || n <= 0 || own.has(n) || hits.indexOf(n) !== -1) return;
+      hits.push(n);
+    };
+
+    if (book.figureIndex && typeof book.figureIndex === "object") {
+      const figRe = /(Figure|Fig\.?|Scheme|Chart|圖|Table|Tab\.?|表)\s*([0-9]+(?:[\.\-–—][0-9A-Za-z]+)?[A-Za-z]?)\b/gi;
+      let m;
+      while ((m = figRe.exec(txt)) !== null) {
+        const isTbl = /^(?:Table|Tab\.?|表)/i.test(m[1]);
+        const normNum = String(m[2] || "").toLowerCase().replace(/[–—]/g, "-");
+        const key = (isTbl ? "table:" : "fig:") + normNum;
+        if (book.figureIndex[key]) addPage(book.figureIndex[key]);
+      }
+    }
+
+    const pageRefRe = /(?:詳見|見|參考|參見|see|refer\s+to|cf\.?)\s*(?:[^。\r\n]{0,18}?)(?:p\.?|pp\.?|page|第)\s*(\d{1,4})/gi;
+    let pm;
+    while ((pm = pageRefRe.exec(txt)) !== null) {
+      const edNum = parseInt(pm[1], 10);
+      if (!isNaN(edNum) && edNum > 0) {
+        const pdfP = _reverseEditorialPageToPdf(book, edNum);
+        if (pdfP > 0) addPage(pdfP);
+      }
+    }
+
+    hits.sort(function (a, b) { return a - b; });
+    return hits.slice(0, 4);
+  }
+
   function formatBookPageRange(book, startP, endP) {
     const s = resolveBookPageLabel(book, startP);
     const e = resolveBookPageLabel(book, endP !== undefined && endP !== null ? endP : startP);
@@ -1069,6 +1180,8 @@
     resolveBookPageLabel: resolveBookPageLabel,
     formatBookPage: formatBookPage,
     formatBookPageRange: formatBookPageRange,
+    buildBookFigureIndex: buildBookFigureIndex,
+    extractCrossChapterRefPages: extractCrossChapterRefPages,
     splitPageByEmptyLines: splitPageByEmptyLines,
     detectChaptersFromPages: detectChaptersFromPages,
     splitPagesIntoExactChapters: splitPagesIntoExactChapters,

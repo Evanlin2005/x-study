@@ -2920,6 +2920,78 @@ const CASES = [
       }
     },
   },
+  {
+    id: "Q36",
+    name: "跨章參照取圖冷啟動預熱、零重複拷貝與編輯頁碼燈箱 p.102 顯示",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser, { width: 390, height: 844 });
+      try {
+        const mkSvg = (color, label) =>
+          "data:image/svg+xml;utf8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="${color}"/><text x="50%" y="50%" fill="#fff" font-size="36" text-anchor="middle">${label}</text></svg>`);
+        const ch0Img2 = mkSvg("#1d9bf0", "CH0_P2");
+
+        const b = makeBook("q36_b", "跨章參照測試書", [0, 1, 2]);
+        b.pageOffset = 100;
+        b.chapters[0].startPage = 1; b.chapters[0].endPage = 3;
+        b.chapters[1].startPage = 4; b.chapters[1].endPage = 9;
+        b.chapters[2].startPage = 10; b.chapters[2].endPage = 12;
+        const chs = makeChapters([b]);
+        chs["q36_b__0"].pageImages = { "2": ch0Img2 };
+        chs["q36_b__0"].posts = [{ id: "q36_p0", author: "AI", handle: "@ai", text: "第 0 章內容" }];
+        chs["q36_b__1"].posts = [{ id: "q36_p1", author: "AI", handle: "@ai", text: "第 1 章內容" }];
+        chs["q36_b__2"].pageImages = {};
+        chs["q36_b__2"].posts = [
+          {
+            id: "q36_p2",
+            author: "AI",
+            handle: "@ai",
+            sourcePage: 2,
+            sourcePages: [2],
+            needsImage: true,
+            imageCaption: "前章機制總圖",
+            imageGuides: [{ page: 2, caption: "前章機制總圖", guide: "此為跨章參照之 P.2 反應路徑。" }],
+            text: "本節延續前章反應路徑，請對照前章機制總圖。",
+          },
+        ];
+
+        await seedDevice(page, url, {
+          books: [b],
+          chapters: chs,
+          localStorage: { xstudy_mute_toasts: "1" },
+          profile: { currentBookId: "q36_b", selectedChapterIdx: 2 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('article.tweet-card[data-post-id="q36_p2"] img.media-img', { state: "visible", timeout: 8000 });
+
+        const imgInfo = await page.evaluate(() => {
+          const img = document.querySelector('article.tweet-card[data-post-id="q36_p2"] img.media-img');
+          return {
+            ok: !!(img && img.complete && img.naturalWidth > 0),
+            w: img ? img.naturalWidth : 0,
+          };
+        });
+        assert.strictEqual(imgInfo.ok, true, "冷啟動直開 Ch2 須直接渲染跨章 P.2 附圖且 naturalWidth > 0，實際=" + JSON.stringify(imgInfo));
+
+        // 確認 Ch2 IndexedDB 未重複拷貝塞入 P.2 圖片
+        const snap = await readIdb(page);
+        const ch2Imgs = (snap.chapters["q36_b__2"] && snap.chapters["q36_b__2"].pageImages) || {};
+        assert.strictEqual(ch2Imgs["2"], undefined, "Ch2 本身不得重複拷貝儲存跨章 P.2 圖片");
+
+        // 點擊跨章附圖開燈箱，驗證頂部顯示 p.102 — 前章機制總圖 與圖說
+        await page.locator('article.tweet-card[data-post-id="q36_p2"] [data-action="open-lightbox"]').click();
+        await page.waitForSelector("#lightbox-modal:not(.hidden)", { state: "visible", timeout: 5000 });
+        const topTxt = (await page.locator(".lightbox-top").textContent()) || "";
+        const guideTxt = (await page.locator("#lightbox-img-guide").textContent()) || "";
+        assert(topTxt.includes("p.102") && topTxt.includes("前章機制總圖"), "燈箱頂部須顯示 p.102 — 前章機制總圖，實際=" + topTxt);
+        assert(guideTxt.includes("此為跨章參照之 P.2 反應路徑"), "燈箱圖說須顯示跨章圖說，實際=" + guideTxt);
+
+        await assertPageHealthy(page);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
 ];
 
 async function main() {

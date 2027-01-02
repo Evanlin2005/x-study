@@ -519,14 +519,18 @@ module.exports = async function run_gen_queue(h) {
       let resolveAiSplit;
       api.setMockCallGemini((prompt) => {
         aiOrder.push(prompt);
-        return new Promise((resolve) => {
-          resolveAiSplit = () => resolve({
-            chapters: [
-              { title: "Ch.1 酵素動力學與抑制機制.pdf", startPage: 1, endPage: 2 },
-              { title: "Ch.2 別構調節與代謝回饋", startPage: 3, endPage: 4 }
-            ]
+        const resp = {
+          chapters: [
+            { title: "Ch.1 酵素動力學與抑制機制.pdf", startPage: 1, endPage: 2 },
+            { title: "Ch.2 別構調節與代謝回饋", startPage: 3, endPage: 4 }
+          ]
+        };
+        if (aiOrder.length === 1) {
+          return new Promise((resolve) => {
+            resolveAiSplit = () => resolve(resp);
           });
-        });
+        }
+        return Promise.resolve(resp);
       });
 
       api.stagedUploads = [
@@ -549,15 +553,19 @@ module.exports = async function run_gen_queue(h) {
       const bookB = api.state.books.find((b) => b.title === "手動章數B");
       assert(bookA && bookB, "兩本教材須已寫入 state.books");
       assert(api.aiSplittingBookIds.has(String(bookA.id)), "第1本在背景 AI 切章期間須受 aiSplittingBookIds 鎖定");
-      assert(!api.aiSplittingBookIds.has(String(bookB.id)), "手動指定 exactChapterCount 的第2本不得進入 AI 切章鎖");
+      assert(api.aiSplittingBookIds.has(String(bookB.id)), "任務卡7B：有 API Key 時手動指定 exactChapterCount 的第2本也須進入 AI 語意切章鎖");
       // 鎖定期間不可先排入舊本地章節
       api.enqueueChapters(bookA.id, [0, 1], { silent: true });
       assert(!enqueuedCalls.some((c) => c.bookTitle === "優先教材A"), "AI 切章鎖定期間不得先排入舊本地章節");
 
-      resolveAiSplit();
+      for (let w = 0; w < 20 && !resolveAiSplit; w++) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      if (resolveAiSplit) resolveAiSplit();
       if (sandbox.__bgAiSplitPromise) await sandbox.__bgAiSplitPromise;
       assert(!api.aiSplittingBookIds.has(String(bookA.id)), "背景 AI 切章完成後須釋放 aiSplittingBookIds 鎖");
-      assert.strictEqual(aiOrder.length, 1, "僅第1本應呼叫 AI 切章，手動章數第2本不可被 AI 重切");
+      assert(!api.aiSplittingBookIds.has(String(bookB.id)), "第2本背景 AI 切章完成／安全退路後須釋放鎖");
+      assert.strictEqual(aiOrder.length, 2, "有 API Key 時兩本教材皆應進入 AI 語意切章（第2本回傳章數不符自動退回原 3 章）");
       assert.strictEqual(bookA.chapters.length, 2, "教材A重切後應變為 2 章");
       assert.strictEqual(bookA.chapters[0].title, "Ch.1 酵素動力學與抑制機制", "章名須去除 .pdf 副檔名並乾淨命名");
       assert.strictEqual(bookA.chapters[1].title, "Ch.2 別構調節與代謝回饋", "第2章名稱須正確更新");

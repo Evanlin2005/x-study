@@ -101,7 +101,14 @@
               '    <button type="button" class="btn btn-ghost" style="padding:4px 8px; font-size:11.5px; color:var(--xblue); white-space:nowrap;" data-action="inline-new-folder" data-sidx="' + sIdx + '">+ 新增資料夾</button>',
               "  </div>",
               '  <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:4px;">圖片模式: ' + escapeHtml(item.imageMode) + " | 已擷取高畫質圖表: " + imgCount + " 張</div>",
-              '  <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:6px;">目前生文密度：<b style="color:var(--xblue);">' + escapeHtml(activeDensityCfg.label) + "</b>（存入後自動依預設密度生文；有填 API Key 時將由背景 AI 語意切章與命名）</div>",
+              '  <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:6px;">目前生文密度：<b style="color:var(--xblue);">' + escapeHtml(activeDensityCfg.label) + "</b>（存入後自動依預設密度生文）</div>",
+              (typeof deps.hasApiKey === "function" && deps.hasApiKey()
+                ? ('  <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:6px;">' +
+                    (item.exactChapterCount && item.exactChapterCount > 0
+                      ? ("匯入後將由 AI 依語意精準切為 " + item.exactChapterCount + " 章並命名")
+                      : "預覽為本機初切，匯入後將自動進行 AI 語意切章與命名") +
+                    "</div>")
+                : ""),
               '  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin:6px 0 6px;">',
               '    <span style="font-size:11.5px; color:var(--text-muted);">手動指定章數（選填，1–' + maxExactCh + "）：</span>",
               '    <div style="display:flex; align-items:center; gap:6px;">',
