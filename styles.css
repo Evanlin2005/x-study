@@ -1269,6 +1269,7 @@
       overflow-x: auto;
       padding-bottom: 4px;
       scrollbar-width: none;
+      flex-shrink: 0;
     }
     .sub-tabs::-webkit-scrollbar { display: none; }
     .sub-tab {
@@ -1731,6 +1732,33 @@ html.dark .book-card.x-list-row:hover { background: rgba(255,255,255,0.03); }
 #library-modal .modal-box { display: flex; flex-direction: column; max-height: 90vh; overflow: hidden; }
 #library-modal .modal-header { flex-shrink: 0; }
 #library-modal .modal-body { display: block; flex: 1 1 auto; overflow-y: auto; min-height: 0; padding: 14px 16px 24px; }
+#chapter-adjust-modal .modal-header { flex-shrink: 0; }
+#chapter-adjust-modal .modal-body { display: block; flex: 1 1 auto; overflow-y: auto; min-height: 0; padding: 14px 16px 24px; }
+
+.post-md-h {
+  font-weight: 800;
+  color: var(--text);
+  margin: 10px 0 4px;
+  line-height: 1.4;
+}
+.post-md-h:first-child { margin-top: 0; }
+.post-md-li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 2px 0;
+  line-height: 1.55;
+}
+.post-md-bullet {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  font-weight: 700;
+  line-height: 1.55;
+}
+.post-md-li-text {
+  flex: 1;
+  min-width: 0;
+}
 #library-modal .folder-bar { flex-shrink: 0; min-height: 38px; margin-bottom: 10px; justify-content: flex-start; padding: 2px 4px; scroll-padding-inline: 4px; }
 
 /* 7. 小測驗樣式與選項代號防斷行 */

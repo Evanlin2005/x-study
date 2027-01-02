@@ -251,6 +251,8 @@
       .replace(/&lt;\/sub&gt;/gi, "</sub>")
       .replace(/&lt;sup&gt;/gi, "<sup>")
       .replace(/&lt;\/sup&gt;/gi, "</sup>")
+      .replace(/^[ \t]*#{1,4}[ \t]+(.+?)[ \t]*$/gm, '<div class="post-md-h">$1</div>')
+      .replace(/^[ \t]*[-*][ \t]+(.+)$/gm, '<div class="post-md-li"><span class="post-md-bullet" aria-hidden="true">•</span><span class="post-md-li-text">$1</span></div>')
       .replace(/\*\*([\s\S]+?)\*\*/g, "<strong>$1</strong>")
       .replace(/(?<!\*)\*([^\s*][^*]*?[^\s*]|[^\s*])\*(?!\*)/g, "<em>$1</em>")
       .replace(/【([^】]+)】/g, "<strong>$1</strong>");
@@ -261,7 +263,10 @@
     });
 
     // 必須在展開 KaTeX SVG/MathML 之前將正文換行轉為 <br>，防止破壞 <svg><path d="..."> 內建換行
-    highlighted = highlighted.replace(/\r?\n/g, "<br>");
+    highlighted = highlighted
+      .replace(/\r?\n(?=<div class="post-md-(?:h|li)")/g, "")
+      .replace(/(<\/div>)\r?\n/g, "$1")
+      .replace(/\r?\n/g, "<br>");
 
     const katexObj = global.katex || (typeof window !== "undefined" ? window.katex : undefined);
     mathStore.forEach(function (item, idx) {

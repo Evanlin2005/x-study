@@ -3220,6 +3220,169 @@ const CASES = [
       }
     },
   },
+
+  {
+    id: "Q38",
+    name: "章節管理頂部分頁零裁切、重繪維持捲動位置與貼文無裸露 Markdown 符號",
+    async run(browser, url) {
+      const { ctx, page, errors } = await createPageCtx(browser, { width: 390, height: 844 });
+      try {
+        const books = [{
+          id: "q38_b",
+          title: "章節管理捲動測試書",
+          folderId: "",
+          imageMode: "none",
+          totalPages: 40,
+          chapters: Array.from({ length: 16 }, (_, i) => ({
+            index: i,
+            title: "第 " + (i + 1) + " 章：測試單元 " + (i + 1),
+            startPage: i * 2 + 1,
+            endPage: i * 2 + 2,
+            status: "ready",
+            postCount: 1,
+            coveragePercent: 80,
+            coverageMissingCount: 1,
+          })),
+        }];
+        const chs = {};
+        for (let i = 0; i < 16; i++) {
+          chs["q38_b__" + i] = {
+            bookId: "q38_b",
+            index: i,
+            title: "第 " + (i + 1) + " 章：測試單元 " + (i + 1),
+            rawText: "測試原文第 " + (i + 1) + " 章",
+            posts: [{
+              id: "q38_p" + i,
+              author: "推學助教",
+              handle: "@xstudy",
+              avatar: "🎓",
+              chapter: "單元 " + (i + 1),
+              text: i === 0
+                ? "### 一、第一段：疾病易感期\n* **第一級**：高風險族群預防\n* 第二級：早期篩檢\n公式 $2 * 3 = 6$ 保留"
+                : "第 " + (i + 1) + " 章測試貼文內容",
+              threads: [],
+              quizzes: [],
+            }],
+            coverageAudit: {
+              percent: 80,
+              missingDetails: [{ page: "P." + (i * 2 + 1), topic: "遺漏細節 " + (i + 1), detail: "須補充說明" }],
+              omittedNotes: [],
+            },
+          };
+        }
+        await seedDevice(page, url, {
+          books,
+          chapters: chs,
+          localStorage: { xstudy_mute_toasts: "0" },
+          profile: { currentBookId: "q38_b", selectedChapterIdx: 0 },
+        });
+        await page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('article.tweet-card[data-post-id="q38_p0"]', { state: "visible", timeout: 8000 });
+
+        // a) 既有貼文肉眼可見文字不含裸露 ### 或行首 * 
+        const postText = await page.locator('article.tweet-card[data-post-id="q38_p0"] .tweet-text').innerText();
+        assert(!postText.includes("###"), "主頁貼文可見文字不得殘留 ###，實際=" + postText);
+        assert(!/(?:^|\n)[ \t]*\*[ \t]+/m.test(postText), "主頁貼文可見文字不得殘留行首 * ，實際=" + postText);
+        assert(postText.includes("第一級") && postText.includes("高風險族群預防") && postText.includes("第二級"), "貼文內容須完整顯示");
+
+        // b) 打開章節管理，檢查 .sub-tabs 與每顆 .sub-tab 完整可視零裁切
+        await page.locator('.tab-btn[data-tab="chapters"]').click();
+        await page.locator('button[data-action="open-chapter-resplit"]').first().waitFor({ state: "visible", timeout: 5000 });
+        await page.locator('button[data-action="open-chapter-resplit"]').first().click();
+        await page.waitForSelector("#chapter-adjust-modal:not(.hidden)", { timeout: 5000 });
+
+        const checkTabsVisible = async (phase) => {
+          const info = await page.evaluate(() => {
+            const modal = document.querySelector("#chapter-adjust-modal .modal-box");
+            const header = document.querySelector("#chapter-adjust-modal .modal-header");
+            const tabsWrap = document.querySelector("#chapter-adjust-modal .sub-tabs");
+            const btns = Array.from(document.querySelectorAll("#chapter-adjust-modal .sub-tab"));
+            return {
+              modal: modal ? modal.getBoundingClientRect().toJSON() : null,
+              header: header ? header.getBoundingClientRect().toJSON() : null,
+              tabsWrap: tabsWrap ? tabsWrap.getBoundingClientRect().toJSON() : null,
+              btns: btns.map((b) => ({ text: b.textContent.trim(), rect: b.getBoundingClientRect().toJSON() })),
+            };
+          });
+          assert(info.tabsWrap && info.btns.length >= 2, phase + " 須有至少 2 顆 .sub-tab");
+          assert(info.tabsWrap.height >= 28, phase + " .sub-tabs 高度不得被壓扁: " + JSON.stringify(info.tabsWrap));
+          for (const b of info.btns) {
+            assert(b.rect.height >= 28, phase + " 按鈕「" + b.text + "」高度不足: " + JSON.stringify(b.rect));
+            assert(b.rect.top >= info.header.bottom - 1, phase + " 按鈕「" + b.text + "」被 header 蓋住: " + JSON.stringify({ btnTop: b.rect.top, headerBottom: info.header.bottom }));
+            assert(b.rect.bottom <= info.modal.bottom, phase + " 按鈕「" + b.text + "」超出彈窗底緣: " + JSON.stringify({ btnBottom: b.rect.bottom, modalBottom: info.modal.bottom }));
+          }
+        };
+        await checkTabsVisible("調整切分分頁");
+
+        // 切換到「覆蓋率與補遺」並再驗分頁列零裁切
+        await page.locator('#chapter-adjust-modal .sub-tab[data-tab="coverage"]').click();
+        await page.waitForSelector('#chapter-adjust-modal-body[data-active-tab="coverage"]', { timeout: 4000 });
+        await checkTabsVisible("覆蓋率與補遺分頁");
+
+        // c) 覆蓋率清單向下捲動 > 120px，點擊勾選框觸發重繪後 scrollTop 保持原位（誤差 <= 16px）
+        const scrolled = await page.evaluate(() => {
+          const body = document.getElementById("chapter-adjust-modal-body");
+          const covList = Array.from(body.querySelectorAll("div")).find((d) => {
+            const st = getComputedStyle(d);
+            return (st.overflowY === "auto" || st.overflowY === "scroll") && d.scrollHeight > d.clientHeight + 80;
+          });
+          if (covList) {
+            covList.scrollTop = 260;
+            return { kind: "inner", before: covList.scrollTop };
+          }
+          body.scrollTop = 260;
+          return { kind: "body", before: body.scrollTop };
+        });
+        assert(scrolled.before > 120, "測試前置：須能向下捲動超過 120px，實際=" + JSON.stringify(scrolled));
+
+        // 真實點擊可視勾選框觸發重繪
+        const targetCheckbox = page.locator('#chapter-adjust-modal-body input[data-action="cov-mgr-sup-check"][data-ch="5"]');
+        await targetCheckbox.scrollIntoViewIfNeeded();
+        const beforeClickTop = await page.evaluate((kind) => {
+          const body = document.getElementById("chapter-adjust-modal-body");
+          if (kind === "inner") {
+            const covList = Array.from(body.querySelectorAll("div")).find((d) => {
+              const st = getComputedStyle(d);
+              return (st.overflowY === "auto" || st.overflowY === "scroll") && d.scrollHeight > d.clientHeight + 80;
+            });
+            return covList ? covList.scrollTop : 0;
+          }
+          return body.scrollTop;
+        }, scrolled.kind);
+        assert(beforeClickTop > 120, "點擊前捲動位置須 > 120px，實際=" + beforeClickTop);
+
+        await targetCheckbox.click();
+        await page.waitForTimeout(80);
+        const afterClickTop = await page.evaluate((kind) => {
+          const body = document.getElementById("chapter-adjust-modal-body");
+          if (kind === "inner") {
+            const covList = Array.from(body.querySelectorAll("div")).find((d) => {
+              const st = getComputedStyle(d);
+              return (st.overflowY === "auto" || st.overflowY === "scroll") && d.scrollHeight > d.clientHeight + 80;
+            });
+            return covList ? covList.scrollTop : 0;
+          }
+          return body.scrollTop;
+        }, scrolled.kind);
+        assert(Math.abs(afterClickTop - beforeClickTop) <= 16, "重繪後 scrollTop 須保持原位（誤差 <= 16px）: before=" + beforeClickTop + ", after=" + afterClickTop);
+
+        // 負例：切換到另一分頁後，scrollTop 須歸零回到頂部
+        await page.locator('#chapter-adjust-modal .sub-tab[data-tab="resplit"]').click();
+        await page.waitForSelector('#chapter-adjust-modal-body[data-active-tab="resplit"]', { timeout: 4000 });
+        const afterTabSwitchTop = await page.evaluate(() => {
+          const body = document.getElementById("chapter-adjust-modal-body");
+          return body ? body.scrollTop : -1;
+        });
+        assert.strictEqual(afterTabSwitchTop, 0, "切換分頁後外層 scrollTop 須歸零，實際=" + afterTabSwitchTop);
+
+        await closeModalIfOpen(page, "chapter-adjust-modal");
+        await assertPageHealthy(page);
+        assert.strictEqual(errors.length, 0, "JS 錯誤: " + errors.join(" | "));
+      } finally {
+        await ctx.close();
+      }
+    },
+  },
 ];
 
 async function main() {

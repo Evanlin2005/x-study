@@ -1472,4 +1472,51 @@ module.exports = async function run_core_render(h) {
       cleanupTimers();
     }
   });
+
+  await runTest("E58. 貼文 Markdown 符號（### / * ）安全渲染與數學公式防誤傷契約", async () => {
+    const { sandbox, cleanupTimers } = createEnv();
+    try {
+      const pr = sandbox.XStudy && sandbox.XStudy.postRender;
+      assert(pr && typeof pr.renderHighlightText === "function", "xs.postRender.renderHighlightText 須已匯出");
+
+      // 正例：### / ## / * / - 皆轉為乾淨結構化標題與清單項，保留粗體與文字
+      const mdInput = [
+        "### 一、第一段：疾病易感期",
+        "## 關鍵機制",
+        "* **第一級**：內容說明",
+        "* 第二級：項目內容",
+        "- 補充條列：細節",
+      ].join("\n");
+      const outPos = pr.renderHighlightText(mdInput);
+      const plainPos = outPos.replace(/<[^>]+>/g, "\n").replace(/\n+/g, "\n");
+      assert(!outPos.includes("###"), "輸出 HTML 不得殘留裸露 ###，實際=" + outPos);
+      assert(!outPos.includes("## "), "輸出 HTML 不得殘留裸露 ## ，實際=" + outPos);
+      assert(!/(?:^|\n)[ \t]*\*[ \t]+/m.test(plainPos), "輸出純文字不得殘留行首 * ，實際=" + plainPos);
+      assert(outPos.includes("post-md-h"), "標題行須轉為 .post-md-h 樣式元素，實際=" + outPos);
+      assert(outPos.includes("<strong>第一級</strong>"), "清單內的 **第一級** 粗體須完好保留，實際=" + outPos);
+      assert(outPos.includes("一、第一段：疾病易感期") && outPos.includes("關鍵機制") && outPos.includes("第二級：項目內容") && outPos.includes("補充條列：細節"), "所有標題與項目文字須完整保留");
+
+      // 負例：數學公式內的 * 原封不動保留不被誤轉
+      const prevKatex = sandbox.katex;
+      const mathCalls = [];
+      try {
+        sandbox.katex = {
+          renderToString(expr) {
+            mathCalls.push(expr);
+            return '<span class="katex-mock">' + expr + "</span>";
+          },
+        };
+        const mathInput = "行內公式 $2 * 3 = 6$ 與獨立公式\n$$x * y$$\n以及 *斜體* 與 **粗體**。";
+        const outNeg = pr.renderHighlightText(mathInput);
+        assert(mathCalls.some((e) => e.includes("2 * 3 = 6")), "行內公式 $2 * 3 = 6$ 內的 * 須原封不動保留: " + JSON.stringify(mathCalls));
+        assert(mathCalls.some((e) => e.includes("x * y")), "獨立公式 $$x * y$$ 內的 * 須原封不動保留: " + JSON.stringify(mathCalls));
+        assert(outNeg.includes("<em>斜體</em>"), "行內 *斜體* 須維持正常渲染，實際=" + outNeg);
+        assert(outNeg.includes("<strong>粗體</strong>"), "行內 **粗體** 須維持正常渲染，實際=" + outNeg);
+      } finally {
+        sandbox.katex = prevKatex;
+      }
+    } finally {
+      cleanupTimers();
+    }
+  });
 };

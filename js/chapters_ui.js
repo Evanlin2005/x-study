@@ -493,6 +493,8 @@
     let targetYCount = 3;
     let trimNotice = "";
     let activeMgrTab = "resplit"; // "resplit" | "coverage"
+    let lastRenderedTab = null;
+    let lastRenderedBookId = null;
     const expandedCovSet = new Set();
     const supCheckMap = Object.create(null); // chIdx -> boolean (initialized lazily)
     const omitCheckMap = Object.create(null); // chIdx -> boolean
@@ -574,6 +576,18 @@
     }
 
     function renderModalContent() {
+      const curBookId = String(book.id);
+      const keepScroll = (lastRenderedBookId === curBookId && lastRenderedTab === activeMgrTab);
+      const prevBodyScrollTop = keepScroll ? body.scrollTop : 0;
+      const prevInnerScroll = {};
+      if (keepScroll) {
+        const scrollers = body.querySelectorAll("[data-ch-scroll]");
+        for (let si = 0; si < scrollers.length; si++) {
+          const sk = scrollers[si].getAttribute("data-ch-scroll");
+          if (sk) prevInnerScroll[sk] = scrollers[si].scrollTop;
+        }
+      }
+
       body.dataset.activeTab = activeMgrTab;
       const chapters = book.chapters;
       const selArr = Array.from(selectedSet).sort(function (a, b) { return a - b; });
@@ -642,7 +656,7 @@
         if (readyList.length === 0) {
           html += '<div style="font-size:13px; color:var(--text-muted); padding:16px 0; text-align:center;">本書尚無已生成章節可供覆蓋率體檢。</div>';
         } else {
-          html += '<div style="display:flex; flex-direction:column; gap:8px; max-height:52vh; overflow-y:auto; padding-right:2px;">';
+          html += '<div data-ch-scroll="cov-list" style="display:flex; flex-direction:column; gap:8px; max-height:52vh; overflow-y:auto; padding-right:2px;">';
           let selectedSupCount = 0;
           readyList.forEach(function (it) {
             const cIdx = it.chIdx;
@@ -718,6 +732,15 @@
         }
 
         body.innerHTML = html;
+        lastRenderedBookId = curBookId;
+        lastRenderedTab = activeMgrTab;
+        body.scrollTop = prevBodyScrollTop;
+        if (keepScroll) {
+          const covScroller = body.querySelector('[data-ch-scroll="cov-list"]');
+          if (covScroller && prevInnerScroll["cov-list"] !== undefined) {
+            covScroller.scrollTop = prevInnerScroll["cov-list"];
+          }
+        }
         return;
       }
 
@@ -729,7 +752,7 @@
       html += '<button type="button" class="btn btn-ghost" style="font-size:11.5px; padding:2px 8px; min-height:auto;" data-action="ch-select-current">僅選目前章節</button>';
       html += "</div></div>";
 
-      html += '<div style="max-height:180px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; border:1px solid var(--border); padding:8px; border-radius:8px;">';
+      html += '<div data-ch-scroll="resplit-list" style="max-height:180px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; border:1px solid var(--border); padding:8px; border-radius:8px;">';
       chapters.forEach(function (ch, idx) {
         const chIdx = resolveChapterIdx(deps, ch, idx);
         const cache = chapterCache[chKey(book.id, chIdx)];
@@ -806,6 +829,15 @@
       html += '<button type="button" class="btn btn-ghost" style="padding:3px 10px; font-size:12px; min-height:auto;" data-action="clear-book-page-offset">清除</button>';
       html += '</div></div>';
       body.innerHTML = html;
+      lastRenderedBookId = curBookId;
+      lastRenderedTab = activeMgrTab;
+      body.scrollTop = prevBodyScrollTop;
+      if (keepScroll) {
+        const resplitScroller = body.querySelector('[data-ch-scroll="resplit-list"]');
+        if (resplitScroller && prevInnerScroll["resplit-list"] !== undefined) {
+          resplitScroller.scrollTop = prevInnerScroll["resplit-list"];
+        }
+      }
     }
 
     renderModalContent();
