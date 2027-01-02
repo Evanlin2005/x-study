@@ -4,6 +4,8 @@ function createFakeGoogleDrive(options) {
   const opts = options || {};
   let seq = 0;
   let files = [];
+  const resumableSessions = new Map();
+  let deleteCount = 0;
   const faults = {
     listFailRemaining: 0,
     getFailByName: {}, // name -> remaining count
@@ -105,6 +107,69 @@ function createFakeGoogleDrive(options) {
       return jsonResponse(200, payload);
     }
 
+    // Resumable upload init (POST /upload/drive/v3/files?uploadType=resumable or PATCH /upload/drive/v3/files/{id}?uploadType=resumable)
+    if (pathname.startsWith("/upload/drive/v3/files") && parsed.searchParams.get("uploadType") === "resumable") {
+      let meta = {};
+      try { meta = JSON.parse(String(body || "{}")); } catch (_) {}
+      const patchMatch = /^\/upload\/drive\/v3\/files\/([^/]+)$/.exec(pathname);
+      const sessId = nextId("sess");
+      const sessionUri = "https://www.googleapis.com/upload/resumable/" + sessId;
+      resumableSessions.set(sessId, {
+        existingId: patchMatch ? decodeURIComponent(patchMatch[1]) : "",
+        meta: meta,
+      });
+      return {
+        ok: true,
+        status: 200,
+        headers: { Location: sessionUri, location: sessionUri },
+        text: async () => "",
+        json: async () => ({}),
+      };
+    }
+
+    // Resumable upload PUT chunk/body
+    const resSessMatch = /^\/upload\/resumable\/([^/]+)$/.exec(pathname);
+    if (method === "PUT" && resSessMatch) {
+      const sessId = decodeURIComponent(resSessMatch[1]);
+      const sess = resumableSessions.get(sessId);
+      if (!sess) return jsonResponse(404, { error: { code: 404, message: "Upload session not found" } });
+      const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body || ""), "binary");
+      const rangeHdr = headers["Content-Range"] || headers["content-range"] || "";
+      const rangeMatch = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(rangeHdr);
+      if (rangeMatch && Number(rangeMatch[2]) + 1 < Number(rangeMatch[3])) {
+        sess.chunks = sess.chunks || [];
+        sess.chunks.push(buf);
+        return { ok: false, status: 308, text: async () => "", json: async () => ({}) };
+      }
+      const fullBuf = sess.chunks ? Buffer.concat(sess.chunks.concat([buf])) : buf;
+      resumableSessions.delete(sessId);
+      if (sess.existingId) {
+        const existing = files.find((f) => f.id === sess.existingId);
+        if (existing) {
+          existing.content = fullBuf.toString("binary");
+          existing.rawBuffer = fullBuf;
+          existing.size = fullBuf.length;
+          existing.trashed = false;
+          existing.modifiedTime = new Date().toISOString();
+          return jsonResponse(200, cloneFile(existing));
+        }
+      }
+      const created = {
+        id: nextId("file"),
+        name: sess.meta.name || "upload.pdf",
+        mimeType: sess.meta.mimeType || "application/pdf",
+        parents: Array.isArray(sess.meta.parents) ? sess.meta.parents.slice() : [],
+        trashed: false,
+        content: fullBuf.toString("binary"),
+        rawBuffer: fullBuf,
+        size: fullBuf.length,
+        createdTime: new Date().toISOString(),
+        modifiedTime: new Date().toISOString(),
+      };
+      files.push(created);
+      return jsonResponse(200, cloneFile(created));
+    }
+
     // Multipart upload (POST /upload/drive/v3/files or PATCH /upload/drive/v3/files/{id})
     if (pathname.startsWith("/upload/drive/v3/files") && parsed.searchParams.get("uploadType") === "multipart") {
       const { meta, content } = parseMultipart(body, headers["Content-Type"] || headers["content-type"] || "");
@@ -195,6 +260,18 @@ function createFakeGoogleDrive(options) {
             faults.corruptJsonByName[target.name] -= 1;
             return jsonResponse(200, "{corrupt_json");
           }
+          if (target.rawBuffer || target.mimeType === "application/pdf") {
+            const outBuf = target.rawBuffer || Buffer.from(target.content || "", "binary");
+            return {
+              ok: true,
+              status: 200,
+              isBinary: true,
+              contentType: target.mimeType || "application/pdf",
+              buffer: outBuf,
+              text: async () => outBuf.toString("binary"),
+              json: async () => ({}),
+            };
+          }
           return jsonResponse(200, target.content || "");
         }
         return jsonResponse(200, cloneFile(target));
@@ -210,6 +287,7 @@ function createFakeGoogleDrive(options) {
       }
 
       if (method === "DELETE") {
+        deleteCount += 1;
         files = files.filter((f) => f.id !== fid);
         return jsonResponse(204, "");
       }
@@ -260,8 +338,13 @@ function createFakeGoogleDrive(options) {
       const found = files.find((f) => !f.trashed && f.name === name && (!folderId || f.parents.includes(folderId)));
       return found ? found.content : null;
     },
+    getDeleteCount() {
+      return deleteCount;
+    },
     reset() {
       files = [];
+      resumableSessions.clear();
+      deleteCount = 0;
       seq = 0;
       faults.listFailRemaining = 0;
       faults.getFailByName = {};

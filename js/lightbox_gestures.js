@@ -103,8 +103,18 @@
       if (!activeImg || !slideStage || !overlay) return;
 
       try {
+        if (typeof pdfVault.isDownloading === "function" && pdfVault.isDownloading(book.id)) {
+          setVectorStatus("高清下載中…");
+          return;
+        }
         const doc = await pdfVault.acquireDoc(book.id, deps && deps.ensurePdfJs);
-        if (mySeq !== _lbVecSeq || !doc) return;
+        if (mySeq !== _lbVecSeq) return;
+        if (!doc) {
+          if (typeof pdfVault.isDownloading === "function" && pdfVault.isDownloading(book.id)) {
+            setVectorStatus("高清下載中…");
+          }
+          return;
+        }
         const modalNow = document.getElementById("lightbox-modal");
         if (!modalNow || modalNow.classList.contains("hidden") || !stage._lb || stage._lb.scale < 1.6) return;
 
@@ -825,11 +835,20 @@
     guideEl.style.display = isHidden ? "block" : "none";
   }
 
+  function retryVectorRender() {
+    const modal = typeof document !== "undefined" ? document.getElementById("lightbox-modal") : null;
+    if (!modal || modal.classList.contains("hidden")) return;
+    const stage = document.querySelector(".lightbox-stage");
+    if (!stage || !stage._lb || (Number(stage._lb.scale) || 1) < 1.6) return;
+    scheduleVectorRender();
+  }
+
   XS.lightbox = {
     clampPanValue: clampPanValue,
     isZoomedScale: isZoomedScale,
     openLightbox: openLightbox,
     toggleLightboxGuide: toggleLightboxGuide,
     resetVectorOverlay: resetVectorOverlay,
+    retryVectorRender: retryVectorRender,
   };
 })(globalThis);

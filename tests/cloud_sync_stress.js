@@ -208,19 +208,34 @@ async function createDevice(browser, fakeDrive, opts) {
       const handled = await state.interceptor(route, req, fakeDrive);
       if (handled) return;
     }
+    const rawPostBuf = typeof req.postDataBuffer === "function" ? req.postDataBuffer() : null;
+    const isPdfPut = req.method().toUpperCase() === "PUT" && req.url().includes("/upload/resumable/");
     const resp = await fakeDrive.fetch(req.url(), {
       method: req.method(),
       headers: req.headers(),
-      body: req.postData() || "",
+      body: isPdfPut && rawPostBuf ? rawPostBuf : (req.postData() || ""),
     });
     if (resp.status === 204) {
       await route.fulfill({ status: 204 });
+      return;
+    }
+    const fulfillHeaders = Object.assign({
+      "access-control-expose-headers": "Location",
+    }, resp.headers || {});
+    if (resp.isBinary && resp.buffer) {
+      await route.fulfill({
+        status: resp.status,
+        contentType: resp.contentType || "application/pdf",
+        headers: fulfillHeaders,
+        body: resp.buffer,
+      });
       return;
     }
     const text = await resp.text();
     await route.fulfill({
       status: resp.status,
       contentType: "application/json; charset=utf-8",
+      headers: fulfillHeaders,
       body: text,
     });
   });
@@ -1314,6 +1329,176 @@ const CASES = [
         assert.strictEqual(devB2.errors.length, 0, "B機不得有 JS 錯誤: " + devB2.errors.join("; "));
       } finally {
         await devB2.ctx.close();
+      }
+    },
+  },
+  {
+    id: "S17",
+    name: "雙機獨立 PDF 雲端分塊同步、切書自動下載即時升級燈箱與刪書進垃圾桶",
+    async run(browser, url) {
+      const fakeDrive = createFakeGoogleDrive();
+      const t0 = Date.now() - 20000;
+      const svgImg =
+        "data:image/svg+xml;utf8," +
+        encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#111"/><text x="50%" y="50%" fill="#fff" font-size="36" text-anchor="middle">S17_VEC</text></svg>');
+      const bMain = makeBook("s17_b", "雙機向量專書", [0]);
+      bMain.chapters[0].startPage = 1;
+      bMain.chapters[0].endPage = 2;
+      bMain.chapters[0].visualPages = [1];
+      bMain.chapters[0].scannedPages = [];
+      const bOther = makeBook("s17_other", "另一本教材", [0]);
+      const chs = {
+        s17_b__0: {
+          bookId: "s17_b",
+          index: 0,
+          rawText: "S17 原文內容",
+          pageImages: { "1": svgImg },
+          posts: [{
+            id: "s17_p0",
+            author: "AI",
+            handle: "@ai",
+            sourcePage: 1,
+            sourcePages: [1],
+            needsImage: true,
+            imageCaption: "S17 向量圖",
+            imageGuides: [{ page: 1, caption: "S17 向量圖", guide: "雙機向量同步驗證。" }],
+            text: "雙機獨立 PDF 同步測試貼文。",
+          }],
+        },
+        s17_other__0: makeChaptersMap(bOther, "另一本")[0],
+      };
+      seedCloud(fakeDrive, {
+        books: [bMain, bOther],
+        chaptersByBook: { s17_b: { 0: chs.s17_b__0 }, s17_other: { 0: chs.s17_other__0 } },
+        imagesByBook: { s17_b: { 0: { pageImages: { "1": svgImg } } } },
+        indexOverrides: { syncRev: 1, updatedAt: t0 },
+      });
+
+      const mockPdfJsStub = `
+        (function () {
+          window.pdfjsLib = {
+            GlobalWorkerOptions: {},
+            OPS: {},
+            getDocument: function () {
+              return {
+                promise: Promise.resolve({
+                  numPages: 2,
+                  destroy: function () {},
+                  getPage: async function () {
+                    return {
+                      getViewport: function (opts) {
+                        const s = (opts && opts.scale) || 1;
+                        return { width: 600 * s, height: 400 * s, scale: s };
+                      },
+                      render: function (params) {
+                        const ctx = params && params.canvasContext;
+                        if (ctx && ctx.fillRect) { ctx.fillStyle = "#1d9bf0"; ctx.fillRect(0, 0, 20, 20); }
+                        return { cancel: function () {}, promise: Promise.resolve() };
+                      },
+                    };
+                  },
+                }),
+              };
+            },
+          };
+        })();
+      `;
+
+      // A 機：於章節管理補綁原 PDF -> 自動 resumable 上傳 pdf_s17_b.pdf -> 顯示「本機＋雲端就緒」
+      const devA = await createDevice(browser, fakeDrive, { onDialog: (d) => d.accept() });
+      try {
+        await devA.page.route("**/*pdf.min.js*", (r) => r.fulfill({ status: 200, contentType: "application/javascript", body: mockPdfJsStub }));
+        await devA.page.addInitScript(mockPdfJsStub);
+        await seedDevice(devA.page, url, {
+          books: [bMain, bOther],
+          chapters: chs,
+          baseRev: 1,
+          updatedAt: t0,
+          currentBookId: "s17_b",
+          selectedChapterIdx: 0,
+        });
+        await devA.page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await waitIdle(devA, 400, 8000);
+        await devA.page.locator('.tab-btn[data-tab="chapters"]').click();
+        await devA.page.locator('button[data-action="open-chapter-resplit"]').first().click();
+        await devA.page.waitForSelector("#chapter-adjust-modal:not(.hidden)", { timeout: 5000 });
+        const [fc] = await Promise.all([
+          devA.page.waitForEvent("filechooser"),
+          devA.page.locator("#ch-mgr-pdf-btn").click(),
+        ]);
+        await fc.setFiles([{
+          name: "s17_source.pdf",
+          mimeType: "application/pdf",
+          buffer: Buffer.from("%PDF-1.4\n%S17_VECTOR_CONTENT\n%%EOF"),
+        }]);
+        await pollUntil(() => fakeDrive.listFiles(false).some((f) => f.name === "pdf_s17_b.pdf"), 10000, "A機上傳 pdf_s17_b.pdf 至雲端");
+        await devA.page.waitForFunction(() => {
+          const el = document.getElementById("ch-mgr-pdf-status");
+          return el && el.textContent && el.textContent.includes("本機＋雲端就緒");
+        }, null, { timeout: 6000 });
+        await closeModalIfOpen(devA.page, "chapter-adjust-modal");
+        assert.strictEqual(devA.errors.length, 0, "A機不得有 JS 錯誤: " + devA.errors.join("; "));
+      } finally {
+        await devA.ctx.close();
+      }
+
+      // B 機（空本機 PDF 金庫）：切入 s17_b -> 背景自動下載 pdf_s17_b.pdf -> 放大燈箱顯示「向量高清」
+      const devB = await createDevice(browser, fakeDrive);
+      try {
+        await devB.page.route("**/*pdf.min.js*", (r) => r.fulfill({ status: 200, contentType: "application/javascript", body: mockPdfJsStub }));
+        await devB.page.addInitScript(mockPdfJsStub);
+        await seedDevice(devB.page, url, {
+          books: [bMain, bOther],
+          chapters: chs,
+          baseRev: 1,
+          updatedAt: t0,
+          currentBookId: "s17_other",
+          selectedChapterIdx: 0,
+        });
+        await devB.page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await waitIdle(devB, 400, 8000);
+        await devB.page.locator('.nav-item[data-action="open-library"]').click();
+        await devB.page.waitForSelector("#library-modal:not(.hidden)", { timeout: 5000 });
+        await devB.page.locator('#library-list .book-card[data-book-id="s17_b"]').click();
+        await devB.page.waitForSelector("#library-modal", { state: "hidden", timeout: 5000 });
+        await devB.page.waitForSelector('article.tweet-card[data-post-id="s17_p0"] [data-action="open-lightbox"]', { state: "visible", timeout: 6000 });
+        await devB.page.locator('article.tweet-card[data-post-id="s17_p0"] [data-action="open-lightbox"]').first().click();
+        await devB.page.waitForSelector("#lightbox-modal:not(.hidden)", { timeout: 5000 });
+        const stageBox = await devB.page.locator(".lightbox-stage").boundingBox();
+        await devB.page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
+        for (let i = 0; i < 6; i++) await devB.page.mouse.wheel(0, -120);
+        await devB.page.waitForFunction(() => {
+          const cv = document.querySelector(".lb-slide .lb-vector-overlay");
+          const st = document.getElementById("lb-vector-status");
+          return cv && getComputedStyle(cv).opacity === "1" && st && st.textContent.includes("向量高清");
+        }, null, { timeout: 8000 });
+        assert.strictEqual(devB.errors.length, 0, "B機不得有 JS 錯誤: " + devB.errors.join("; "));
+      } finally {
+        await devB.ctx.close();
+      }
+
+      // A 機刪除 s17_b -> 驗證雲端 pdf_s17_b.pdf 進入垃圾桶（trashed === true，0 次 DELETE）
+      const devA2 = await createDevice(browser, fakeDrive, { onDialog: (d) => d.accept() });
+      try {
+        await seedDevice(devA2.page, url, {
+          books: [bMain, bOther],
+          chapters: chs,
+          baseRev: 1,
+          updatedAt: t0,
+          currentBookId: "s17_other",
+          selectedChapterIdx: 0,
+        });
+        await devA2.page.goto(url + "/", { waitUntil: "domcontentloaded" });
+        await waitIdle(devA2, 400, 8000);
+        await deleteBookViaUI(devA2.page, "s17_b");
+        await pollUntil(() => {
+          const f = fakeDrive.listFiles(true).find((x) => x.name === "pdf_s17_b.pdf");
+          return !!(f && f.trashed === true);
+        }, 10000, "pdf_s17_b.pdf 應被移至垃圾桶 trashed=true");
+        assert.strictEqual(fakeDrive.getDeleteCount(), 0, "嚴禁發出任何永久 DELETE 請求");
+        assert.strictEqual(devA2.errors.length, 0, "A2機不得有 JS 錯誤: " + devA2.errors.join("; "));
+      } finally {
+        await devA2.ctx.close();
       }
     },
   },

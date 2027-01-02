@@ -1408,14 +1408,14 @@ module.exports = async function run_core_render(h) {
       assert(htmlSrc.includes("js/pdf_vault.js?v=162"), "index.html 須載入 js/pdf_vault.js?v=162");
       assert(swSrc.includes("./js/pdf_vault.js"), "sw.js PRECACHE_ASSETS 須包含 ./js/pdf_vault.js");
       const appCode = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
-      assert(appCode.includes("pdfVault.delete("), "deleteBookCompletely 須連動呼叫 pdfVault.delete");
+      assert(appCode.includes("pdfVault.delete(") || appCode.includes("pvDel.delete("), "deleteBookCompletely 須連動呼叫 pdfVault.delete");
       assert(appCode.includes("pdfVault.clearAll("), "confirmResetAll 須連動呼叫 pdfVault.clearAll");
       assert(appCode.includes("_pdfBlob"), "上傳流程須保留原始 PDF Blob（_pdfBlob）");
       const openBookIdx = appCode.indexOf("async function openBookById(");
-      const openBookBlock = openBookIdx >= 0 ? appCode.slice(openBookIdx, openBookIdx + 1200) : "";
+      const openBookBlock = openBookIdx >= 0 ? appCode.slice(openBookIdx, openBookIdx + 2000) : "";
       assert(openBookBlock.includes("prewarmLocalPdfForBook("), "openBookById 須背景呼叫 prewarmLocalPdfForBook");
       const prewarmIdx = appCode.indexOf("async function prewarmLocalPdfForBook(");
-      const prewarmBlock = prewarmIdx >= 0 ? appCode.slice(prewarmIdx, prewarmIdx + 700) : "";
+      const prewarmBlock = prewarmIdx >= 0 ? appCode.slice(prewarmIdx, prewarmIdx + 1200) : "";
       assert(prewarmBlock.includes("vault.has(") && prewarmBlock.indexOf("vault.has(") < prewarmBlock.indexOf("vault.acquireDoc("), "prewarmLocalPdfForBook 須先查 vault.has() 才呼叫 acquireDoc()");
 
       // 6) 審核補丁斷言：雙表 meta 分離、get() 不對 pdfs 寫入、白底防重影、acquireDoc 同書併發去重

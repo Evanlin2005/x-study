@@ -5335,8 +5335,24 @@
       coverageTaskQueue = coverageTaskQueue.filter(function (t) { return String(t.bookId) !== String(book.id); });
     }
     if (globalThis.XStudy && globalThis.XStudy.pdfVault && typeof globalThis.XStudy.pdfVault.delete === "function") {
-      globalThis.XStudy.pdfVault.delete(book.id).catch(function (err) {
-        console.error("[PdfVault] 刪書清除原 PDF 失敗:", err);
+      const pvDel = globalThis.XStudy.pdfVault;
+      const delBid = book.id;
+      if (typeof pvDel.isDownloading === "function" && pvDel.isDownloading(delBid) && typeof pvDel.abortDownload === "function") {
+        pvDel.abortDownload();
+      }
+      const metaPromise = typeof pvDel.getMeta === "function"
+        ? pvDel.getMeta(delBid).catch(function () { return null; })
+        : Promise.resolve(null);
+      metaPromise.then(function (meta) {
+        const fid = meta && meta.cloudFileId ? String(meta.cloudFileId) : "";
+        pvDel.delete(delBid).catch(function (err) {
+          console.error("[PdfVault] 刪書清除原 PDF 失敗:", err);
+        });
+        if (typeof pvDel.trashCloudPdf === "function") {
+          pvDel.trashCloudPdf(delBid, getPdfVaultCloudDeps(), { cloudFileId: fid }).catch(function (err) {
+            console.error("[PdfVault] 刪書移雲端 PDF 進垃圾桶失敗:", err);
+          });
+        }
       });
     }
     const chKeyPrefix = String(book.id) + "__";
@@ -6190,6 +6206,12 @@
           fileName: item.fileName || newBook.title,
           pageCount: pdfPageCount,
           contentHash: item.contentHash || "",
+        }).then(function (ok) {
+          if (ok && typeof globalThis.XStudy.pdfVault.uploadToCloud === "function") {
+            globalThis.XStudy.pdfVault.uploadToCloud(newBook.id, getPdfVaultCloudDeps(), { manual: false }).catch(function (e) {
+              console.error("[PdfVault] 新書自動上雲失敗:", e);
+            });
+          }
         }).catch(function (err) {
           console.error("[PdfVault] 存入新書原 PDF 失敗:", err);
         });
@@ -6419,6 +6441,58 @@
   }
 
   let _pendingBindPdfFn = null;
+
+  function refreshChapterMgrPdfStatusUI(bookId) {
+    const body = document.getElementById("chapter-adjust-modal-body");
+    const stEl = document.getElementById("ch-mgr-pdf-status");
+    const btEl = document.getElementById("ch-mgr-pdf-btn");
+    const clEl = document.getElementById("ch-mgr-pdf-cloud-btn");
+    const vault = globalThis.XStudy && globalThis.XStudy.pdfVault;
+    if (!body || !stEl || !vault || typeof vault.getMeta !== "function") return;
+    if (String(body.dataset.resplitBookId || "") !== String(bookId)) return;
+    vault.getMeta(bookId).then(function (meta) {
+      if (String(body.dataset.resplitBookId || "") !== String(bookId)) return;
+      if (meta) {
+        const mb = (Number(meta.size || 0) / (1024 * 1024)).toFixed(1);
+        const cs = meta.cloudStatus || "local_only";
+        let label = "原 PDF 向量高清已就緒（" + (meta.pageCount || "?") + " 頁 · " + mb + " MB）";
+        if (cs === "synced") label = "本機＋雲端就緒（" + (meta.pageCount || "?") + " 頁 · " + mb + " MB）";
+        else if (cs === "uploading") label = "雲端上傳中…（" + mb + " MB）";
+        else if (cs === "pending_upload") label = "已存本機（待同步雲端 · " + mb + " MB）";
+        else if (cs === "too_large") label = "已存本機（超過 60MB 未自動上雲 · " + mb + " MB）";
+        stEl.textContent = label;
+        if (btEl) btEl.textContent = "更換原 PDF";
+        if (clEl) clEl.classList.toggle("hidden", cs === "synced" || cs === "uploading");
+      } else {
+        stEl.textContent = "尚未綁定原 PDF（燈箱放大僅顯示點陣圖）";
+        if (btEl) btEl.textContent = "補綁原 PDF";
+        if (clEl) clEl.classList.add("hidden");
+      }
+    }).catch(function (err) {
+      console.error("[PdfVault] 刷新章節管理 PDF 狀態失敗:", err);
+    });
+  }
+
+  function getPdfVaultCloudDeps() {
+    return {
+      folderName: (DriveSync && DriveSync.cfg && DriveSync.cfg.folderName) || "X-Study_推學教材庫",
+      fetchGDrive: fetchGDrive,
+      ensureGDriveFolder: ensureGDriveFolder,
+      isLoggedIn: isGDriveLoggedIn,
+      isAutoSyncEnabled: function () {
+        return !!(typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected && DriveSync.cfg.autoSync);
+      },
+      showToast: showToast,
+      onStatusChange: function (bid, st) {
+        refreshChapterMgrPdfStatusUI(bid);
+        if (st === "downloaded" && String(state.currentBookId) === String(bid)) {
+          if (globalThis.XStudy && globalThis.XStudy.lightbox && typeof globalThis.XStudy.lightbox.retryVectorRender === "function") {
+            globalThis.XStudy.lightbox.retryVectorRender();
+          }
+        }
+      },
+    };
+  }
 
   function refreshPdfVaultStatsUI() {
     const el = document.getElementById("pdf-vault-stats");
@@ -6859,9 +6933,34 @@
       const vault = globalThis.XStudy && globalThis.XStudy.pdfVault;
       if (!bookId || !vault || typeof vault.has !== "function" || typeof vault.acquireDoc !== "function") return;
       const exists = await vault.has(bookId);
-      if (!exists) return;
       if (window.__bookSwitchSeq !== switchSeq || String(state.currentBookId) !== String(bookId)) return;
-      await vault.acquireDoc(bookId, ensurePdfJs);
+      if (!exists) {
+        if (typeof vault.prefetchFromCloud === "function") {
+          const dlRes = await vault.prefetchFromCloud(bookId, getPdfVaultCloudDeps());
+          if (!dlRes || !dlRes.ok) return;
+          if (window.__bookSwitchSeq !== switchSeq || String(state.currentBookId) !== String(bookId)) return;
+          const doc = await vault.acquireDoc(bookId, ensurePdfJs);
+          if (doc && Number(doc.numPages) > 0 && typeof vault.getMeta === "function" && typeof vault.updateMeta === "function") {
+            const m = await vault.getMeta(bookId);
+            if (m && !m.pageCount) {
+              await vault.updateMeta(bookId, { pageCount: Number(doc.numPages) });
+              refreshChapterMgrPdfStatusUI(bookId);
+            }
+          }
+          if (globalThis.XStudy && globalThis.XStudy.lightbox && typeof globalThis.XStudy.lightbox.retryVectorRender === "function") {
+            globalThis.XStudy.lightbox.retryVectorRender();
+          }
+        }
+        return;
+      }
+      const localDoc = await vault.acquireDoc(bookId, ensurePdfJs);
+      if (localDoc && Number(localDoc.numPages) > 0 && typeof vault.getMeta === "function" && typeof vault.updateMeta === "function") {
+        const lm = await vault.getMeta(bookId);
+        if (lm && !lm.pageCount) {
+          await vault.updateMeta(bookId, { pageCount: Number(localDoc.numPages) });
+          refreshChapterMgrPdfStatusUI(bookId);
+        }
+      }
     } catch (e) {
       console.error("[PdfVault] 預熱失敗:", e);
     }
@@ -6875,10 +6974,15 @@
     }
     window.__bookSwitchSeq = mySeq;
     const pv = globalThis.XStudy && globalThis.XStudy.pdfVault;
-    if (pv && typeof pv.getActiveBookId === "function" && typeof pv.releaseDoc === "function") {
-      const prevPdfBookId = pv.getActiveBookId();
-      if (prevPdfBookId && prevPdfBookId !== String(bookId)) {
-        pv.releaseDoc(true);
+    if (pv) {
+      if (typeof pv.abortDownload === "function" && typeof pv.isDownloading === "function" && pv.isDownloading() && !pv.isDownloading(bookId)) {
+        pv.abortDownload();
+      }
+      if (typeof pv.getActiveBookId === "function" && typeof pv.releaseDoc === "function") {
+        const prevPdfBookId = pv.getActiveBookId();
+        if (prevPdfBookId && prevPdfBookId !== String(bookId)) {
+          pv.releaseDoc(true);
+        }
       }
     }
     state.currentBookId = bookId;
@@ -10169,6 +10273,11 @@
             handleDrivePull({ silent: true });
           }
         }
+        if (DriveSync.cfg && DriveSync.cfg.connected && DriveSync.cfg.autoSync && globalThis.XStudy && globalThis.XStudy.pdfVault && typeof globalThis.XStudy.pdfVault.flushPendingUploads === "function") {
+          globalThis.XStudy.pdfVault.flushPendingUploads(getPdfVaultCloudDeps()).catch(function (err) {
+            console.error("[PdfVault] 切回前景補傳失敗:", err);
+          });
+        }
       }
     }
   });
@@ -11161,7 +11270,13 @@
             }
             if (btEl) btEl.textContent = "更換原 PDF";
             refreshPdfVaultStatsUI();
+            refreshChapterMgrPdfStatusUI(book.id);
             showToast("已綁定原 PDF，燈箱放大超過 1.6x 自動啟用向量高清");
+            if (typeof vault.uploadToCloud === "function") {
+              vault.uploadToCloud(book.id, getPdfVaultCloudDeps(), { manual: false }).catch(function (err) {
+                console.error("[PdfVault] 補綁後自動上雲失敗:", err);
+              });
+            }
           } else {
             showToast("原 PDF 存入本機失敗", { level: "error" });
           }
@@ -11182,6 +11297,23 @@
       });
       document.body.appendChild(input);
       input.click();
+    },
+    "upload-book-pdf-cloud": function (btn, ds) {
+      const bookId = String((ds && ds.bookId) || state.currentBookId || "");
+      const vault = globalThis.XStudy && globalThis.XStudy.pdfVault;
+      if (!bookId || !vault || typeof vault.uploadToCloud !== "function") return;
+      return runWithBusyButton(
+        "upload-pdf-cloud-" + bookId,
+        {
+          btn: btn,
+          busyLabel: "上傳中...",
+          busyToast: "原 PDF 正在上傳雲端，請稍候...",
+        },
+        async function () {
+          await vault.uploadToCloud(bookId, getPdfVaultCloudDeps(), { manual: true });
+          refreshChapterMgrPdfStatusUI(bookId);
+        }
+      );
     },
     "confirm-bind-book-pdf": async function () {
       const fn = _pendingBindPdfFn;
@@ -12464,6 +12596,16 @@
 
     // Initialize DriveSync from storage and auto check remote in background
     await initDriveSyncFromStorage();
+    if (typeof DriveSync !== "undefined" && DriveSync.cfg && DriveSync.cfg.connected && DriveSync.cfg.autoSync && isGDriveLoggedIn()) {
+      if (globalThis.XStudy && globalThis.XStudy.pdfVault && typeof globalThis.XStudy.pdfVault.flushPendingUploads === "function") {
+        globalThis.XStudy.pdfVault.flushPendingUploads(getPdfVaultCloudDeps()).catch(function (err) {
+          console.error("[PdfVault] 冷開機補傳失敗:", err);
+        });
+      }
+    }
+    if (state.currentBookId && typeof prewarmLocalPdfForBook === "function") {
+      prewarmLocalPdfForBook(state.currentBookId, window.__bookSwitchSeq || 0);
+    }
 
     setTimeout(function () {
       try {
@@ -12504,6 +12646,11 @@
         ) {
           _lastOnlineSyncAt = nowTs;
           DriveSync.autoCheckRemoteOnBoot();
+          if (globalThis.XStudy && globalThis.XStudy.pdfVault && typeof globalThis.XStudy.pdfVault.flushPendingUploads === "function") {
+            globalThis.XStudy.pdfVault.flushPendingUploads(getPdfVaultCloudDeps()).catch(function (err) {
+              console.error("[PdfVault] online 補傳失敗:", err);
+            });
+          }
         }
       });
     }

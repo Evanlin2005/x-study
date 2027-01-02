@@ -1589,4 +1589,217 @@ module.exports = async function run_sync_storage(h) {
       }
     }
   });
+
+  await runTest("E57. 獨立 PDF 雲端同步防呆契約（autoSync 紅線、60MB 上限、重試冷卻、切書中止與垃圾桶刪除）", async () => {
+    const { sandbox, cleanupTimers } = createEnv();
+    try {
+      const pv = sandbox.XStudy && sandbox.XStudy.pdfVault;
+      assert(pv, "XStudy.pdfVault 須存在");
+      assert.strictEqual(pv.MAX_AUTO_CLOUD_BYTES, 60 * 1024 * 1024, "MAX_AUTO_CLOUD_BYTES 須為 60MB");
+      for (const fnName of ["uploadToCloud", "prefetchFromCloud", "flushPendingUploads", "trashCloudPdf", "abortDownload", "isDownloading"]) {
+        assert.strictEqual(typeof pv[fnName], "function", "pdfVault 須匯出 " + fnName);
+      }
+
+      // 建立記憶體假 DB 支援 pdfs / meta 雙表
+      const pdfsStore = new Map();
+      const metaStore = new Map();
+      const makeFakeDb = () => ({
+        transaction: () => ({
+          objectStore: (name) => {
+            const m = name === "meta" ? metaStore : pdfsStore;
+            return {
+              get: (k) => {
+                const r = { result: m.has(k) ? Object.assign({}, m.get(k)) : undefined, onsuccess: null, onerror: null };
+                setTimeout(() => r.onsuccess && r.onsuccess(), 0);
+                return r;
+              },
+              put: (v) => { m.set(String(v.bookId), Object.assign({}, v)); },
+              delete: (k) => { m.delete(String(k)); },
+              clear: () => { m.clear(); },
+              openCursor: () => {
+                const vals = Array.from(m.values());
+                let idx = 0;
+                const r = { result: null, onsuccess: null, onerror: null };
+                const step = () => {
+                  if (idx < vals.length) {
+                    r.result = { value: Object.assign({}, vals[idx++]), continue: () => setTimeout(step, 0) };
+                  } else {
+                    r.result = null;
+                  }
+                  if (r.onsuccess) r.onsuccess();
+                };
+                setTimeout(step, 0);
+                return r;
+              },
+            };
+          },
+          set oncomplete(fn) { if (fn) setTimeout(fn, 0); },
+          set onerror(_fn) {},
+        }),
+      });
+      sandbox.indexedDB = {
+        open: () => {
+          const r = { result: makeFakeDb(), onupgradeneeded: null, onsuccess: null, onerror: null };
+          setTimeout(() => r.onsuccess && r.onsuccess(), 0);
+          return r;
+        },
+      };
+
+      const fetchLog = [];
+      const mkBlob = (size) => ({
+        size,
+        name: "test.pdf",
+        slice: (a, b) => ({ size: Math.max(0, b - a), arrayBuffer: async () => new ArrayBuffer(Math.max(0, b - a)) }),
+        arrayBuffer: async () => new ArrayBuffer(Math.min(size, 64)),
+      });
+      const baseDeps = (overrides) => Object.assign({
+        folderName: "X-Study_推學教材庫",
+        isLoggedIn: () => true,
+        isAutoSyncEnabled: () => true,
+        ensureGDriveFolder: async () => "fld_1",
+        showToast: () => {},
+        onStatusChange: () => {},
+        fetchGDrive: async (url, init) => {
+          const method = (init && init.method ? init.method : "GET").toUpperCase();
+          fetchLog.push({ url: String(url), method, body: init && init.body });
+          if (String(url).includes("uploadType=resumable")) {
+            return { ok: true, status: 200, headers: { get: (k) => k.toLowerCase() === "location" ? "https://www.googleapis.com/upload/session_1" : null }, json: async () => ({}), text: async () => "" };
+          }
+          if (String(url).includes("upload/session_1")) {
+            return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ id: "cloud_pdf_1" }), text: async () => '{"id":"cloud_pdf_1"}' };
+          }
+          if (String(url).includes("/drive/v3/files?")) {
+            return { ok: true, status: 200, json: async () => ({ files: [] }), text: async () => '{"files":[]}' };
+          }
+          if (method === "PATCH") {
+            return { ok: true, status: 200, json: async () => ({ id: "cloud_pdf_1", trashed: true }), text: async () => "{}" };
+          }
+          return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
+        },
+      }, overrides || {});
+
+      // 1) 寫入一筆正常大小 PDF，autoSync: false 時背景上傳/下載/補傳皆 0 次網路請求
+      await pv.put("bk_e57", mkBlob(1024), { fileName: "e57.pdf", pageCount: 2 });
+      const offDeps = baseDeps({ isAutoSyncEnabled: () => false });
+      const rOff1 = await pv.uploadToCloud("bk_e57", offDeps, { manual: false });
+      const rOff2 = await pv.prefetchFromCloud("bk_remote", offDeps);
+      await pv.flushPendingUploads(offDeps);
+      assert.strictEqual(rOff1.skipped, "autosync_off");
+      assert.strictEqual(rOff2.skipped, "autosync_off");
+      assert.strictEqual(fetchLog.length, 0, "autoSync: false 時背景路徑不得發出任何 fetchGDrive 請求");
+
+      // manual: true 時允許手動上傳
+      const rMan = await pv.uploadToCloud("bk_e57", offDeps, { manual: true });
+      assert.strictEqual(rMan.ok, true, "manual: true 須允許手動上傳");
+      assert(fetchLog.length >= 2, "manual: true 須發出 resumable 上傳請求");
+
+      // 2) >60MB 且 manual: false 標記 too_large 且 0 自動上傳請求
+      fetchLog.length = 0;
+      await pv.put("bk_big", mkBlob(61 * 1024 * 1024), { fileName: "big.pdf", pageCount: 200 });
+      const rBig = await pv.uploadToCloud("bk_big", baseDeps(), { manual: false });
+      assert.strictEqual(rBig.skipped, "too_large");
+      assert.strictEqual((await pv.getMeta("bk_big")).cloudStatus, "too_large");
+      assert.strictEqual(fetchLog.length, 0, ">60MB 不得自動上傳");
+
+      // 3) 失敗達 3 次上限後 flushPendingUploads 不再無限重試
+      await pv.put("bk_retry", mkBlob(512), { fileName: "retry.pdf", pageCount: 1 });
+      await pv.updateMeta("bk_retry", { cloudStatus: "pending_upload", cloudUploadRetries: 3, cloudLastTryAt: 0 });
+      fetchLog.length = 0;
+      await pv.flushPendingUploads(baseDeps());
+      assert.strictEqual(fetchLog.length, 0, "重試達 3 次上限後 flushPendingUploads 不得再自動重試");
+
+      // 4) trashCloudPdf 一律走 PATCH { trashed: true }，絕不發出 DELETE
+      fetchLog.length = 0;
+      await pv.trashCloudPdf("bk_e57", baseDeps());
+      assert(fetchLog.some((x) => x.method === "PATCH" && String(x.body || "").includes('"trashed":true')), "trashCloudPdf 須送出 PATCH { trashed: true }");
+      assert(!fetchLog.some((x) => x.method === "DELETE"), "trashCloudPdf 嚴禁送出永久 DELETE");
+
+      // 5) prefetchFromCloud 中途呼叫 abortDownload 立即中止
+      let abortedSeen = false;
+      const slowDeps = baseDeps({
+        fetchGDrive: async (url, init) => {
+          if (String(url).includes("/drive/v3/files?")) {
+            return { ok: true, status: 200, json: async () => ({ files: [{ id: "cf_slow", name: "pdf_bk_slow.pdf" }] }) };
+          }
+          return new Promise((_res, rej) => {
+            if (init && init.signal) {
+              init.signal.addEventListener("abort", () => {
+                abortedSeen = true;
+                const e = new Error("Aborted");
+                e.name = "AbortError";
+                rej(e);
+              });
+            }
+          });
+        },
+      });
+      const pSlow = pv.prefetchFromCloud("bk_slow", slowDeps);
+      await new Promise((r) => setTimeout(r, 10));
+      pv.abortDownload();
+      const slowRes = await pSlow;
+      assert.strictEqual(abortedSeen, true, "abortDownload 須立即中止進行中的 AbortController");
+      assert.strictEqual(slowRes.aborted, true);
+
+      // 6) 正例補傳測試（未滿 30 秒冷卻不觸發；超過冷卻則真的上傳並歸零重試）
+      await pv.put("bk_cool", mkBlob(512), { fileName: "cool.pdf", pageCount: 1 });
+      await pv.updateMeta("bk_cool", { cloudStatus: "pending_upload", cloudUploadRetries: 1, cloudLastTryAt: Date.now() - 5000 });
+      fetchLog.length = 0;
+      await pv.flushPendingUploads(baseDeps());
+      assert.strictEqual(fetchLog.length, 0, "未滿 30 秒冷卻不得自動補傳");
+
+      await pv.updateMeta("bk_cool", { cloudStatus: "pending_upload", cloudUploadRetries: 1, cloudLastTryAt: Date.now() - 60000 });
+      fetchLog.length = 0;
+      const flushRes = await pv.flushPendingUploads(baseDeps());
+      assert.strictEqual(flushRes.ok, true);
+      assert(fetchLog.some((x) => x.url.includes("uploadType=resumable")), "超過冷卻須真的觸發補傳");
+      const coolMeta = await pv.getMeta("bk_cool");
+      assert.strictEqual(coolMeta.cloudStatus, "synced", "補傳成功後須更新為 synced");
+      assert.strictEqual(coolMeta.cloudUploadRetries, 0, "補傳成功後須歸零重試次數");
+
+      // 7) 防幽靈復活測試（delete 後 updateMeta 須回傳 false 且不重建紀錄）
+      await pv.put("bk_ghost", mkBlob(256), { fileName: "ghost.pdf", pageCount: 1 });
+      const countBeforeGhost = (await pv.getStats()).count;
+      await pv.delete("bk_ghost");
+      const updGhost = await pv.updateMeta("bk_ghost", { cloudStatus: "synced" });
+      assert.strictEqual(updGhost, false, "刪除後呼叫 updateMeta 須回傳 false");
+      assert.strictEqual(await pv.getMeta("bk_ghost"), null, "刪除後不得復活 0MB 幽靈 meta");
+      assert.strictEqual((await pv.getStats()).count, countBeforeGhost - 1, "刪除後統計總數不得因 updateMeta 增加");
+
+      // 8) 多塊 308 續傳測試（1000 bytes / chunkBytes: 400 -> 0-399, 400-799, 800-999）
+      await pv.put("bk_chunk", mkBlob(1000), { fileName: "chunk.pdf", pageCount: 3 });
+      const chunkRanges = [];
+      let putIdx = 0;
+      const chunkDeps = baseDeps({
+        fetchGDrive: async (url, init) => {
+          const u = String(url);
+          if (u.includes("uploadType=resumable")) {
+            return { ok: true, status: 200, headers: { get: (k) => k.toLowerCase() === "location" ? "https://www.googleapis.com/upload/chunk_sess" : null }, json: async () => ({}), text: async () => "" };
+          }
+          if (u.includes("/drive/v3/files?")) {
+            return { ok: true, status: 200, json: async () => ({ files: [] }), text: async () => '{"files":[]}' };
+          }
+          if (u.includes("upload/chunk_sess")) {
+            const cr = init && init.headers ? (init.headers["Content-Range"] || "") : "";
+            chunkRanges.push(cr);
+            putIdx++;
+            if (putIdx < 3) {
+              return { ok: false, status: 308, headers: { get: () => null }, json: async () => ({}), text: async () => "" };
+            }
+            return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ id: "cloud_chunk_1" }), text: async () => '{"id":"cloud_chunk_1"}' };
+          }
+          return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
+        },
+      });
+      const chRes = await pv.uploadToCloud("bk_chunk", chunkDeps, { manual: true, chunkBytes: 400 });
+      assert.strictEqual(chRes.ok, true, "多塊 308 上傳須最終成功");
+      assert.deepStrictEqual(chunkRanges, [
+        "bytes 0-399/1000",
+        "bytes 400-799/1000",
+        "bytes 800-999/1000",
+      ], "分塊 Content-Range 須精準無差 1 位元組");
+      assert.strictEqual((await pv.getMeta("bk_chunk")).cloudStatus, "synced");
+    } finally {
+      cleanupTimers();
+    }
+  });
 };

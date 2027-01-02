@@ -586,9 +586,12 @@
       html += '<button type="button" class="sub-tab' + (activeMgrTab === "coverage" ? " active" : "") + '" data-action="ch-mgr-tab" data-tab="coverage">覆蓋率與補遺</button>';
       html += '</div>';
 
-      html += '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; border:1px solid var(--border); border-radius:10px; background:var(--bg-soft); margin-bottom:10px;">';
-      html += '<span id="ch-mgr-pdf-status" style="font-size:12px; color:var(--text-muted);">原 PDF 向量快取：檢查中...</span>';
-      html += '<button id="ch-mgr-pdf-btn" type="button" class="btn btn-ghost" style="font-size:12px; padding:4px 10px; border:1px solid var(--border); flex-shrink:0;" data-action="bind-book-pdf" data-book-id="' + esc(book.id) + '">補綁原 PDF</button>';
+      html += '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; border:1px solid var(--border); border-radius:10px; background:var(--bg-soft); margin-bottom:10px; flex-wrap:wrap;">';
+      html += '<span id="ch-mgr-pdf-status" style="font-size:12px; color:var(--text-muted); flex:1; min-width:140px;">原 PDF 向量快取：檢查中...</span>';
+      html += '<div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">';
+      html += '<button id="ch-mgr-pdf-cloud-btn" type="button" class="btn btn-ghost hidden" style="font-size:12px; padding:4px 10px; border:1px solid var(--xblue); color:var(--xblue);" data-action="upload-book-pdf-cloud" data-book-id="' + esc(book.id) + '">上傳至雲端</button>';
+      html += '<button id="ch-mgr-pdf-btn" type="button" class="btn btn-ghost" style="font-size:12px; padding:4px 10px; border:1px solid var(--border);" data-action="bind-book-pdf" data-book-id="' + esc(book.id) + '">補綁原 PDF</button>';
+      html += '</div>';
       html += '</div>';
       const pdfVaultMod = global.XStudy && global.XStudy.pdfVault;
       if (pdfVaultMod && typeof pdfVaultMod.getMeta === "function") {
@@ -596,14 +599,23 @@
         Promise.resolve(pdfVaultMod.getMeta(snapBid)).then(function (meta) {
           const stEl = document.getElementById("ch-mgr-pdf-status");
           const btEl = document.getElementById("ch-mgr-pdf-btn");
+          const clEl = document.getElementById("ch-mgr-pdf-cloud-btn");
           if (!stEl || String(body.dataset.resplitBookId || "") !== snapBid) return;
           if (meta) {
             const mb = (Number(meta.size || 0) / (1024 * 1024)).toFixed(1);
-            stEl.textContent = "原 PDF 向量高清已就緒（" + (meta.pageCount || "?") + " 頁 · " + mb + " MB）";
+            const cs = meta.cloudStatus || "local_only";
+            let label = "原 PDF 向量高清已就緒（" + (meta.pageCount || "?") + " 頁 · " + mb + " MB）";
+            if (cs === "synced") label = "本機＋雲端就緒（" + (meta.pageCount || "?") + " 頁 · " + mb + " MB）";
+            else if (cs === "uploading") label = "雲端上傳中…（" + mb + " MB）";
+            else if (cs === "pending_upload") label = "已存本機（待同步雲端 · " + mb + " MB）";
+            else if (cs === "too_large") label = "已存本機（超過 60MB 未自動上雲 · " + mb + " MB）";
+            stEl.textContent = label;
             if (btEl) btEl.textContent = "更換原 PDF";
+            if (clEl) clEl.classList.toggle("hidden", cs === "synced" || cs === "uploading");
           } else {
             stEl.textContent = "尚未綁定原 PDF（燈箱放大僅顯示點陣圖）";
             if (btEl) btEl.textContent = "補綁原 PDF";
+            if (clEl) clEl.classList.add("hidden");
           }
         }).catch(function (err) {
           console.error("[PdfVault] 讀取章節管理 PDF 狀態失敗:", err);

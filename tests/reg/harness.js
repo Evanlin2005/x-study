@@ -155,17 +155,32 @@ function createEnv() {
           req.result = {
             objectStoreNames: { contains: () => true },
             transaction() {
-              return {
+              const tx = {
                 objectStore() {
                   return {
-                    put(v, k) { idbMap.set(k, JSON.parse(JSON.stringify(v))); const r = {}; setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r; },
-                    get(k) { const r = { result: idbMap.has(k) ? JSON.parse(JSON.stringify(idbMap.get(k))) : null }; setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r; },
+                    put(v, k) {
+                      const key = k !== undefined ? k : (v && v.bookId !== undefined ? String(v.bookId) : undefined);
+                      idbMap.set(key, v && v.blob ? v : JSON.parse(JSON.stringify(v)));
+                      const r = {}; setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r;
+                    },
+                    get(k) {
+                      const val = idbMap.has(k) ? idbMap.get(k) : null;
+                      const r = { result: val && val.blob ? val : (val ? JSON.parse(JSON.stringify(val)) : null) };
+                      setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r;
+                    },
                     delete(k) { idbMap.delete(k); deletedChapters.push(k); const r = {}; setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r; },
                     getAllKeys() { const r = { result: Array.from(idbMap.keys()) }; setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r; },
-                    clear() { idbMap.clear(); const r = {}; setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r; }
+                    clear() { idbMap.clear(); const r = {}; setTimeout(() => r.onsuccess && r.onsuccess(), 0); return r; },
+                    openCursor() {
+                      const r = { result: null, onsuccess: null, onerror: null };
+                      setTimeout(() => r.onsuccess && r.onsuccess(), 0);
+                      return r;
+                    },
                   };
                 }
               };
+              setTimeout(() => { if (typeof tx.oncomplete === "function") tx.oncomplete(); }, 0);
+              return tx;
             }
           };
           if (req.onsuccess) req.onsuccess();
